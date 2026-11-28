@@ -1352,6 +1352,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     }
                                     continue;
                                 }
+                                // P61 审计：点前格子+光标快照（与下面的 after 对账，抓"发旧包"现行）。
+                                let audit_before =
+                                    ds.with_inventory(opts.conn_id, |inv| inv.cursor());
+                                let audit_grid =
+                                    ds.craft9_session(opts.conn_id).map(|s| s.grid);
                                 if craft9::apply_click(ds, opts.conn_id, &click) {
                                     if let Some(body) =
                                         craft9::build_craft9_content_body(ds, opts.conn_id)
@@ -1373,9 +1378,12 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         let matched = mc_world::crafting::match_recipe_9(session.grid)
                                             .map(|r| r.name)
                                             .unwrap_or("<none>");
+                                        let cursor_after = ds
+                                            .with_inventory(opts.conn_id, |inv| inv.cursor())
+                                            .unwrap_or(None);
                                         debug!(
-                                            "play uuid={} craft9 after grid={:?} match={}",
-                                            profile.uuid, session.grid, matched
+                                            "play uuid={} craft9 before grid={:?} cursor={:?} after grid={:?} cursor={:?} match={}",
+                                            profile.uuid, audit_grid, audit_before, session.grid, cursor_after, matched
                                         );
                                     } else {
                                         debug!(
@@ -1444,6 +1452,17 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 });
                             }
                         } else if let Some(ds) = &opts.drops {
+                            // P61 审计：点前光标+目标槽快照（与同步后对账）。
+                            let audit_before = ds.with_inventory(opts.conn_id, |inv| {
+                                (
+                                    inv.cursor(),
+                                    if (0..46).contains(&click.slot) {
+                                        inv.get(click.slot as usize)
+                                    } else {
+                                        None
+                                    },
+                                )
+                            });
                             if click.click_type == packets::CLICK_THROW {
                                 thrown = ds
                                     .with_inventory(opts.conn_id, |inv| {
@@ -1455,6 +1474,27 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     inv.apply_click(click.slot, click.button, click.click_type)
                                 });
                             }
+                            let audit_after = ds.with_inventory(opts.conn_id, |inv| {
+                                (
+                                    inv.cursor(),
+                                    if (0..46).contains(&click.slot) {
+                                        inv.get(click.slot as usize)
+                                    } else {
+                                        None
+                                    },
+                                )
+                            });
+                            debug!(
+                                "play uuid={} w0 click win={} slot={} button={} type={} state={} before={:?} after={:?}",
+                                profile.uuid,
+                                click.container_id,
+                                click.slot,
+                                click.button,
+                                click.click_type,
+                                click.state_id,
+                                audit_before,
+                                audit_after
+                            );
                         }
                         if let Some((item_id, count)) = thrown {
                             if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
