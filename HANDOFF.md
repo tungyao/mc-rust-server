@@ -1401,6 +1401,12 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.49 P61收尾：用户实机复测通过
+
+- 用户原话“这次感觉没问题”（快速拖拽放下不再闪，工作台到背包）。
+- MCP客观证据：live_drag_sequence抓到连续4组拖拽三连（-999/0→槽/1→-999/2），
+  phase_packing_ok=true；audit显示起拖/加槽静默、落子一次同步。
+- p61点击一致性关闭：键值勘误（phase+4*mode）+mid-drag静默双修，单测/socket/实机一致。
 ### 5.48 P61续：mc-live实机测试MCP
 
 - 新增本地MCP `mc-live`（tools/mc-live-mcp/server.py，FastMCP v1，pip install "mcp<2"），
