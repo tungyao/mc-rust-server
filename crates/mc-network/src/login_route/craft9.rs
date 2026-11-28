@@ -376,16 +376,17 @@ fn collect_all_w1(
     changed
 }
 
-/// P60 工作台拖拽三段式：button 0/1/2 起拖（左/右/中；中键生存无操作），
-/// 4/5/6 划过加槽，8/9/10 落子。窗口/模式不一致整单丢弃并清态。
+/// P60 工作台拖拽三段式：button = phase + 4*mode（jar 口径；真机抓包确认）。
+/// phase 0/1/2 = 起拖/划过加槽/落子；mode 0/1/2 = 左/右/中（中键生存无操作）。
+/// 窗口/模式不一致整单丢弃并清态。
 fn handle_drag_w1(
     ds: &DropState,
     conn: u64,
     session: &mut Craft9Session,
     click: &packets::ContainerClick,
 ) {
-    let header = click.button >> 2; // 0 起拖 / 1 加槽 / 2 落子
-    let mode = click.button & 3; // 0 左 / 1 右 / 2 中
+    let header = click.button % 4; // 0 起拖 / 1 加槽 / 2 落子
+    let mode = click.button / 4; // 0 左 / 1 右 / 2 中
     match header {
         0 => {
             if mode == 2 {
@@ -845,23 +846,24 @@ mod tests {
             button,
             click_type: ty,
         };
-        // 拿起 10 木板 → 起拖(格1,左键0) → 划过格1/格2(4) → 落子(8)：均分 5/5。
+        // 拿起 10 木板 → 起拖(格1,左键 phase 0) → 划过格1/格2(phase 1) → 落子(phase 2)：均分 5/5。
+        // jar 真值：button = phase + 4*mode（左键 0/1/2，右键 4/5/6）。
         assert!(apply_click(&ds, 7, &click(10, 0, packets::CLICK_PICKUP)));
         assert!(apply_click(&ds, 7, &click(1, 0, packets::CLICK_QUICK_CRAFT)));
-        assert!(apply_click(&ds, 7, &click(1, 4, packets::CLICK_QUICK_CRAFT)));
-        assert!(apply_click(&ds, 7, &click(2, 4, packets::CLICK_QUICK_CRAFT)));
-        assert!(apply_click(&ds, 7, &click(0, 8, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(&ds, 7, &click(1, 1, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(&ds, 7, &click(2, 1, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(&ds, 7, &click(0, 2, packets::CLICK_QUICK_CRAFT)));
         let grid = ds.craft9_session(7).unwrap().grid;
         assert_eq!(grid[0], Some((planks, 5)));
         assert_eq!(grid[1], Some((planks, 5)));
         assert_eq!(ds.with_inventory(7, |inv| inv.cursor()), Some(None));
         // 右键拖 4 个过 3 格：每格 1 个，余 1。
         ds.with_inventory(7, |inv| inv.set_cursor(Some((planks, 4))));
-        assert!(apply_click(&ds, 7, &click(3, 1, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(&ds, 7, &click(3, 4, packets::CLICK_QUICK_CRAFT)));
         for s in [3, 4, 5] {
             assert!(apply_click(&ds, 7, &click(s, 5, packets::CLICK_QUICK_CRAFT)));
         }
-        assert!(apply_click(&ds, 7, &click(0, 9, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(&ds, 7, &click(0, 6, packets::CLICK_QUICK_CRAFT)));
         let grid = ds.craft9_session(7).unwrap().grid;
         assert_eq!(grid[2], Some((planks, 1)), "right-drag 1 onto empty");
         assert_eq!(grid[3], Some((planks, 1)));
@@ -876,6 +878,17 @@ mod tests {
             ds.with_inventory(7, |inv| inv.cursor()),
             Some(Some((planks, 18)))
         );
+        // 真机序列复刻：起拖(-999,左键0) → 划过背包槽31(phase 1) → 落子(-999,phase 2)，
+        // 光标 2 木板全部分到背包槽 30，不再弹回。
+        ds.with_inventory(7, |inv| inv.set_cursor(Some((planks, 2))));
+        assert!(apply_click(&ds, 7, &click(-999, 0, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(&ds, 7, &click(31, 1, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(&ds, 7, &click(-999, 2, packets::CLICK_QUICK_CRAFT)));
+        assert_eq!(
+            ds.with_inventory(7, |inv| inv.get(30)),
+            Some(Some((planks, 2)))
+        );
+        assert_eq!(ds.with_inventory(7, |inv| inv.cursor()), Some(None));
         let _ = std::fs::remove_dir_all(ds.save_dir());
     }
 

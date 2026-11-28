@@ -1102,8 +1102,8 @@ pub const CLICK_THROW: u8 = 4;
 /// 创造模式中键克隆整组（jar `ContainerInput::CLONE` id=3；生存服恒无操作，
 /// 本服生存玩法写死，见 gameplay 硬编码）。
 pub const CLICK_CLONE: u8 = 3;
-/// 拖拽分堆（jar `ContainerInput::QUICK_CRAFT` id=5）：button 0/1/2 = 起拖
-///（左/右/中），4/5/6 = 划过加槽，8/9/10 = 落子；中键拖拽生存服无操作。
+/// 拖拽分堆（jar `ContainerInput::QUICK_CRAFT` id=5）：button = phase + 4*mode；phase 0/1/2 = 起拖
+///（左/右/中），划过加槽/落子；mode 0/1/2 = 左/右/中；中键拖拽生存服无操作。
 pub const CLICK_QUICK_CRAFT: u8 = 5;
 /// 双击收集（jar `ContainerInput::PICKUP_ALL` id=6）：全菜单同种进光标直到满栈。
 pub const CLICK_PICKUP_ALL: u8 = 6;

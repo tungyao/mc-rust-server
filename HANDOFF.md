@@ -1401,6 +1401,16 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.46 P61续：拖拽键值勘误（真凶）
+
+- 用户复现条件：“快了复现，慢了不弹” + 服务端debug日志抓到现行：真机拖拽包是
+  slot=-999 button=0 / slot=31 button=1 / slot=-999 button=2（type=5）。
+- 根因：QUICK_CRAFT button的真实口径是 phase + 4*mode（0/1/2=起拖/加槽/落子，
+  mode 0/1/2=左/右/中），实现时写反成了 header=button>>2/mode=button&3
+  （期望0/4/8）。于是每次拖拽在落子包被drag_clear，清掉无事发生，
+  客户端预测了分布、服务端回旧包 = 弹回；慢速离散点击走PICKUP不受影响。
+- 修：两窗handle_drag改%4//4；单测+socket e2e改用真值0/1/2（左）/4/5/6（右）；
+  追加真机序列复刻用例（-999/31/-999落背包槽）。锤子/全量重跑全绿。
 ### 5.45 P61 点击一致性（问题 3 放下弹回继续查）
 
 - 锤子测试（tests/click_consistency.rs）：300 次确定性 PICKUP + 100 次 SWAP，

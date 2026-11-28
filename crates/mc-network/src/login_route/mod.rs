@@ -117,11 +117,11 @@ fn queue_destroy_stage(opts: &PlayOptions, x: i32, y: i32, z: i32, stage: u8) {
     );
 }
 
-/// P60 drag paint on player window 0 (start/add/end by button header bits;
+/// P60 drag paint on player window 0 (phase + 4*mode, jar-verified;
 /// landing goes through `PlayerInventory::apply_drag_end`).
 fn handle_drag_w0(ds: &crate::drop_state::DropState, conn_id: u64, click: &packets::ContainerClick) {
-    let header = click.button >> 2; // 0 start / 1 add / 2 end
-    let mode = click.button & 3; // 0 left / 1 right / 2 middle
+    let header = click.button % 4; // 0 start / 1 add / 2 end
+    let mode = click.button / 4; // 0 left / 1 right / 2 middle
     match header {
         0 => {
             if mode == 2 {
