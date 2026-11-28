@@ -1401,6 +1401,15 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.48 P61续：mc-live实机测试MCP
+
+- 新增本地MCP `mc-live`（tools/mc-live-mcp/server.py，FastMCP v1，pip install "mcp<2"），
+  项目级opencode.jsonc注册，OpenCode自动连接。
+- 工具：live_status / live_audit_clicks / live_drag_sequence / run_suite / live_recipes；
+  run_suite只跑mc-network/mc-world目标，不重链mc-server.exe，live服务可保持运行。
+- 实机验证（MCP直调）：live_status=进程在/25565通/recipes=1185；
+  workbench_drag 6 passed / click_consistency 3 passed / craft9 9 passed 全绿。
+- 待用户复测快速拖拽后，用live_drag_sequence抓三连键值做最终确认。
 ### 5.47 P61续：放下闪一下（mid-drag静默）
 
 - 现象：拖拽主体已修（phase+4*mode），但“放下时闪一下，工作台到背包最明显”。
