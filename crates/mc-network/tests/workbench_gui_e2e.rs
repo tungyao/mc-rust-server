@@ -219,15 +219,16 @@ async fn workbench_drag_paint_distributes_over_socket() {
     content.expect("window 1 content after place");
     // 拿起 10 木板 → 起拖(格1,左键 phase 0) → 划过格1/格2(phase 1) → 落子(phase 2)。
     // jar 真值：button = phase + 4*mode（左键 0/1/2，右键 4/5/6）。
+    // 起拖/加槽服务端静默累积（vanilla 口径，不发包）；落子才发全量。
     send_click(&mut s, window, 1, 10, 0, packets::CLICK_PICKUP).await;
     let _ = read_content_window(&mut s, window).await;
     let qc = packets::CLICK_QUICK_CRAFT;
     send_click(&mut s, window, 2, 1, 0, qc).await;
-    let _ = read_content_window(&mut s, window).await;
+    // 起拖必须静默（vanilla mid-drag 不发包；发了就会擦掉客户端实时预览=闪烁）。
+    let quiet = tokio::time::timeout(Duration::from_millis(300), read_frame(&mut s)).await;
+    assert!(quiet.is_err(), "drag start must not emit any packet");
     send_click(&mut s, window, 3, 1, 1, qc).await;
-    let _ = read_content_window(&mut s, window).await;
     send_click(&mut s, window, 4, 2, 1, qc).await;
-    let _ = read_content_window(&mut s, window).await;
     send_click(&mut s, window, 5, 0, 2, qc).await;
     let c = read_content_window(&mut s, window).await;
     assert_eq!(c.carried, packets::Slot::empty(), "cursor must be empty after even split");

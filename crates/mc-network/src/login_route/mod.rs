@@ -1358,6 +1358,14 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 let audit_grid =
                                     ds.craft9_session(opts.conn_id).map(|s| s.grid);
                                 if craft9::apply_click(ds, opts.conn_id, &click) {
+                    // P60: 拖拽起拖/加槽（button % 4 == 0/1）只累积不发包——vanilla
+                    // mid-drag 静默；此处若回旧快照会擦掉客户端的实时拖拽预览
+                    //（放下时闪一下的真凶）。落子（==2）才走下面的权威同步。
+                    if click.click_type == packets::CLICK_QUICK_CRAFT
+                        && click.button % 4 != 2
+                    {
+                        continue;
+                    }
                                     if let Some(body) =
                                         craft9::build_craft9_content_body(ds, opts.conn_id)
                                     {
@@ -1429,8 +1437,13 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                         } else if click.click_type == packets::CLICK_QUICK_CRAFT {
                             // P60 drag paint on window 0 (three-step start/add/end).
+                            // Mid-drag accumulates silently like vanilla; syncing here
+                            // would wipe the client's live drag preview = flicker.
                             if let Some(ds) = &opts.drops {
                                 handle_drag_w0(ds, opts.conn_id, &click);
+                                if click.button % 4 != 2 {
+                                    continue;
+                                }
                             }
                         } else if click.click_type == packets::CLICK_PICKUP_ALL {
                             // P60 double-click collect on window 0.
