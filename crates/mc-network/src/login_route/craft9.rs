@@ -18,7 +18,7 @@ use mc_world::crafting::{self, CRAFT9_RESULT_SLOT, CRAFT9_WINDOW_ID};
 pub const WORKBENCH_GUI_TITLE: &str = "Crafting";
 
 /// 窗口槽 → 玩家背包槽（10..=36 主包 9..=35；37..=45 快捷栏 36..=44）。
-fn inv_slot(window_slot: i16) -> Option<i16> {
+pub(crate) fn inv_slot(window_slot: i16) -> Option<i16> {
     match window_slot {
         10..=36 => Some(window_slot - 1),
         37..=45 => Some(window_slot - 1),
@@ -424,6 +424,38 @@ fn handle_drag_w1(
     }
 }
 
+/// P60 工作台 Q 扔东西（调用方需先确认光标为空）：合成格整格扔出，
+/// button 0 扔 1 个、1 扔整组，其它返回 None。背包槽走背包扔，结果槽不动。
+pub(crate) fn throw_grid(
+    ds: &DropState,
+    conn: u64,
+    session: &mut Craft9Session,
+    slot: i16,
+    button: i8,
+) -> Option<(i32, i32)> {
+    if !(1..=9).contains(&slot) {
+        return None;
+    }
+    let empty =
+        ds.with_inventory(conn, |inv| inv.cursor().is_none()).unwrap_or(false);
+    if !empty {
+        return None;
+    }
+    let idx = (slot - 1) as usize;
+    let (id, c) = session.grid[idx]?;
+    match button {
+        0 => {
+            session.grid[idx] = if c > 1 { Some((id, c - 1)) } else { None };
+            Some((id, 1))
+        }
+        1 => {
+            session.grid[idx] = None;
+            Some((id, c))
+        }
+        _ => None,
+    }
+}
+
 /// 结果槽：取一份结果到光标（PICKUP），或 SHIFT 连续合成直到背包满/原料不够（整箱整理）。
 fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &packets::ContainerClick) {
     if click.click_type == packets::CLICK_QUICK_MOVE {
@@ -555,6 +587,25 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                     .with_inventory(conn, |inv| inv.add_item(stack.0, stack.1))
                     .unwrap_or(stack.1);
                 session.grid[idx] = if leftover > 0 { Some((stack.0, leftover)) } else { None };
+            }
+            // P60 数字键交换（窗口 1 合成格 1..=9 ↔ 快捷栏/副手，原版 SWAP 口径；
+            // button 0..=8 ↔ 36..44，40 ↔ 副手 45；两边什么都接受）。
+            1..=9 if click.click_type == packets::CLICK_SWAP => {
+                let idx = (click.slot - 1) as usize;
+                let hidx = match click.button {
+                    0..=8 => Some(mc_world::inventory::HOTBAR_START + click.button as usize),
+                    40 => Some(45),
+                    _ => None,
+                };
+                if let Some(h) = hidx {
+                    let grid_stack = session.grid[idx].take();
+                    let inv_stack =
+                        ds.with_inventory(conn, |inv| inv.get(h)).unwrap_or(None);
+                    session.grid[idx] = inv_stack;
+                    ds.with_inventory(conn, |inv| {
+                        inv.set_slot(h, grid_stack);
+                    });
+                }
             }
             s if inv_slot(s).is_some() && click.click_type != packets::CLICK_THROW => {
                 let slot = inv_slot(s).unwrap();
@@ -828,6 +879,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(ds.save_dir());
     }
 
+    /// P60 craft9 grid number-key swap + Q throw (were no-op bounces).
+    #[test]
+    fn p60_craft9_swap_and_throw_grid() {
+        let ds = state();
+        ds.load_inventory(7, "C9");
+        let planks = mc_world::drops::ITEM_OAK_PLANKS;
+        let stone = mc_world::drops::ITEM_STONE;
+        ds.with_inventory(7, |inv| {
+            inv.set_slot(9, Some((planks, 5)));
+            inv.set_slot(36, Some((stone, 1)));
+        });
+        ds.open_craft9(7, 0, 64, 0);
+        let click = |slot, button, ty| packets::ContainerClick {
+            container_id: CRAFT9_WINDOW_ID,
+            state_id: 0,
+            slot,
+            button,
+            click_type: ty,
+        };
+        assert!(apply_click(&ds, 7, &click(10, 0, packets::CLICK_PICKUP)));
+        assert!(apply_click(&ds, 7, &click(1, 0, packets::CLICK_PICKUP)));
+        assert_eq!(ds.craft9_session(7).unwrap().grid[0], Some((planks, 5)));
+        assert!(apply_click(&ds, 7, &click(1, 0, packets::CLICK_SWAP)));
+        assert_eq!(ds.craft9_session(7).unwrap().grid[0], Some((stone, 1)));
+        assert_eq!(
+            ds.with_inventory(7, |inv| inv.get(36)),
+            Some(Some((planks, 5)))
+        );
+        let thrown = ds
+            .with_craft9(7, |session| throw_grid(&ds, 7, session, 1, 0))
+            .flatten();
+        assert_eq!(thrown, Some((stone, 1)));
+        assert!(ds.craft9_session(7).unwrap().grid[0].is_none());
+        let _ = std::fs::remove_dir_all(ds.save_dir());
+    }
     /// P54 A8：断开写 redb `block_entities`，重进 Join 恢复 10 槽快照（不改包流）。
     #[test]
     fn craft9_session_survives_disconnect_and_reconnect() {

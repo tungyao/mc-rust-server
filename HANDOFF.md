@@ -1401,6 +1401,23 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.45 P61 点击一致性（问题 3 放下弹回继续查）
+
+- 锤子测试（tests/click_consistency.rs）：300 次确定性 PICKUP + 100 次 SWAP，
+  每次全量包逐字节对模型，全部通过；服务端对普通点击的同步是精确的。
+- 锤子当场抓到真 bug：click_swap_hotbar 不支持 button 40（副手），客户端预测
+  交换、服务端 no-op 回滚。已修（副手 45 参与交换），锤子变绿。
+- 补齐剩余 no-op 弹回向量：窗口外点击掉落（slot -999，左键整栈/右键 1 个，
+  两窗；之前回滚到光标）；盔甲槽 5..=8 按普通槽放/拿/换/扔/SHIFT
+  （本服盔甲无属性加成，vanilla 装备限制不做）；合成格数字键交换、工作台
+  Q 扔（格/背包；结果槽不动）。
+- 旧口径测试顺手真值化：play_survival 木棍改竖列、play_tools 干草捆改
+  9 组 SHIFT 连做、inventory 盔甲槽断言翻转。
+- cargo test --workspace 41 suite 全绿（偶发 p27 并行 timing flake 与本次无关，
+  单跑 14/14 过）；checker 1185/0/0/0；gen --check 一致。
+- 真机待验：在窗口外点一下（应掉落光标物）、数字键交换、副手 F 交换、
+  Q 扔合成格、穿脱盔甲不再弹。
+
 ## 8. Git 状态 / 提交注意
 
 - **P60（本轮待提交）**：vanilla 形状（shaped cells + shapeless 逐格）+ 拖拽/收集三段式 +

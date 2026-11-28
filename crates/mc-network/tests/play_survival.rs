@@ -103,17 +103,18 @@ async fn craft_oak_planks_then_sticks_in_2x2_grid() {
     assert_eq!(c.carried, packets::Slot { count: 4, item_id: mc_world::drops::ITEM_OAK_PLANKS });
     assert_eq!(c.slots[1], packets::Slot::empty(), "inputs must be consumed");
 
-    // 把 4 木板放回主包，再每次右键放 1 个到格 1/2 → 2 木板 → 4 木棍。
+    // 把 4 木板放回主包，再每次右键放 1 个到格 1/3（左列竖摆）→ 2 木板 → 4 木棍。
+    // P60 vanilla 口径：横摆两格是压力板，竖列才是木棍。
     send_click(&mut s, 4, 9, 0, 0).await;
     let _ = read_content(&mut s).await;
     send_click(&mut s, 5, 9, 0, 0).await;
     let _ = read_content(&mut s).await;
     send_click(&mut s, 6, 1, 1, 0).await;
     let _ = read_content(&mut s).await;
-    send_click(&mut s, 7, 2, 1, 0).await;
+    send_click(&mut s, 7, 3, 1, 0).await;
     let c = read_content(&mut s).await;
     assert_eq!(c.slots[1], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_PLANKS });
-    assert_eq!(c.slots[2], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_PLANKS });
+    assert_eq!(c.slots[3], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_PLANKS });
     // 光标还剩 2 木板（与结果不同物）：先放回主包，再点结果槽取木棍。
     send_click(&mut s, 8, 9, 0, 0).await;
     let _ = read_content(&mut s).await;
@@ -121,7 +122,7 @@ async fn craft_oak_planks_then_sticks_in_2x2_grid() {
     let c = read_content(&mut s).await;
     assert_eq!(c.carried, packets::Slot { count: 4, item_id: mc_world::drops::ITEM_STICK });
     assert_eq!(c.slots[1], packets::Slot::empty());
-    assert_eq!(c.slots[2], packets::Slot::empty());
+    assert_eq!(c.slots[3], packets::Slot::empty());
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

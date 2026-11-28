@@ -147,7 +147,10 @@ async fn workbench_grid9_and_quick_move_are_authoritative() {
     let _ = std::fs::remove_dir_all(&dir);
     let mut inv = PlayerInventory::new();
     inv.set_slot(36, Some((mc_world::drops::ITEM_CRAFTING_TABLE, 1)));
-    inv.set_slot(9, Some((mc_world::drops::ITEM_WHEAT, 9)));
+    // P60 vanilla：9 组小麦（每组 9 个）占 9 格，空格 SHIFT 结果槽自动补满连做。
+    for i in 0..9 {
+        inv.set_slot(9 + i, Some((mc_world::drops::ITEM_WHEAT, 9)));
+    }
     inv.save_to_dir(&dir, "Crafter9", DEFAULT_SEED).unwrap();
     let mutable = Arc::new(MutableWorld::new(DEFAULT_SEED));
     let cache = Arc::new(ChunkCache::new(DEFAULT_SEED, 64).with_mutable(Arc::clone(&mutable)));
@@ -202,22 +205,16 @@ async fn workbench_grid9_and_quick_move_are_authoritative() {
     }
     assert!(saw_ack && saw_open, "place must ack then open GUI");
 
-    // 窗口 1：背包槽 9（窗口 10）拿 9 小麦 → 合成格 1 → 结果槽 SHIFT 整理入包。
+    // P60 vanilla：空格 SHIFT 结果槽 → 自动补满 9 格 → 连做 9 个干草捆入包
+    //（单格 9 小麦不再命中，旧口径已删除）。
     let window = mc_world::crafting::CRAFT9_WINDOW_ID;
-    send_click(&mut s, window, 1, 10, 0, packets::CLICK_PICKUP).await;
+    send_click(&mut s, window, 1, 0, 0, packets::CLICK_QUICK_MOVE).await;
     let c = read_content(&mut s).await;
     assert_eq!(c.window_id, window);
-    send_click(&mut s, window, 2, 1, 0, packets::CLICK_PICKUP).await;
-    let c = read_content(&mut s).await;
-    assert_eq!(
-        c.slots[1],
-        packets::Slot { item_id: mc_world::drops::ITEM_WHEAT, count: 9 }
-    );
-    send_click(&mut s, window, 3, 0, 0, packets::CLICK_QUICK_MOVE).await;
-    let c = read_content(&mut s).await;
     let hay = mc_world::crafting::RECIPES
         .iter().find(|r| r.name == "hay_block").unwrap().result.0;
-    assert!(c.slots.iter().any(|s| s.item_id == hay && s.count == 1));
+    let total: i32 = c.slots[10..46].iter().filter(|s| s.item_id == hay).map(|s| s.count).sum();
+    assert_eq!(total, 9, "SHIFT must craft and stow every complete set");
     assert!(drops.craft9_sessions()[0].grid.iter().all(|s| s.is_none()));
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);

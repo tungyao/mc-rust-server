@@ -1218,6 +1218,66 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 ds.drag_clear(opts.conn_id);
                             }
                         }
+                        // P60: window-outside click (slot -999) drops the cursor stack
+                        // on the ground (vanilla PICKUP-outside; left = whole stack,
+                        // right = one). Previously a no-op that bounced the item
+                        // back to the cursor.
+                        if click.slot == packets::SLOT_CLICKED_OUTSIDE
+                            && click.click_type == packets::CLICK_PICKUP
+                        {
+                            if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
+                                let dropped = ds
+                                    .with_inventory(opts.conn_id, |inv| match inv.cursor() {
+                                        Some((id, count)) if count > 0 => {
+                                            let n = if click.button == 1 { 1 } else { count };
+                                            inv.set_cursor(if count > n {
+                                                Some((id, count - n))
+                                            } else {
+                                                None
+                                            });
+                                            Some((id, n))
+                                        }
+                                        _ => None,
+                                    })
+                                    .flatten();
+                                if let Some((item_id, count)) = dropped {
+                                    if let Err(e) = spawn_thrown_items(
+                                        stream, opts, ds, world, last_pos, last_look, item_id,
+                                        count,
+                                    )
+                                    .await
+                                    {
+                                        debug!("play uuid={} outside-drop spawn failed ({e}), closing", profile.uuid);
+                                        break;
+                                    }
+                                }
+                                if click.container_id == mc_world::crafting::CRAFT9_WINDOW_ID {
+                                    if let Some(body) = craft9::build_craft9_content_body(
+                                        ds,
+                                        opts.conn_id,
+                                    ) {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} outside-drop sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                } else if let Err(e) =
+                                    send_full_inventory(stream, opts, ds).await
+                                {
+                                    debug!("play uuid={} outside-drop sync failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                ds.save_inventory(opts.conn_id, &conn_user);
+                            }
+                            continue;
+                        }
                         // P47：工作台窗口 1 走独立会话，绝不改写玩家背包窗口 0 的 2×2 语义。
                         if click.container_id == mc_world::crafting::CRAFT9_WINDOW_ID {
                             if let Some(ds) = &opts.drops {
@@ -1231,6 +1291,67 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     click.click_type,
                                     click.state_id
                                 );
+                                // P60 工作台 Q 扔东西：合成格整格扔出，背包槽走背包扔，
+                                // 结果槽不动；扔完发掉落实体 + 全量同步（之前是 no-op 弹回）。
+                                if click.click_type == packets::CLICK_THROW {
+                                    if let (Some(ds), Some(world)) =
+                                        (opts.drops.as_ref(), mutable)
+                                    {
+                                        let thrown = ds
+                                            .with_craft9(opts.conn_id, |session| {
+                                                if (1..=9).contains(&click.slot) {
+                                                    craft9::throw_grid(
+                                                        ds,
+                                                        opts.conn_id,
+                                                        session,
+                                                        click.slot,
+                                                        click.button,
+                                                    )
+                                                } else if let Some(inv_idx) =
+                                                    craft9::inv_slot(click.slot)
+                                                {
+                                                    ds.with_inventory(opts.conn_id, |inv| {
+                                                        inv.throw_from_index(
+                                                            inv_idx as usize,
+                                                            click.button,
+                                                        )
+                                                    })
+                                                    .flatten()
+                                                } else {
+                                                    None
+                                                }
+                                            })
+                                            .flatten();
+                                        if let Some((item_id, count)) = thrown {
+                                            if let Err(e) = spawn_thrown_items(
+                                                stream, opts, ds, world, last_pos, last_look,
+                                                item_id, count,
+                                            )
+                                            .await
+                                            {
+                                                debug!("play uuid={} craft9 throw spawn failed ({e}), closing", profile.uuid);
+                                                break;
+                                            }
+                                        }
+                                        if let Some(body) =
+                                            craft9::build_craft9_content_body(ds, opts.conn_id)
+                                        {
+                                            if let Err(e) = write_packet_any(
+                                                stream,
+                                                packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                                &body,
+                                                threshold,
+                                            )
+                                            .await
+                                            {
+                                                debug!("play uuid={} craft9 throw sync failed ({e}), closing", profile.uuid);
+                                                break;
+                                            }
+                                        }
+                                        ds.save_inventory(opts.conn_id, &conn_user);
+                                    }
+                                    continue;
+                                }
                                 if craft9::apply_click(ds, opts.conn_id, &click) {
                                     if let Some(body) =
                                         craft9::build_craft9_content_body(ds, opts.conn_id)

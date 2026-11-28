@@ -1,0 +1,22 @@
+{
+  "id": "p61-click-consistency",
+  "title": "点击一致性：窗口外掉落/副手交换/盔甲槽/合成格交换与Q扔",
+  "status": "done",
+  "owner": "main",
+  "priority": "p0",
+  "deps": [],
+  "branch": "",
+  "created": "2026-11-28T00:00:00+00:00",
+  "updated": "2026-11-28T00:00:00+00:00",
+  "detail": "锤子e2e逐包对模型(300PICKUP+100SWAP+outside-drop)全绿并抓到swap-40真bug；slot-999窗口外掉落；盔甲槽按普通槽；合成格数字键交换；工作台Q扔；旧测试真值化(play_survival/play_tools/inventory)；workspace41suite全绿",
+  "files": [
+    "crates/mc-network/tests/click_consistency.rs",
+    "crates/mc-network/src/login_route/mod.rs",
+    "crates/mc-network/src/login_route/craft9.rs",
+    "crates/mc-network/src/drop_state.rs",
+    "crates/mc-world/src/inventory.rs",
+    "crates/mc-protocol/src/packets/play_entity.rs",
+    "crates/mc-network/tests/play_survival.rs",
+    "crates/mc-network/tests/play_tools.rs"
+  ]
+}

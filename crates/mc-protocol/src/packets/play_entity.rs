@@ -1107,6 +1107,9 @@ pub const CLICK_CLONE: u8 = 3;
 pub const CLICK_QUICK_CRAFT: u8 = 5;
 /// 双击收集（jar `ContainerInput::PICKUP_ALL` id=6）：全菜单同种进光标直到满栈。
 pub const CLICK_PICKUP_ALL: u8 = 6;
+/// 点到窗口外（jar `AbstractContainerMenu.SLOT_CLICKED_OUTSIDE = -999`）：
+/// PICKUP 在此表示扔光标的东西（左键整栈，右键 1 个），其它类型无操作。
+pub const SLOT_CLICKED_OUTSIDE: i16 = -999;
 
 /// C2S ContainerClick（0x12）解析结果（changedSlots/carried 已跳过不返回）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

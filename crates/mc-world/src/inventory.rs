@@ -125,6 +125,8 @@ impl PlayerInventory {
         match click_type {
             0 => self.click_pickup(slot, button),
             1 => self.click_quick_move(slot),
+            // P60：合成格 1..=4 的数字键交换走格↔快捷栏（原版 SWAP 口径）。
+            2 if (1..=4).contains(&slot) => self.swap_grid_hotbar(slot, button),
             2 => self.click_swap_hotbar(slot, button),
             _ => false,
         }
@@ -269,20 +271,42 @@ impl PlayerInventory {
         count < original
     }
 
-    /// 可操作槽（P18 原有语义，保持不变）：主背包 9-35、快捷栏 36-44、副手 45；
-    /// 合成/盔甲 0-8 不碰。SWAP / QUICK_MOVE / THROW 继续走这里。
+    /// 可操作槽（P60：主背包 9-35、快捷栏 36-44、副手 45，外加盔甲 5-8；
+    /// 盔甲槽按普通槽处理——本服盔甲无属性加成（纯装饰），vanilla 的装备类型
+    /// 限制在此不做，免得"穿脱弹回"；合成/结果 0-4 不碰）。
+    /// SWAP / QUICK_MOVE / THROW 继续走这里。
     fn play_slot(&self, slot: i16) -> Option<usize> {
-        if (9..=45).contains(&slot) {
+        if (5..=8).contains(&slot) || (9..=45).contains(&slot) {
             Some(slot as usize)
         } else {
             None
         }
     }
 
-    /// P40 合成格：1-4 也允许 PICKUP（放/取原料）；槽 0 结果由 `craft_result` 处理。
-    /// 只扩展 PICKUP，不改 9-45 原有语义，也不碰盔甲 5-8。
+    /// P60 数字键交换（窗口 0 合成格 1..=4）：与快捷栏/副手互换（原版 SWAP 口径，
+    /// button 0..=8 ↔ 36..44，40 ↔ 副手 45；合成格什么都接受）。结果槽/盔甲槽不进此函数。
+    pub fn swap_grid_hotbar(&mut self, slot: i16, button: i8) -> bool {
+        if !(1..=4).contains(&slot) {
+            return false;
+        }
+        let hidx = match button {
+            0..=8 => HOTBAR_START + button as usize,
+            40 => 45,
+            _ => return false,
+        };
+        let idx = slot as usize;
+        if self.slots[idx].is_none() && self.slots[hidx].is_none() {
+            return false;
+        }
+        self.slots.swap(idx, hidx);
+        true
+    }
+
+    /// P40 合成格 + P60 盔甲格：1-4、5-8 也允许 PICKUP（放/取原料/穿脱）；
+    /// 盔甲按普通槽处理（见 [`Self::play_slot`]）。槽 0 结果由 `craft_result` 处理。
+    /// 只扩展 PICKUP，不改 9-45 原有语义。
     fn pickup_slot(&self, slot: i16) -> Option<usize> {
-        if (1..=4).contains(&slot) || (9..=45).contains(&slot) {
+        if (1..=4).contains(&slot) || (5..=8).contains(&slot) || (9..=45).contains(&slot) {
             Some(slot as usize)
         } else {
             None
@@ -354,10 +378,12 @@ impl PlayerInventory {
             Some(i) => i,
             None => return false,
         };
-        if !(0..=8).contains(&button) {
-            return false;
-        }
-        let hidx = HOTBAR_START + button as usize;
+        // P60：原版 SWAP 口径 button 0..=8 ↔ 快捷栏，40 ↔ 副手 45。
+        let hidx = match button {
+            0..=8 => HOTBAR_START + button as usize,
+            40 => 45,
+            _ => return false,
+        };
         if idx == hidx {
             return false;
         }
@@ -791,10 +817,16 @@ impl PlayerInventory {
     /// button=1 扔整栈；其它 button/越界槽/空槽返回 None。
     /// 返回 (item_id, 扔出数量)，调用方在脚下生成掉落实体。
     pub fn throw_from_slot(&mut self, slot: i16, button: i8) -> Option<(i32, i32)> {
-        if self.cursor.is_some() {
+        let idx = self.play_slot(slot)?;
+        self.throw_from_index(idx, button)
+    }
+
+    /// P60：按背包下标扔（工作台窗口 1 的背包槽 window-1 即下标；与
+    /// `throw_from_slot` 同口径：光标须空，button 0 扔 1 个、1 扔整组）。
+    pub fn throw_from_index(&mut self, idx: usize, button: i8) -> Option<(i32, i32)> {
+        if self.cursor.is_some() || idx >= SLOT_COUNT {
             return None;
         }
-        let idx = self.play_slot(slot)?;
         let (id, c) = self.slots[idx]?;
         match button {
             0 => {
@@ -1165,9 +1197,11 @@ mod tests {
         assert!(inv.apply_click(38, 0, 0));
         assert_eq!(inv.get(38), Some((55, 6)));
         assert_eq!(inv.cursor(), Some((1, 3)));
-        // 合成/盔甲槽不碰。
+        // 合成结果槽 0 不碰；盔甲槽 5 按普通槽放下（P60，当前光标是换来的 (1,3)）。
         assert!(!inv.apply_click(0, 0, 0));
-        assert!(!inv.apply_click(5, 0, 0));
+        assert!(inv.apply_click(5, 0, 0));
+        assert_eq!(inv.get(5), Some((1, 3)));
+        assert_eq!(inv.cursor(), None);
         // 窗外点击是空操作。
         assert!(!inv.apply_click(-999, 0, 0));
         assert!(!inv.apply_click(46, 0, 0));
@@ -1234,9 +1268,14 @@ mod tests {
         assert_eq!(inv.craft_result(0), Some((crate::drops::ITEM_OAK_PLANKS, 4)));
         assert_eq!(inv.cursor(), Some((crate::drops::ITEM_OAK_PLANKS, 4)));
         assert_eq!(inv.get(1), None);
-        // 结果槽与盔甲槽仍不可直接 PICKUP；合成格仍不能 THROW/SWAP/QUICK_MOVE。
+        // 结果槽 0 仍不可直接 PICKUP；盔甲槽 5 按普通槽放下（P60）再拿回；
+        // 合成格仍不能 THROW/SWAP/QUICK_MOVE（走专用路径）。
         assert!(!inv.apply_click(0, 0, 0));
-        assert!(!inv.apply_click(5, 0, 0));
+        assert!(inv.apply_click(5, 0, 0));
+        assert_eq!(inv.get(5), Some((crate::drops::ITEM_OAK_PLANKS, 4)));
+        assert!(inv.apply_click(5, 0, 0));
+        assert_eq!(inv.get(5), None);
+        assert_eq!(inv.cursor(), Some((crate::drops::ITEM_OAK_PLANKS, 4)));
         // 空合成格可用光标里的木板放入/取回（只扩展 PICKUP，不碰盔甲/快捷栏语义）。
         assert!(inv.apply_click(2, 0, 0));
         assert_eq!(inv.get(2), Some((crate::drops::ITEM_OAK_PLANKS, 4)));
@@ -1495,5 +1534,32 @@ mod tests {
         assert_eq!(inv.cursor(), Some((7, 16)));
         assert_eq!(inv.get(12), None);
         assert_eq!(inv.get(36), None);
+    }
+
+    #[test]
+    fn p60_armor_slots_behave_like_plain_slots() {
+        let mut inv = PlayerInventory::new();
+        // P60 盔甲槽按普通槽处理（穿脱/交换/扔不再弹回；本服盔甲无属性，
+        // vanilla 装备类型限制在此不做）。
+        inv.set_cursor(Some((7, 3)));
+        assert!(inv.apply_click(5, 0, 0));
+        assert_eq!(inv.get(5), Some((7, 3)));
+        assert_eq!(inv.cursor(), None);
+        assert!(inv.apply_click(5, 0, 0));
+        assert_eq!(inv.get(5), None);
+        assert_eq!(inv.cursor(), Some((7, 3)));
+        inv.set_cursor(None);
+        // 数字键与快捷栏交换。
+        inv.slots[5] = Some((7, 1));
+        inv.slots[36] = Some((8, 2));
+        assert!(inv.apply_click(5, 0, 2));
+        assert_eq!(inv.get(5), Some((8, 2)));
+        assert_eq!(inv.get(36), Some((7, 1)));
+        // SHIFT 进包，Q 扔。
+        assert!(inv.apply_click(5, 0, 1));
+        assert_eq!(inv.get(5), None);
+        inv.slots[6] = Some((8, 3));
+        assert_eq!(inv.throw_from_slot(6, 0), Some((8, 1)));
+        assert_eq!(inv.get(6), Some((8, 2)));
     }
 }
