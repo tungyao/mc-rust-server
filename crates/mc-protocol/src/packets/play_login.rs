@@ -211,6 +211,110 @@ pub fn encode_login_play_packet(v: &LoginPlay, out: &mut Vec<u8>) {
     encode_packet(PLAY_LOGIN_PLAY_ID, &body, out);
 }
 
+/// Respawn S2C 包 ID（Play CB `0x54` respawn，777 = 84）。
+/// P62 前明确未做（survival_sync TODO）：死亡界面 Respawn 按钮无人接，
+/// 点了也只回旧状态 = 卡死。本包让客户端退出死亡界面。
+pub const PLAY_RESPAWN_S2C_ID: i32 = super::packet_id("clientbound.play", "respawn");
+
+/// S2C Respawn（与 Login Play 共用 CommonPlayerSpawnInfo 口径，按
+/// minecraft.wiki Play#Respawn 26.3：DimensionType VarInt / DimensionName /
+/// HashedSeed Long / GameMode VarInt / PreviousGameMode / IsDebug / IsFlat /
+/// HasDeathLocation Bool(+可选维度+Position) / PortalCooldown VarInt /
+/// SeaLevel VarInt / DataKept Byte；正常死亡重生 data_kept=0 即不保留）。
+/// PreviousGameMode 与 LoginPlay 同口径（None 编单字节 0x00，两种读法都兼容）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Respawn {
+    pub dimension_type: i32,
+    pub dimension_name: String,
+    pub seed: i64,
+    pub gamemode: u8,
+    pub is_debug: bool,
+    pub is_flat: bool,
+    pub portal_cooldown: i32,
+    pub sea_level: i32,
+}
+
+impl Respawn {
+    /// 与 LoginPlay::default() 同世界的重生包（生存/主世界口径；gamemode 由调用方按 hub 填）。
+    pub fn overworld(gamemode: u8) -> Self {
+        let login = LoginPlay::default();
+        Self {
+            dimension_type: login.dimension_type,
+            dimension_name: login.dimension_name,
+            seed: login.seed,
+            gamemode,
+            is_debug: login.is_debug,
+            is_flat: login.is_flat,
+            portal_cooldown: 0,
+            sea_level: login.sea_level,
+        }
+    }
+
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        write_varint(self.dimension_type, out);
+        encode_string(&self.dimension_name, out);
+        write_i64_be(self.seed, out);
+        write_varint(self.gamemode as i32, out);
+        out.push(0); // previousGameMode None（与 LoginPlay 同口径；wiki VarInt-enum 0=undefined 同字节）
+        write_bool(self.is_debug, out);
+        write_bool(self.is_flat, out);
+        out.push(0); // 无死亡地点（恢复指南针无指向；MVP 不猜 Position 字节）
+        write_varint(self.portal_cooldown, out);
+        write_varint(self.sea_level, out);
+        out.push(0); // data_kept=0：正常死亡重生不保留客户端数据（wiki 原版口径）
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let mut off = 0;
+        let (dimension_type, n) = read_varint(&buf[off..])?;
+        off += n;
+        let (dimension_name, n) = decode_string(&buf[off..])?;
+        off += n;
+        let (seed, n) = read_i64_be(&buf[off..])?;
+        off += n;
+        let (gamemode, n) = read_varint(&buf[off..])?;
+        off += n;
+        let (prev_none, n) = read_bool(&buf[off..])?;
+        off += n;
+        if prev_none {
+            let (_, n) = read_varint(&buf[off..])?;
+            off += n;
+        }
+        let (is_debug, n) = read_bool(&buf[off..])?;
+        off += n;
+        let (is_flat, n) = read_bool(&buf[off..])?;
+        off += n;
+        let (has_death, n) = read_bool(&buf[off..])?;
+        off += n;
+        if has_death {
+            let (_, n) = decode_string(&buf[off..])?;
+            off += n;
+            let (_, n) = read_i64_be(&buf[off..])?;
+            off += n;
+        }
+        let (portal_cooldown, n) = read_varint(&buf[off..])?;
+        off += n;
+        let (sea_level, n) = read_varint(&buf[off..])?;
+        off += n;
+        if buf.len() <= off {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let _data_kept = buf[off];
+        off += 1;
+        Ok((
+            Self { dimension_type, dimension_name, seed, gamemode: gamemode as u8, is_debug, is_flat, portal_cooldown, sea_level },
+            off,
+        ))
+    }
+}
+
+/// Respawn 打成完整线包。
+pub fn encode_respawn_packet(v: &Respawn, out: &mut Vec<u8>) {
+    let mut body = Vec::new();
+    v.encode_body(&mut body);
+    encode_packet(PLAY_RESPAWN_S2C_ID, &body, out);
+}
+
 /// Set Center Chunk：客户端视距中心（均为 VarInt）。
 #[cfg(test)]
 mod tests {
@@ -252,5 +356,23 @@ mod tests {
         let mut re = Vec::new();
         got.encode_body(&mut re);
         assert_eq!(re, body, "Login(play) 编码必须与原版抓包逐字节一致");
+    }
+
+    /// P62 Respawn(0x54)：ID 必须 84；编解码往返一致且消费全部字节。
+    #[test]
+    fn play_respawn_id_and_roundtrip() {
+        assert_eq!(PLAY_RESPAWN_S2C_ID, 84);
+        let v = Respawn::overworld(0);
+        let mut pkt = Vec::new();
+        encode_respawn_packet(&v, &mut pkt);
+        let (_, n) = read_varint(&pkt).unwrap();
+        let (id, m) = decode_packet_id(&pkt[n..]).unwrap();
+        assert_eq!(id, PLAY_RESPAWN_S2C_ID);
+        let (got, used) = Respawn::decode_body(&pkt[n + m..]).unwrap();
+        assert_eq!(got, v);
+        assert_eq!(used, pkt.len() - n - m, "encode/decode 必须消费全部字节");
+        // 正常死亡重生：结尾 data_kept=0，且 previousGameMode/死亡地点均为单字节 0。
+        let body = &pkt[n + m..];
+        assert_eq!(*body.last().unwrap(), 0);
     }
 }

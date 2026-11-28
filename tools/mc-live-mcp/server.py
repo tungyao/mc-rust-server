@@ -144,6 +144,7 @@ SUITES = {
     "workbench_drag": ["cargo", "test", "-p", "mc-network", "--test", "workbench_gui_e2e"],
     "click_consistency": ["cargo", "test", "-p", "mc-network", "--test", "click_consistency"],
     "recipes": ["cargo", "test", "-p", "mc-world", "--lib", "crafting"],
+    "respawn": ["cargo", "test", "-p", "mc-network", "--test", "play_survival", "fall_death"],
 }
 
 

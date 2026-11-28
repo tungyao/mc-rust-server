@@ -1532,6 +1532,24 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                     Err(e) => debug!("play uuid={} bad container click: {e}", profile.uuid),
                 }
             }
+            Ok((id, payload)) if id == packets::PLAY_CLIENT_COMMAND_C2S_ID => {
+                // P62 死亡界面 Respawn 按钮：action 0 = perform_respawn。
+                // 之前掉进未知包忽略分支 = 点了毫无反应、卡死在死亡界面。
+                match packets::decode_client_command(&payload) {
+                    Ok((action, _)) if action == packets::CLIENT_COMMAND_RESPAWN => {
+                        if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
+                            if ds.respawn(opts.conn_id, world) {
+                                debug!("play uuid={} respawned (button)", profile.uuid);
+                                ds.save_inventory(opts.conn_id, &conn_user);
+                            }
+                        }
+                    }
+                    Ok((action, _)) => {
+                        debug!("play uuid={} client_command action={action} ignored", profile.uuid);
+                    }
+                    Err(e) => debug!("play uuid={} bad client_command: {e}", profile.uuid),
+                }
+            }
             Ok((id, payload)) => {
                 debug!("play uuid={} c2s id={id:#04x} len={} (ignored)", profile.uuid, payload.len());
             }

@@ -1401,6 +1401,15 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.50 P62 重生闭环（死亡卡死修）
+
+- 用户报“死了重生卡住”。根因：服务端死亡立刻满血+传送（不等按钮），而死亡界面
+  Respawn按钮发的client_command(0x0C action0)掉进未知包忽略分支 → 点了毫无反应。
+- 修：死亡只停Health 0等按钮；ticker尸体跳过（不衰减/不饿伤/不自动复活）；按钮触发
+  respawn()：先发CB Respawn(0x54=84，wiki 26.3 CommonPlayerSpawnInfo口径，data_kept=0)
+  退出死亡界面，再掉落/清包/满血/回出生点/Content。previousGameMode与Login同口径单字节0。
+- 单测改ticker留尸+respawn()语义；socket e2e加600ms无自动复活静默窗+按钮+Respawn断言。
+- workspace 41suite全绿（p27 bonemeal并行抖动复跑过，与本次无关）。MCP run_suite加respawn项。
 ### 5.49 P61收尾：用户实机复测通过
 
 - 用户原话“这次感觉没问题”（快速拖拽放下不再闪，工作台到背包）。

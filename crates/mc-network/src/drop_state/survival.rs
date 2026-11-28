@@ -2,12 +2,14 @@
 //!
 //! 权威状态只在 `super::DropState::physics_tick` 的唯一 ticker 内推进；连接侧只发
 //! SetHealth/背包/位置同步包（P18.1 R1：连接侧绝不 tick，避免多连接倍速）。
-//! 死亡时按既有掉落路径生成 ItemEntity 并经 BroadcastHub fan-out，清空背包、
-//! 恢复满状态、位置回 `WorldGen::spawn_pos`（PlayerPositionSync 0x49 + SetHealth）。
+//! P62：死亡只记 Health 0（客户端弹死亡界面），等 C2S Client Command action 0
+//! （Respawn 按钮）才走 `respawn`：先发 CB Respawn(0x54) 退出死亡界面，再按既有
+//! 掉落路径生成 ItemEntity 并经 BroadcastHub fan-out，清空背包、满状态、回出生点
+//!（PlayerPositionSync 0x49 + SetHealth + 全量 Content）。
 
 use super::DropState;
 use crate::login_route::drop_sync::build_full_inventory_body;
-use crate::login_route::survival_sync::{build_respawn_position_body, build_set_health_body};
+use crate::login_route::survival_sync::{build_respawn_body, build_respawn_position_body, build_set_health_body};
 use mc_protocol::packets;
 use mc_world::{MutableWorld, SurvivalState};
 use std::sync::atomic::Ordering;
@@ -76,24 +78,29 @@ impl DropState {
     }
 
     /// 全服唯一 ticker 内调用：按全局 tick 模节拍推进饥饿与饿死伤害；
-    /// 非满状态经 hub 发 SetHealth；死亡走 `handle_death` 闭环。
-    pub(crate) fn tick_survival(&self, world: &MutableWorld) {
+    /// 非满状态经 hub 发 SetHealth。P62：尸体不再自动复活，只等客户端重生按钮。
+    pub(crate) fn tick_survival(&self) {
         let now = self.tick_count.load(Ordering::Relaxed);
         let hunger_due = now % self.hunger_ticks().max(1) == 0;
         let starve_due = now % self.starvation_ticks().max(1) == 0;
         // 注意：死亡检测必须每 tick 都跑（否则伤害恰好落在两个饥饿节拍之间时，
         // 尸体要等到下一个节拍才处理，甚至可能一直卡住）；只有衰减/扣血按节拍。
         let mut changed: Vec<(u64, SurvivalState)> = Vec::new();
-        let mut dead: Vec<u64> = Vec::new();
         {
             let mut survs = self.lock_surv();
             let mut invs = self.lock_invs();
             for (conn_id, state) in survs.iter_mut() {
+                if state.is_dead() {
+                    // P62 尸体等待客户端重生按钮：不衰减、不饿伤、不自动复活。
+                    // 致死一击已同步 Health 0（坠落走 apply_fall_and_sync，饿死走
+                    // changed/unicast_health），客户端停在死亡界面直到点重生。
+                    continue;
+                }
                 let mut dirty = false;
                 if hunger_due && state.decay_one() {
                     dirty = true;
                 }
-                if starve_due && state.food == 0 && !state.is_dead() {
+                if starve_due && state.food == 0 {
                     state.starve_damage();
                     dirty = true;
                 }
@@ -103,16 +110,10 @@ impl DropState {
                     }
                     changed.push((*conn_id, *state));
                 }
-                if state.is_dead() {
-                    dead.push(*conn_id);
-                }
             }
         }
         for (conn_id, state) in changed {
             self.unicast_health(conn_id, &state);
-        }
-        for conn_id in dead {
-            self.handle_death(conn_id, world);
         }
     }
 
@@ -122,6 +123,28 @@ impl DropState {
         if let Some(hub) = hub.as_ref() {
             hub.unicast(conn_id, packets::PLAY_SET_HEALTH_S2C_ID, build_set_health_body(state));
         }
+    }
+
+    /// P62 重生按钮闭环（C2S Client Command action 0 触发）：活人不做事；
+    /// 尸体先发 CB Respawn(0x54) 让客户端退出死亡界面，再走 `handle_death`
+    ///（掉落/清包/满血/回出生点/Content）。返回是否真的复活了。
+    pub(crate) fn respawn(&self, conn_id: u64, world: &MutableWorld) -> bool {
+        if !self.survival_state(conn_id).is_some_and(|s| s.is_dead()) {
+            return false;
+        }
+        let gamemode = {
+            let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner());
+            hub.as_ref().map(|h| h.gamemode(conn_id)).unwrap_or_default()
+        };
+        let gm_id = match gamemode {
+            crate::broadcast::GameMode::Creative => 1,
+            _ => 0,
+        };
+        if let Some(hub) = self.hub.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+            hub.unicast(conn_id, packets::PLAY_RESPAWN_S2C_ID, build_respawn_body(gm_id));
+        }
+        self.handle_death(conn_id, world);
+        true
     }
 
     /// 死亡闭环：背包全部内容按既有掉落路径生成实体并广播；清空背包；
@@ -254,8 +277,7 @@ mod tests {
         // 不调用 ticker 时状态不变（连接侧绝不 tick）。
         assert_eq!(state.survival_state(3).unwrap().health, 20.0);
         // 直接验证 tick 主体（单测无 socket：hub 为 None，只改权威状态）。
-        let world = Arc::new(MutableWorld::new(7));
-        state.tick_survival(&world);
+        state.tick_survival();
         let after = state.survival_state(3).unwrap();
         assert_eq!(after.health, 19.0);
         assert_eq!(after.food, 0);
@@ -273,7 +295,14 @@ mod tests {
         state.apply_survival(9, |s| {
             *s = SurvivalState { health: 0.0, food: 3, saturation: 1.0 };
         });
-        state.tick_survival(&world);
+        // P62：ticker 不再自动复活——尸体保持死亡、背包原样，等重生按钮。
+        state.tick_survival();
+        assert!(state.survival_state(9).unwrap().is_dead());
+        assert!(!state.with_inventory(9, |inv| inv.is_empty()).unwrap_or(true));
+        // 活人点重生按钮无事发生。
+        assert!(!state.respawn(7, &world));
+        // 尸体点重生：掉落/清包/满血。
+        assert!(state.respawn(9, &world));
         assert!(state.with_inventory(9, |inv| inv.is_empty()).unwrap_or(false));
         let after = state.survival_state(9).unwrap();
         assert_eq!((after.health, after.food, after.saturation), (MAX_HEALTH, MAX_FOOD, MAX_SATURATION));

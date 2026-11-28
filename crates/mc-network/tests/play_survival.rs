@@ -237,7 +237,33 @@ async fn fall_death_drops_inventory_clears_bag_and_respawns_at_spawn() {
         .encode_body(&mut landed);
     mc_network::framing::write_packet(&mut s, packets::PLAY_MOVE_POS_C2S_ID, &landed).await.unwrap();
 
-    // 死亡闭环：掉落 Spawn + 清空后的 Content + 回出生点 PositionSync + 满血 SetHealth。
+    // P62 重生闭环：死亡先停在 Health 0（死亡界面），不等按钮不复活；
+    // 点 Respawn（client_command action 0）才发 Respawn(0x54)+掉落+清包+满血+回出生点。
+    let dead = read_until(&mut s, packets::PLAY_SET_HEALTH_S2C_ID, health_of, |h| h.health == 0.0).await;
+    assert_eq!(dead.health, 0.0);
+    // 未点按钮前必须无自动复活（600ms 内不得出现满血/Respawn/空包）。
+    let quiet = tokio::time::timeout(Duration::from_millis(600), async {
+        loop {
+            let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+            if id == packets::PLAY_SET_HEALTH_S2C_ID && health_of(&payload).health == 20.0 {
+                panic!("must not auto-revive before respawn button");
+            }
+            if id == packets::PLAY_RESPAWN_S2C_ID {
+                panic!("must not send Respawn before respawn button");
+            }
+        }
+    })
+    .await;
+    assert!(quiet.is_err(), "silence window must expire without revive packets");
+    // 点死亡界面 Respawn 按钮。
+    let mut cmd = Vec::new();
+    write_varint(packets::CLIENT_COMMAND_RESPAWN, &mut cmd);
+    mc_network::framing::write_packet(&mut s, packets::PLAY_CLIENT_COMMAND_C2S_ID, &cmd)
+        .await
+        .unwrap();
+
+    // 死亡闭环：Respawn(0x54) + 掉落 Spawn + 清空后的 Content + 回出生点 PositionSync + 满血 SetHealth。
+    let mut saw_respawn = false;
     let mut saw_spawn = false;
     let mut saw_empty = false;
     let mut saw_pos = false;
@@ -245,6 +271,7 @@ async fn fall_death_drops_inventory_clears_bag_and_respawns_at_spawn() {
     for _ in 0..100 {
         let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
         match id {
+            packets::PLAY_RESPAWN_S2C_ID => saw_respawn = true,
             packets::PLAY_SPAWN_ENTITY_S2C_ID => saw_spawn = true,
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let c = packets::SetContainerContent::decode_body(&payload).unwrap().0;
@@ -264,11 +291,11 @@ async fn fall_death_drops_inventory_clears_bag_and_respawns_at_spawn() {
             }
             _ => {}
         }
-        if saw_spawn && saw_empty && saw_pos && saw_full_health {
+        if saw_respawn && saw_spawn && saw_empty && saw_pos && saw_full_health {
             break;
         }
     }
-    assert!(saw_spawn && saw_empty && saw_pos && saw_full_health);
+    assert!(saw_respawn && saw_spawn && saw_empty && saw_pos && saw_full_health);
     let items = drops.items.lock().unwrap();
     let ids = items.ids();
     assert_eq!(ids.len(), 1, "bag contents must become one dropped stack");

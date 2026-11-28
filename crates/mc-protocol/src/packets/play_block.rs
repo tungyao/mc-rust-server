@@ -26,6 +26,14 @@ pub const PLAY_USE_ITEM_ON_C2S_ID: i32 = super::packet_id("serverbound.play", "u
 pub const PLAY_USE_ITEM_C2S_ID: i32 = super::packet_id("serverbound.play", "use_item");
 /// C2S Punch（挥拳动画）包 ID（777 SB `0x2E`）：空包体，只忽略。
 pub const PLAY_PUNCH_C2S_ID: i32 = super::packet_id("serverbound.play", "punch");
+/// C2S Client Command（死亡界面 Respawn 按钮 / 统计信息请求）包 ID（777 SB `0x0C`）。
+/// 包体：Action VarInt（0 = perform_respawn，1 = request_stats）。
+/// P62：之前被当未知包忽略 → 死亡界面点重生毫无反应、卡死。
+pub const PLAY_CLIENT_COMMAND_C2S_ID: i32 = super::packet_id("serverbound.play", "client_command");
+/// Client Command Action：死亡重生（26.3 `ServerboundClientCommandPacket$Action.PERFORM_RESPAWN`）。
+pub const CLIENT_COMMAND_RESPAWN: i32 = 0;
+/// Client Command Action：请求统计（26.3 `REQUEST_STATS`；本服 journal/stats 走 HTTP，不处理）。
+pub const CLIENT_COMMAND_REQUEST_STATS: i32 = 1;
 /// C2S Click Container：`container_click`（Hashed Slot 复杂，本轮只忽略不断线，见模块文档）。
 pub const PLAY_CLICK_CONTAINER_C2S_ID: i32 = super::packet_id("serverbound.play", "container_click");
 /// C2S Set Held Item（切换手持槽位）包 ID（777 SB `0x36`）：P17 暂不解析，只忽略。
@@ -125,6 +133,12 @@ impl PlayerAction {
         off += n;
         Ok((Self { status, x, y, z, face, sequence }, off))
     }
+}
+
+/// C2S Client Command（0x0C）：单 VarInt Action。
+/// P62：死亡界面 Respawn 按钮发 action 0；解码失败不断线，调用方忽略即可。
+pub fn decode_client_command(buf: &[u8]) -> Result<(i32, usize), ProtocolError> {
+    read_varint(buf)
 }
 
 /// C2S Use Item On（0x42）：Hand + 方块坐标 + Face(VarInt) + 3×Float + 2×Bool + Sequence。
@@ -316,6 +330,7 @@ mod tests {
         assert_eq!(PLAY_USE_ITEM_ON_C2S_ID, 0x42);
         assert_eq!(PLAY_USE_ITEM_C2S_ID, 0x43);
         assert_eq!(PLAY_PUNCH_C2S_ID, 0x2E);
+        assert_eq!(PLAY_CLIENT_COMMAND_C2S_ID, 0x0C);
         assert_eq!(PLAY_BLOCK_UPDATE_S2C_ID, 0x08);
         assert_eq!(PLAY_BLOCK_CHANGED_ACK_S2C_ID, 0x04);
     }

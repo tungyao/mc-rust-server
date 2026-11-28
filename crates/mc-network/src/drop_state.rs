@@ -421,9 +421,9 @@ impl DropState {
         if self.hunger_detail_enabled.load(Ordering::Relaxed) {
             self.tick_activity_exhaustion();
         }
-        // P40 生存：饥饿衰减/饿死伤害/死亡处理都在本唯一 ticker 内推进，连接侧绝不 tick
-        //（P18.1 R1 不重犯）。放在其它物理之后，保持既有物理时序不变。
-        self.tick_survival(world);
+        // P40 生存：饥饿衰减/饿死伤害在本唯一 ticker 内推进，连接侧绝不 tick
+        //（P18.1 R1 不重犯）。P62：尸体只等客户端重生按钮，不自动复活。
+        self.tick_survival();
     }
 
     /// P22：按 `(now - planted) / interval` 算应处 age，到阶段即

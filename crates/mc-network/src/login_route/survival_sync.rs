@@ -4,10 +4,10 @@
 //! 包体按 minecraft.wiki Play#Set_Health 已验证口径：Health Float / Food VarInt /
 //! Food Saturation Float。
 //!
-//! TODO（明确未做）：不发 CB Respawn（0x54 / 十进制 84）。该包体需 dimension_type
-//! 注册表 ID + hashed seed + 死亡地点等十余字段，本轮未做原版抓包验证，按任务约束
-//! 宁可不猜；死亡闭环改用已验证的 PlayerPositionSync 0x49 + SetHealth + 全量 Content。
-//! 客户端死亡界面/Respawn 按钮的真实体验留待后续抓包后补齐。
+//! P62 重生闭环：死亡只发 Health 0（客户端弹死亡界面），等 C2S Client Command(0x0C)
+//! action 0（Respawn 按钮）才发 CB Respawn（0x54/84）+ 掉落/清包/满血/回出生点。
+//! Respawn 包体按 wiki Play#Respawn 26.3（与 Login 共用 CommonPlayerSpawnInfo 口径，
+//! data_kept=0 正常死亡不保留）。之前未发 Respawn 且自动满血，按钮无人接 = 卡死。
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use super::login::{write_packet_any, PlayOptions};
@@ -35,6 +35,13 @@ pub(crate) async fn send_set_health<S: AsyncRead + AsyncWrite + Unpin>(
     let Some(state) = drops.survival_state(conn_id) else { return Ok(()) };
     let body = build_set_health_body(&state);
     write_packet_any(stream, packets::PLAY_SET_HEALTH_S2C_ID, &body, opts.threshold).await
+}
+
+/// 组 Respawn 包体（P62 复活，0x54；字段与 LoginPlay::default() 同世界）。
+pub fn build_respawn_body(gamemode: u8) -> Vec<u8> {
+    let mut body = Vec::new();
+    packets::Respawn::overworld(gamemode).encode_body(&mut body);
+    body
 }
 
 /// 组 PlayerPositionSync 包体（复活回出生点，已验证 0x49/61B 口径，与 Join 同构）。
