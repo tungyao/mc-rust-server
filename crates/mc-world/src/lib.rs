@@ -143,6 +143,10 @@ pub const OAK_LEAVES_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft
 /// `Blocks.OAK_SAPLING.defaultBlockState()`（stage=0）：`data/777/blocks.json` 的
 /// `oak_sapling.default_state_id=30`（P23 种植用；长成树/骨粉留后续）。
 pub const OAK_SAPLING_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:oak_sapling") as u16;
+/// P63 木板放置：`data/777/blocks.json` 的 `oak_planks.default_state_id=15`。
+/// 缺了它右键只 ack（P28 圆石同款幽灵块）：客户端预测放置连扣 4 个，
+/// 服务端没消费，等下次背包同步又全恢复——“用一个消失一个，最后又回来”。
+pub const OAK_PLANKS_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:oak_planks") as u16;
 pub const COAL_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:coal_ore") as u16;
 pub const IRON_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:iron_ore") as u16;
 /// `Blocks.FARMLAND.defaultBlockState()`（干燥 moisture=0）：`data/777/blocks.json` 的

@@ -1401,6 +1401,14 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.52 P63 木板放置幽灵块（右键消失又回来）
+
+- 用户报：工作台拿4木板，右键用一个消失一个，全没后点工作台又回来4个。
+- 根因两道门全缺木板：block_for_item无映射→只ack不消费（客户端预测连扣）；
+  PLACEABLE_BLOCK_IDS allowlist无15→即使有映射也回滚。恢复是工作台GUI的Content
+  捎带服务端背包快照，把客户端预测覆盖回去。P28圆石同款坑。
+- 修：OAK_PLANKS_BLOCK_ID=15（blocks.json default_state_id）、映射、挖掉返还木板、
+  allowlist加到8个；socket e2e钉死放1个剩3个+挖掉变空气。41suite全绿。
 ### 5.51 P62.1 复活后“加载地形中”修（区块重发）
 
 - 用户点重生后卡“加载地形中”：日志证实按钮已处理（respawned）、客户端退了死亡界面，

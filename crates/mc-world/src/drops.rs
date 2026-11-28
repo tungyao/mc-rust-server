@@ -11,6 +11,7 @@
 //! | cobblestone(14) | cobblestone(62)×1 |
 //! | sand(121) | sand(88)×1 |
 //! | oak_log(140) | oak_log(163)×1 |
+//! | oak_planks(15, P63) | oak_planks(63)×1 |
 //! | oak_leaves(294) | 1/8 oak_sapling(77)×1，否则 1/8 stick(1060)×1（world+pos hash） |
 //! | oak_sapling(30) | oak_sapling(77)×1 |
 //! | coal_ore(136) | coal(1010)×1 |
@@ -28,7 +29,8 @@
 use crate::{
     COAL_ORE_BLOCK_ID, COBBLESTONE_BLOCK_ID, DIRT_BLOCK_ID, FARMLAND_BLOCK_ID, GRASS_BLOCK_ID,
     IRON_ORE_BLOCK_ID,
-    OAK_LEAVES_BLOCK_ID, OAK_LOG_BLOCK_ID, OAK_SAPLING_BLOCK_ID, SAND_BLOCK_ID, STONE_BLOCK_ID,
+    OAK_LEAVES_BLOCK_ID, OAK_LOG_BLOCK_ID, OAK_PLANKS_BLOCK_ID, OAK_SAPLING_BLOCK_ID, SAND_BLOCK_ID,
+    STONE_BLOCK_ID,
 };
 
 /// `minecraft:item` 注册表 ID，编译期从 `mc_registry::ITEMS`（由 `build.rs` 从
@@ -196,6 +198,8 @@ pub fn drops_for_block(block_id: u16, x: i32, y: i32, z: i32, seed: i64) -> Vec<
         COBBLESTONE_BLOCK_ID => vec![Drop { item_id: ITEM_COBBLESTONE, count: 1 }],
         SAND_BLOCK_ID => vec![Drop { item_id: ITEM_SAND, count: 1 }],
         OAK_LOG_BLOCK_ID => vec![Drop { item_id: ITEM_OAK_LOG, count: 1 }],
+        // P63：放下的木板挖掉返还木板（不断链，与圆石同口径）。
+        OAK_PLANKS_BLOCK_ID => vec![Drop { item_id: ITEM_OAK_PLANKS, count: 1 }],
         OAK_LEAVES_BLOCK_ID => {
             let h = hash_pos(seed, x, y, z) % 8;
             if h == 0 {
@@ -227,6 +231,9 @@ pub fn block_for_item(item_id: i32) -> Option<u16> {
         ITEM_DIRT => Some(DIRT_BLOCK_ID),
         ITEM_SAND => Some(SAND_BLOCK_ID),
         ITEM_OAK_LOG => Some(OAK_LOG_BLOCK_ID),
+        // P63：橡木木板可放置（default_state 15；之前漏映射导致右键幽灵块，
+        // 见 OAK_PLANKS_BLOCK_ID 注释）。
+        ITEM_OAK_PLANKS => Some(OAK_PLANKS_BLOCK_ID),
         // P47：放置工作台 → 网络层为连接开 3×3 合成会话。
         ITEM_CRAFTING_TABLE => Some(CRAFTING_TABLE_BLOCK_ID),
         // 草方块没有对应物品（草掉泥土）；原木树叶等其余暂不支持；
@@ -451,6 +458,7 @@ mod tests {
         assert_eq!(block_for_item(ITEM_SAND), Some(SAND_BLOCK_ID));
         assert_eq!(block_for_item(ITEM_OAK_LOG), Some(OAK_LOG_BLOCK_ID));
         assert_eq!(block_for_item(ITEM_COBBLESTONE), Some(COBBLESTONE_BLOCK_ID));
+        assert_eq!(block_for_item(ITEM_OAK_PLANKS), Some(OAK_PLANKS_BLOCK_ID));
         assert_eq!(block_for_item(ITEM_STICK), None);
     }
 
