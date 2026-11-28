@@ -1,5 +1,6 @@
 //! mc-world: Chunk 存储 + 生成 + 存档，不依赖网络
 //! 对标 FerrumC world + SteelMC parity 思路
+pub mod blockitems; // P64：通用方块物品口径（同名即方块物品）
 pub mod crafting;
 pub mod crops;
 pub mod drops;

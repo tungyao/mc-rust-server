@@ -79,9 +79,10 @@ pub const PLACEABLE_BLOCK_IDS: [u16; 8] = [
     crate::drops::CRAFTING_TABLE_BLOCK_ID, // P47：工作台可放置并开 3×3 会话
 ];
 
-/// 是否允许玩家放置该方块 ID（P17 allowlist，熔炉/水等不在内）。
+/// 是否允许玩家放置该方块 ID（P17 allowlist + P64 通用同名口径：有同名物品即
+/// 可放置；空气/水/小麦作物等无同名物品或在拒绝表里，仍不可放置）。
 pub fn is_placeable(id: u16) -> bool {
-    PLACEABLE_BLOCK_IDS.contains(&id)
+    PLACEABLE_BLOCK_IDS.contains(&id) || crate::blockitems::is_block_item(id)
 }
 
 /// 可替换（放置目标必须）方块：空气/水。
@@ -894,9 +895,12 @@ mod tests {
         assert!(is_placeable(STONE_BLOCK_ID));
         assert!(is_placeable(GRASS_BLOCK_ID));
         assert!(is_placeable(OAK_LOG_BLOCK_ID));
+        // P64 通用口径：同名方块物品直接可放置，不再逐个加 allowlist。
+        assert!(is_placeable(OAK_PLANKS_BLOCK_ID));
         assert!(!is_placeable(AIR_BLOCK_ID));
         assert!(!is_placeable(WATER_BLOCK_ID));
-        assert!(!is_placeable(crate::COAL_ORE_BLOCK_ID));
+        // P64：煤矿石有同名方块物品，原版可放置（挖掉仍按特殊臂掉煤，不断链）。
+        assert!(is_placeable(crate::COAL_ORE_BLOCK_ID));
         assert!(is_replaceable(AIR_BLOCK_ID));
         assert!(is_replaceable(WATER_BLOCK_ID));
         assert!(!is_replaceable(STONE_BLOCK_ID));

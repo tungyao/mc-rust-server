@@ -218,12 +218,18 @@ pub fn drops_for_block(block_id: u16, x: i32, y: i32, z: i32, seed: i64) -> Vec<
         // P23 树苗：挖掉种下的树苗原样返还（与小麦未熟口径一致；长成树/树叶 decay 留后续）。
         OAK_SAPLING_BLOCK_ID => vec![Drop { item_id: ITEM_OAK_SAPLING, count: 1 }],
         // P22/P33/P37：作物掉落规则集中在 `crops::drops`（薄 shim）；
-        // 未命中任何作物/新方块才返回空，旧表各臂的优先级不变。
-        id => crate::crops::crop_block_drops(id, x, y, z, seed).unwrap_or_default(),
+        // 未命中任何作物/新方块走 P64 通用同名口径（有同名物品掉 1 个），
+        // 再未知才返回空，旧表各臂的优先级不变。
+        id => crate::crops::crop_block_drops(id, x, y, z, seed).unwrap_or_else(|| {
+            crate::blockitems::item_for_block_state(id)
+                .map(|item_id| vec![Drop { item_id, count: 1 }])
+                .unwrap_or_default()
+        }),
     }
 }
 
-/// 手持物品 → 可放置方块映射（放置用；未知物品返回 None，调用方只 ack 不落子）。
+/// 手持物品 → 可放置方块映射（放置用；未知物品走 P64 通用同名口径，
+/// 仍未知才返回 None，调用方只 ack 不落子）。
 pub fn block_for_item(item_id: i32) -> Option<u16> {
     match item_id {
         ITEM_STONE => Some(STONE_BLOCK_ID),
@@ -236,9 +242,9 @@ pub fn block_for_item(item_id: i32) -> Option<u16> {
         ITEM_OAK_PLANKS => Some(OAK_PLANKS_BLOCK_ID),
         // P47：放置工作台 → 网络层为连接开 3×3 合成会话。
         ITEM_CRAFTING_TABLE => Some(CRAFTING_TABLE_BLOCK_ID),
-        // 草方块没有对应物品（草掉泥土）；原木树叶等其余暂不支持；
-        // 小麦/煤/铁/木棍在原版中不可放置，保持 None（只 ack）。
-        _ => None,
+        // 草方块没有对应物品（草掉泥土）；小麦/煤/铁/木棍在原版中不可放置，
+        // 保持 None（只 ack）；其余同名方块物品走通用口径。
+        _ => crate::blockitems::block_state_for_item(item_id),
     }
 }
 
@@ -460,6 +466,17 @@ mod tests {
         assert_eq!(block_for_item(ITEM_COBBLESTONE), Some(COBBLESTONE_BLOCK_ID));
         assert_eq!(block_for_item(ITEM_OAK_PLANKS), Some(OAK_PLANKS_BLOCK_ID));
         assert_eq!(block_for_item(ITEM_STICK), None);
+        // P64 通用口径：火把同名直接映射（手写 match 不用再逐个加）；
+        // 小麦/空气在拒绝表里，红石粉名字对不上，都保持 None。
+        assert_eq!(
+            block_for_item(crate::registry_id(mc_registry::ITEMS, "minecraft:torch") as i32),
+            Some(crate::TORCH_BLOCK_ID)
+        );
+        assert_eq!(block_for_item(ITEM_WHEAT), None);
+        assert_eq!(
+            block_for_item(crate::registry_id(mc_registry::ITEMS, "minecraft:redstone") as i32),
+            None
+        );
     }
 
     #[test]
