@@ -23,8 +23,8 @@ use self::drop_sync::{
     handle_throw_action, send_ack_only, send_full_inventory, send_held_slot, spawn_drops,
     spawn_thrown_items, tick_drops,
 };
-use self::survival_sync::apply_fall_and_sync;
-use self::login::{emit_play_event, read_packet_any, user_tag, write_packet_any};
+use self::survival_sync::{apply_fall_and_sync, build_respawn_body, send_set_health};
+use self::login::{emit_play_event, read_packet_any, send_chunk_batch, user_tag, write_packet_any};
 use self::view_sync::{maybe_flush_view, queue_view_move, PendingViewMove};
 use crate::broadcast::{QueuedPacket, ADMIN_KICK_PACKET_ID};
 use crate::chunk_cache::ChunkCache;
@@ -1535,10 +1535,129 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             Ok((id, payload)) if id == packets::PLAY_CLIENT_COMMAND_C2S_ID => {
                 // P62 死亡界面 Respawn 按钮：action 0 = perform_respawn。
                 // 之前掉进未知包忽略分支 = 点了毫无反应、卡死在死亡界面。
+                // P62.1：客户端收到 Respawn 后重建关卡并停在“加载地形中”，
+                // 必须按 Join 同序重发视距区块（Center→GameEvent→Batch→Position），
+                // 否则复活包到了也出不来。
                 match packets::decode_client_command(&payload) {
                     Ok((action, _)) if action == packets::CLIENT_COMMAND_RESPAWN => {
-                        if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
-                            if ds.respawn(opts.conn_id, world) {
+                        if let (Some(ds), Some(mw)) = (opts.drops.as_ref(), mutable) {
+                            if let Some(prep) = ds.respawn_prepare(opts.conn_id, mw) {
+                                let spawn_f = (
+                                    prep.spawn.0 as f64 + 0.5,
+                                    prep.spawn.1 as f64,
+                                    prep.spawn.2 as f64 + 0.5,
+                                );
+                                // 1. Respawn S2C：客户端退出死亡界面。
+                                let mut body = build_respawn_body(prep.gamemode);
+                                if let Err(e) = write_packet_any(
+                                    stream,
+                                    packets::PLAY_RESPAWN_S2C_ID,
+                                    &body,
+                                    threshold,
+                                )
+                                .await
+                                {
+                                    debug!("play uuid={} respawn send failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                // 2. 视距重置到出生点并全量重发（Join 同序）。
+                                let center = ChunkView::chunk_of_block(spawn_f.0, spawn_f.2)
+                                    .unwrap_or_else(|| view.center());
+                                view = ChunkView::new(center, view.radius());
+                                pending_view = None;
+                                body.clear();
+                                packets::SetCenterChunk { chunk_x: center.0, chunk_z: center.1 }
+                                    .encode_body(&mut body);
+                                if let Err(e) = write_packet_any(
+                                    stream,
+                                    packets::PLAY_SET_CENTER_CHUNK_ID,
+                                    &body,
+                                    threshold,
+                                )
+                                .await
+                                {
+                                    debug!("play uuid={} respawn center failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                let update = view.plan(center);
+                                body.clear();
+                                packets::encode_game_event_level_chunks_load_start(&mut body);
+                                if let Err(e) = write_packet_any(
+                                    stream,
+                                    packets::PLAY_GAME_EVENT_ID,
+                                    &body,
+                                    threshold,
+                                )
+                                .await
+                                {
+                                    debug!("play uuid={} respawn gameevent failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                if let Err(e) = send_chunk_batch(
+                                    stream,
+                                    world,
+                                    &update.add,
+                                    threshold,
+                                    cache,
+                                    mutable,
+                                )
+                                .await
+                                {
+                                    debug!("play uuid={} respawn chunks failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                // 3. 回出生点 + 空包 + 满血（直写，保证在区块包之后）。
+                                body.clear();
+                                packets::PlayerPositionSync {
+                                    teleport_id: prep.teleport_id,
+                                    x: spawn_f.0,
+                                    y: spawn_f.1,
+                                    z: spawn_f.2,
+                                    delta_x: 0.0,
+                                    delta_y: 0.0,
+                                    delta_z: 0.0,
+                                    yaw: 0.0,
+                                    pitch: 0.0,
+                                    relatives: 0,
+                                }
+                                .encode_body(&mut body);
+                                if let Err(e) = write_packet_any(
+                                    stream,
+                                    packets::PLAY_PLAYER_POSITION_SYNC_ID,
+                                    &body,
+                                    threshold,
+                                )
+                                .await
+                                {
+                                    debug!("play uuid={} respawn pos failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                if let Err(e) = send_full_inventory(stream, opts, ds).await {
+                                    debug!("play uuid={} respawn content failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                if let Err(e) = send_set_health(
+                                    stream,
+                                    opts,
+                                    ds,
+                                    opts.conn_id,
+                                )
+                                .await
+                                {
+                                    debug!("play uuid={} respawn health failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                // 4. 掉落实体经 hub 广播（自己+视者；loop 尾 drain_outbox 排空，
+                                // 天然排在区块/位置包之后）。
+                                ds.respawn_spawn_drops(
+                                    opts.conn_id,
+                                    mw,
+                                    prep.items,
+                                    prep.death_pos,
+                                );
+                                last_pos = spawn_f;
+                                fall_peak_y = spawn_f.1;
+                                was_on_ground = true;
                                 debug!("play uuid={} respawned (button)", profile.uuid);
                                 ds.save_inventory(opts.conn_id, &conn_user);
                             }

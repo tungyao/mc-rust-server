@@ -262,8 +262,12 @@ async fn fall_death_drops_inventory_clears_bag_and_respawns_at_spawn() {
         .await
         .unwrap();
 
-    // 死亡闭环：Respawn(0x54) + 掉落 Spawn + 清空后的 Content + 回出生点 PositionSync + 满血 SetHealth。
+    // 死亡闭环：Respawn(0x54) + 出生点视距区块重发（Center/GameEvent/Batch，
+    // 否则客户端停在“加载地形中”）+ 掉落 Spawn + 清空后的 Content + 回出生点
+    // PositionSync + 满血 SetHealth。
     let mut saw_respawn = false;
+    let mut saw_center = false;
+    let mut saw_batch = false;
     let mut saw_spawn = false;
     let mut saw_empty = false;
     let mut saw_pos = false;
@@ -272,6 +276,8 @@ async fn fall_death_drops_inventory_clears_bag_and_respawns_at_spawn() {
         let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
         match id {
             packets::PLAY_RESPAWN_S2C_ID => saw_respawn = true,
+            packets::PLAY_SET_CENTER_CHUNK_ID => saw_center = true,
+            packets::PLAY_CHUNK_BATCH_FINISHED_ID => saw_batch = true,
             packets::PLAY_SPAWN_ENTITY_S2C_ID => saw_spawn = true,
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let c = packets::SetContainerContent::decode_body(&payload).unwrap().0;
@@ -291,11 +297,11 @@ async fn fall_death_drops_inventory_clears_bag_and_respawns_at_spawn() {
             }
             _ => {}
         }
-        if saw_respawn && saw_spawn && saw_empty && saw_pos && saw_full_health {
+        if saw_respawn && saw_center && saw_batch && saw_spawn && saw_empty && saw_pos && saw_full_health {
             break;
         }
     }
-    assert!(saw_respawn && saw_spawn && saw_empty && saw_pos && saw_full_health);
+    assert!(saw_respawn && saw_center && saw_batch && saw_spawn && saw_empty && saw_pos && saw_full_health);
     let items = drops.items.lock().unwrap();
     let ids = items.ids();
     assert_eq!(ids.len(), 1, "bag contents must become one dropped stack");

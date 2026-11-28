@@ -8,11 +8,20 @@
 //!（PlayerPositionSync 0x49 + SetHealth + 全量 Content）。
 
 use super::DropState;
-use crate::login_route::drop_sync::build_full_inventory_body;
-use crate::login_route::survival_sync::{build_respawn_body, build_respawn_position_body, build_set_health_body};
+use crate::login_route::survival_sync::build_set_health_body;
 use mc_protocol::packets;
 use mc_world::{MutableWorld, SurvivalState};
 use std::sync::atomic::Ordering;
+
+/// P62.1 复活参数：`respawn_prepare` 只改权威状态，自包（Respawn/区块/Content/
+ /// Position/Health）由连接侧直写，保证与原版 Join 同序；掉落广播走 hub。
+pub(crate) struct RespawnPrep {
+    pub items: Vec<(i32, i32)>,
+    pub death_pos: (f64, f64, f64),
+    pub spawn: (i32, i32, i32),
+    pub teleport_id: i32,
+    pub gamemode: u8,
+}
 
 impl DropState {
     pub(crate) fn lock_surv(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<u64, SurvivalState>> {
@@ -126,11 +135,40 @@ impl DropState {
     }
 
     /// P62 重生按钮闭环（C2S Client Command action 0 触发）：活人不做事；
-    /// 尸体先发 CB Respawn(0x54) 让客户端退出死亡界面，再走 `handle_death`
-    ///（掉落/清包/满血/回出生点/Content）。返回是否真的复活了。
-    pub(crate) fn respawn(&self, conn_id: u64, world: &MutableWorld) -> bool {
+    /// 尸体走 `respawn_prepare`（权威状态切换）+ 连接侧直写自包
+    ///（Respawn/区块/Content/Position/Health）+ `respawn_spawn_drops`（掉落广播）。
+    ///
+    /// P62.1：自包只经 hub 队列，排在直写的区块包之后会让客户端先收区块、
+    /// 顺序与原版 Join（Login→Center→GameEvent→Batch→Position）对不上；
+    /// 且旧实现根本不重发区块，客户端永远停在“加载地形中”。现拆成两段：
+    /// `respawn_prepare` 只改权威状态并返回复活参数，自包由连接侧直写；
+    /// `respawn_spawn_drops` 只负责掉落实体的 hub 广播（自己+视者）。
+    /// 权威状态切换：尸体→满血/空包；返回复活参数（掉落物/死亡点/出生点/teleport/gamemode）。
+    /// 非尸体返回 None（活人点按钮无事发生）。
+    pub(crate) fn respawn_prepare(&self, conn_id: u64, world: &MutableWorld) -> Option<RespawnPrep> {
         if !self.survival_state(conn_id).is_some_and(|s| s.is_dead()) {
-            return false;
+            return None;
+        }
+        // P53 A7：死亡计数在既有死亡路径本地累加（不发包、不新增 ticker）。
+        self.record_stat(conn_id, mc_world::store::stat_id::DEATHS);
+        // P53 A2：复活回满状态时疲劳度也归零（与背包存档同步）。
+        self.exhaustions.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, 0.0);
+        if let Some(inv) = self.lock_invs().get_mut(&conn_id) {
+            inv.set_exhaustion(0.0);
+        }
+        let death_pos = self.death_position(conn_id, world);
+        let items: Vec<(i32, i32)> = {
+            let mut invs = self.lock_invs();
+            let Some(inv) = invs.get_mut(&conn_id) else { return None };
+            let items: Vec<(i32, i32)> = (0..mc_world::inventory::SLOT_COUNT)
+                .filter_map(|i| inv.get(i))
+                .collect();
+            inv.clear_all();
+            inv.set_survival(SurvivalState::full());
+            items
+        };
+        if let Some(state) = self.apply_survival(conn_id, |s| *s = SurvivalState::full()) {
+            let _ = state;
         }
         let gamemode = {
             let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner());
@@ -140,45 +178,26 @@ impl DropState {
             crate::broadcast::GameMode::Creative => 1,
             _ => 0,
         };
-        if let Some(hub) = self.hub.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-            hub.unicast(conn_id, packets::PLAY_RESPAWN_S2C_ID, build_respawn_body(gm_id));
-        }
-        self.handle_death(conn_id, world);
-        true
+        Some(RespawnPrep {
+            items,
+            death_pos,
+            spawn: { let s = world.spawn_pos(); (s.0, s.1, s.2) },
+            teleport_id: self.alloc_id(),
+            gamemode: gm_id,
+        })
     }
 
-    /// 死亡闭环：背包全部内容按既有掉落路径生成实体并广播；清空背包；
-    /// 满状态复活；回出生点（PlayerPositionSync 0x49 + SetHealth + 全量 Content）。
-    fn handle_death(&self, conn_id: u64, world: &MutableWorld) {
-        // P53 A7：死亡计数在既有死亡路径本地累加（不发包、不新增 ticker）。
-        self.record_stat(conn_id, mc_world::store::stat_id::DEATHS);
-        // P53 A2：复活回满状态时疲劳度也归零（与背包存档同步）。
-        self.exhaustions.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, 0.0);
-        if let Some(inv) = self.lock_invs().get_mut(&conn_id) {
-            inv.set_exhaustion(0.0);
-        }
-        let pos = self.death_position(conn_id, world);
-        let (items, tag) = {
-            let mut invs = self.lock_invs();
-            let Some(inv) = invs.get_mut(&conn_id) else { return };
-            let items: Vec<(i32, i32)> = (0..mc_world::inventory::SLOT_COUNT)
-                .filter_map(|i| inv.get(i))
-                .collect();
-            inv.clear_all();
-            inv.set_survival(SurvivalState::full());
-            (items, self.lock_tags().get(&conn_id).cloned())
-        };
-        if let Some(state) = self.apply_survival(conn_id, |s| *s = SurvivalState::full()) {
-            self.unicast_health(conn_id, &state.0);
-        }
-        if let Some(tag) = tag {
-            let invs = self.lock_invs();
-            if let Some(inv) = invs.get(&conn_id) {
-                self.persist_inventory(conn_id, &tag, inv);
-            }
-        }
+    /// 掉落实体广播（复活后段）：死亡点生成 ItemEntity，自己+视者都收 Spawn/Data。
+    /// 自包（Respawn/区块/Content/Position/Health）由连接侧直写，保证包序。
+    pub(crate) fn respawn_spawn_drops(
+        &self,
+        conn_id: u64,
+        world: &MutableWorld,
+        items: Vec<(i32, i32)>,
+        death_pos: (f64, f64, f64),
+    ) {
+        let pos = death_pos;
         let spawn = world.spawn_pos();
-        let teleport_id = self.alloc_id();
         let chunk = mc_world::chunk_of_block(spawn.0, spawn.2);
         let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
         for (item_id, count) in items {
@@ -231,15 +250,8 @@ impl DropState {
             }
             self.mark_known(conn_id, id);
         }
+        // 出生点同步给 hub（死亡点已废弃；视距/广播按出生点走）。
         if let Some(hub) = hub.as_ref() {
-            if let Some(body) = build_full_inventory_body(self, conn_id) {
-                hub.unicast(conn_id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body);
-            }
-            hub.unicast(
-                conn_id,
-                packets::PLAY_PLAYER_POSITION_SYNC_ID,
-                build_respawn_position_body((spawn.0, spawn.1, spawn.2), teleport_id),
-            );
             hub.update_pos(conn_id, (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5));
         }
     }
@@ -300,12 +312,14 @@ mod tests {
         assert!(state.survival_state(9).unwrap().is_dead());
         assert!(!state.with_inventory(9, |inv| inv.is_empty()).unwrap_or(true));
         // 活人点重生按钮无事发生。
-        assert!(!state.respawn(7, &world));
-        // 尸体点重生：掉落/清包/满血。
-        assert!(state.respawn(9, &world));
+        assert!(state.respawn_prepare(7, &world).is_none());
+        // 尸体点重生：prepare 切状态并返回掉落参数，再广播掉落。
+        let prep = state.respawn_prepare(9, &world).expect("corpse must revive");
+        assert_eq!(prep.items, vec![(mc_world::drops::ITEM_STONE, 5)]);
         assert!(state.with_inventory(9, |inv| inv.is_empty()).unwrap_or(false));
         let after = state.survival_state(9).unwrap();
         assert_eq!((after.health, after.food, after.saturation), (MAX_HEALTH, MAX_FOOD, MAX_SATURATION));
+        state.respawn_spawn_drops(9, &world, prep.items, prep.death_pos);
         let drops = state.items.lock().unwrap();
         let ids = drops.ids();
         assert_eq!(ids.len(), 1, "inventory contents must become item entities");

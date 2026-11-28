@@ -1401,6 +1401,14 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.51 P62.1 复活后“加载地形中”修（区块重发）
+
+- 用户点重生后卡“加载地形中”：日志证实按钮已处理（respawned）、客户端退了死亡界面，
+  但之后只发tick_end/心跳、无移动=在等区块。根因：Respawn后没重发视距区块，
+  原版同维度复活必走Center/GameEvent/Batch/Position全套。
+- 修：拆respawn为prepare（状态）+连接侧直写（Respawn→SetCenter→GameEvent→全量Batch→
+  Position→Content→Health）+spawn_drops（hub掉落广播）；视距重置到出生点全量plan；
+  last_pos/fall/pending_view复位。socket e2e加Center+BatchFinished断言。41suite全绿。
 ### 5.50 P62 重生闭环（死亡卡死修）
 
 - 用户报“死了重生卡住”。根因：服务端死亡立刻满血+传送（不等按钮），而死亡界面
