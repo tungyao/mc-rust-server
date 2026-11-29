@@ -1401,6 +1401,14 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.54 P65 客户端jar直提配方（逆向数据源）
+
+- 用户要求直接逆向客户端拿正确合成列表。数据源：本机. minecraft/versions/26.3/26.3.jar
+  （sha256 4508d006），内含2042配方+236物品标签；旧data/777/full与jar内容逐项比对：
+  数量一致、同名内容0差异，仅命名展平（brewing/potion_x→brewing_potion_x）。
+- 新增scripts/extract_client_data.py（--jar/MC_CLIENT_JAR可覆盖，--check供CI），
+  真路径重写数据源；gen/check切rglob+命名空间名（tag const经/转_后名字不变）。
+- regen表字节级一致；check 1185/0/0/0；41suite全绿（p27并行抖动重跑过）。
 ### 5.53 P64 通用方块物品（同名即方块物品）
 
 - 用户要求通用解决（几百道具不能逐个补）。注册表同名物品↔方块共1129对，一次全驱动。

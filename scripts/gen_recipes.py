@@ -49,11 +49,10 @@ def load_items():
 
 def load_tags():
     tags = {}
-    for f in TAGS_DIR.glob("*.json"):
-        stem = f.stem
-        prefix = "data_minecraft_tags_item_"
-        assert stem.startswith(prefix), stem
-        tag = "minecraft:" + stem[len(prefix):]
+    # P65：真路径（子目录如实保留，tag 名为 minecraft:enchantable/armor 形式）。
+    for f in TAGS_DIR.rglob("*.json"):
+        rel = f.relative_to(TAGS_DIR).with_suffix("").as_posix()
+        tag = "minecraft:" + rel
         tags[tag] = json.loads(f.read_text(encoding="utf-8")).get("values", [])
     resolved = {}
 
@@ -215,7 +214,8 @@ def main():
     known_tags = {t: ms for t, ms in known_tags.items() if ms}
     # 内联选项标签
     alt_sets = {}
-    for path in sorted(RECIPES_DIR.glob("*.json")):
+    # P65：真路径（brewing/ 子目录如实保留；配方 id 取相对路径）。
+    for path in sorted(RECIPES_DIR.rglob("*.json")):
         d = json.loads(path.read_text(encoding="utf-8"))
         if d.get("type") not in ("minecraft:crafting_shaped", "minecraft:crafting_shapeless"):
             continue
@@ -243,10 +243,9 @@ def main():
     # 逐文件解析
     uniq = {}
     skipped = Counter()
-    for path in sorted(RECIPES_DIR.glob("*.json")):
-        rid = path.stem
-        prefix = "data_minecraft_recipe_"
-        name = rid[len(prefix):] if rid.startswith(prefix) else rid
+    for path in sorted(RECIPES_DIR.rglob("*.json")):
+        # P65：配方 id = 客户端原始相对路径（root 的 acacia_boat；子目录 brewing/potion_x）。
+        name = path.relative_to(RECIPES_DIR).with_suffix("").as_posix()
         d = json.loads(path.read_text(encoding="utf-8"))
         if d.get("type") not in ("minecraft:crafting_shaped", "minecraft:crafting_shapeless"):
             skipped["skip type"] += 1
@@ -537,7 +536,7 @@ def main():
         print("gen_recipes: 一致")
         return
     CRAFT_RS.write_text(new_text, encoding="utf-8")
-    print(f"vanilla crafting files: {len(list(RECIPES_DIR.glob('*.json')))}")
+    print(f"vanilla crafting files: {len(list(RECIPES_DIR.rglob('*.json')))}")
     print(f"unique vanilla recipes: {len(uniq)}")
     n_shaped = sum(1 for o in ordered if o[4][0] == "shaped")
     print(f"total: {len(ordered)} (shaped: {n_shaped}, replaced counts: {replaced})")

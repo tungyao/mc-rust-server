@@ -21,7 +21,7 @@ known_tags = {t: ms for t, ms in known_tags.items() if ms}
 
 # vanilla 全集（canonical）
 van = {}
-files = sorted((ROOT / "data/777/full/recipes").glob("*.json"))
+files = sorted((ROOT / "data/777/full/recipes").rglob("*.json"))
 for path in files:
     d = json.loads(path.read_text(encoding="utf-8"))
     if d.get("type") not in ("minecraft:crafting_shaped", "minecraft:crafting_shapeless"):
@@ -68,7 +68,8 @@ for path in files:
             needs.append(("TAGM", members, n))
     if not ok or not needs:
         continue
-    van[(res_mc, tuple(sorted(needs)), count)] = path.stem
+    van[(res_mc, tuple(sorted(needs)), count)] = \
+        path.relative_to(ROOT / "data/777/full/recipes").with_suffix("").as_posix()
 
 # 表内条目
 text = (ROOT / "crates/mc-world/src/crafting.rs").read_text(encoding="utf-8")
@@ -174,10 +175,12 @@ for path in files:
     d = json.loads(path.read_text(encoding="utf-8"))
     if d.get("type") not in ("minecraft:crafting_shaped", "minecraft:crafting_shapeless"):
         continue
-    stem = path.stem[len("data_minecraft_recipe_"):] \
-        if path.stem.startswith("data_minecraft_recipe_") else path.stem
+    # P65：真路径 id；表内历史名是扁平式（/->_），两边都试。
+    stem = path.relative_to(ROOT / "data/777/full/recipes").with_suffix("").as_posix()
     exp = expected_shape(d)
     got = shapes.get(stem)
+    if got is None:
+        got = shapes.get(stem.replace("/", "_"))
     if exp is None or got is None:
         continue  # 生成器跳过的条目（components/未知物），覆盖率检查已管
     shape_checked += 1
