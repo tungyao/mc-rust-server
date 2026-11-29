@@ -33,6 +33,7 @@ use super::timer_spec::{self, Restored};
 mod timer_io;
 mod survival;
 mod gameplay;
+mod session_persist;
 pub use gameplay::{enchant_code, gamemode_code, stat_name};
 
 /// 全服掉落物物理节拍（ms）：只由 [`DropState::start_global_tick`] 的一个 ticker 驱动。
@@ -242,13 +243,16 @@ pub struct DropState {
     tool_enchants: Mutex<HashMap<u64, mc_world::tools::ToolEnchant>>,
     /// P47 工作台 3×3 会话（仅当前连接/进程内；无 block entity 存档 MVP）。
     craft9: Mutex<HashMap<u64, Craft9Session>>,
-    /// P67 切石机会话（仅当前连接/进程内；MVP 不写存档）。
+    /// P67 切石机会话（P70 起断线落盘 + 重进恢复，见 session_persist）。
     stone: Mutex<HashMap<u64, StoneSession>>,
-    /// P68 炉子会话（仅当前连接/进程内；MVP 不写存档）。
+    /// P68 炉子会话（P70 起断线落盘 + 重进恢复，进度/经验一并落盘）。
     furnace: Mutex<HashMap<u64, FurnaceSession>>,
-    /// P68 营火会话（仅当前连接/进程内；MVP 不写存档）。
-    campfire: Mutex<HashMap<u64, CampfireSession>>,
-    /// P69 锻造/酿造会话（仅当前连接/进程内；MVP 不写存档）。
+    /// P70 营火共享格：全服唯一，按方块 pos 键（多人同看同取；断线不丢）。
+    /// 谁在看哪堆火另记 `campfire_watch`（断线只清观看关系，不清共享格）。
+    campfire: Mutex<HashMap<(i32, i32, i32), CampfireSession>>,
+    /// P70 营火观看关系：conn_id → 火堆 pos（断线清理）。
+    campfire_watch: Mutex<HashMap<u64, (i32, i32, i32)>>,
+    /// P69 锻造/酿造会话（P70 起断线落盘 + 重进恢复，瓶内类型一并落盘）。
     smith: Mutex<HashMap<u64, SmithSession>>,
     brew: Mutex<HashMap<u64, BrewSession>>,
     /// P60 拖拽分堆进行态（QUICK_CRAFT 起拖→加槽→落子；非拖拽点击/断线清零）。
@@ -326,6 +330,7 @@ impl DropState {
             stone: Mutex::new(HashMap::new()),
             furnace: Mutex::new(HashMap::new()),
             campfire: Mutex::new(HashMap::new()),
+            campfire_watch: Mutex::new(HashMap::new()),
             smith: Mutex::new(HashMap::new()),
             brew: Mutex::new(HashMap::new()),
             drag: Mutex::new(HashMap::new()),
@@ -597,10 +602,12 @@ impl DropState {
             }
             out
         };
-        // --- 营火：只持 campfire 锁推进（无 GUI，无需同步；取餐时读最新）。 ---
-        {
+        // --- 营火：全服唯一共享格（按 pos 键，多人同看同取；无 GUI，无需同步）。
+        // 烤好一批的位置记下来，放锁后直写 redb（P38 锁纪律：IO 不占会话锁）。
+        let camp_done: Vec<(i32, i32, i32)> = {
             let mut map = self.campfire.lock().unwrap_or_else(|p| p.into_inner());
-            for s in map.values_mut() {
+            let mut done = Vec::new();
+            for (pos, s) in map.iter_mut() {
                 for slot in s.slots.iter_mut() {
                     if let Some((id, count, prog)) = *slot {
                         if prog < 0 {
@@ -615,6 +622,7 @@ impl DropState {
                             // 烤好：同格变成品（progress=-1 标记）。
                             if let Some(r) = F::campfire_recipe_for(id) {
                                 *slot = Some((r.output, count * r.count, -1));
+                                done.push(*pos);
                             }
                         } else {
                             *slot = Some((id, count, np));
@@ -622,7 +630,9 @@ impl DropState {
                     }
                 }
             }
-        }
+            done
+        };
+        self.persist_campfire_list(&camp_done);
         if dirty.is_empty() {
             return;
         }
@@ -1616,6 +1626,8 @@ impl DropState {
         let out = self.load_inventory(conn_id, user_tag);
         // P54 A8：重连 Join 恢复 3×3 会话（只填内存，不补发 0x12，Join 包序不变）。
         self.restore_craft9(conn_id);
+        // P70：重连 Join 恢复 stone/furnace/smithing/brewing 会话（同上，GUI 重开即见）。
+        self.restore_window_sessions(conn_id, uuid);
         out
     }
 
@@ -1701,9 +1713,18 @@ impl DropState {
     pub fn unload_inventory(&self, conn_id: u64, user_tag: &str) {
         // P54 A8：断线写会话快照（uuid 还在 map 里，取到主键后再清连接态）。
         self.persist_craft9(conn_id, user_tag);
+        // P70：四种窗口会话断线落盘（之后清内存；重进 restore）。
+        self.persist_window_sessions(conn_id, user_tag);
         self.craft9.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.furnace.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
-        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        self.smith.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        self.brew.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        // P70：营火只清观看关系 + 直写共享格（不断线丢失；共享格留给其他观看者）。
+        let watched = self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        if let Some(pos) = watched {
+            self.persist_campfire_pos(pos);
+        }
         self.drag.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.lock_tags().remove(&conn_id);
         self.survival.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
@@ -1786,13 +1807,26 @@ impl DropState {
         }
     }
 
-    /// P67：放置/右键切石机后开会话（同格重复开保留输入与选择；跨格重开清空）。
+    /// P67：放置/右键切石机后开会话（同格重复开保留输入与选择；跨格重开先落旧盘）。
     pub fn open_stone(&self, conn_id: u64, x: i32, y: i32, z: i32) {
-        let mut sessions = self.stone.lock().unwrap_or_else(|p| p.into_inner());
-        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
-        if !same {
-            sessions.insert(conn_id, StoneSession { x, y, z, input: None, selected: 0 });
+        let same = self
+            .stone
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z) == (x, y, z))
+            .unwrap_or(false);
+        if same {
+            return;
         }
+        // P70 换窗：旧会话先落盘（不断线丢失口径），再建新会话。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_stone_session(conn_id, &owner);
+        }
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            conn_id,
+            StoneSession { x, y, z, input: None, selected: 0 },
+        );
     }
 
     /// P67：关闭切石机会话（输入格内物品由调用方先退回背包；此处只删会话）。
@@ -1810,15 +1844,23 @@ impl DropState {
         self.stone.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
-    /// P68：右键炉子/高炉/烟熏炉后开会话（同格重复开保留进度；换格/换种重开清空）。
+    /// P68：右键炉子/高炉/烟熏炉后开会话（同格重复开保留进度；换格/换种先落旧盘）。
     pub fn open_furnace(&self, conn_id: u64, x: i32, y: i32, z: i32, kind: mc_world::furnace::FurnaceKind) {
-        let mut sessions = self.furnace.lock().unwrap_or_else(|p| p.into_inner());
-        let same = sessions
+        let same = self
+            .furnace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
             .get(&conn_id)
             .map(|s| (s.x, s.y, s.z, s.kind) == (x, y, z, kind))
             .unwrap_or(false);
-        if !same {
-            sessions.insert(
+        if same {
+            return;
+        }
+        // P70 换窗：旧会话先落盘（不断线丢失口径），再建新会话。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_furnace_session(conn_id, &owner);
+        }
+        self.furnace.lock().unwrap_or_else(|p| p.into_inner()).insert(
                 conn_id,
                 FurnaceSession {
                     x,
@@ -1836,7 +1878,6 @@ impl DropState {
                     last_data: [0, 0, 0, 0],
                 },
             );
-        }
     }
 
     /// P68：炉子会话快照。
@@ -1849,32 +1890,60 @@ impl DropState {
         self.furnace.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
-    /// P68：右键营火后开会话（同格重复开保留 4 格；换格重开清空）。
+    /// P70：右键营火后登记观看关系；共享格按 pos 全服唯一（无 owner）。
+    /// 内存缺失时从 redb 认领（重启/重进恢复）；同格重复开保留 4 格。
     pub fn open_campfire(&self, conn_id: u64, x: i32, y: i32, z: i32) {
-        let mut sessions = self.campfire.lock().unwrap_or_else(|p| p.into_inner());
-        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
-        if !same {
-            sessions.insert(conn_id, CampfireSession { x, y, z, slots: [None, None, None, None], xp_due: 0.0 });
+        let pos = (x, y, z);
+        let created = {
+            let mut watch = self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner());
+            watch.insert(conn_id, pos);
+            let mut shared = self.campfire.lock().unwrap_or_else(|p| p.into_inner());
+            if shared.contains_key(&pos) {
+                false
+            } else {
+                shared.insert(pos, CampfireSession { x, y, z, slots: [None, None, None, None], xp_due: 0.0 });
+                true
+            }
+        };
+        // 新建条目才需要认领（锁外 IO；已有非空条目不覆盖，见 load 内口径）。
+        if created {
+            self.load_campfire_pos(pos);
         }
     }
 
-    /// P68：营火会话快照。
+    /// P70：营火共享格快照（按观看关系定位；未登记返回 None）。
     pub fn campfire_session(&self, conn_id: u64) -> Option<CampfireSession> {
-        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+        let pos = self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()?;
+        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get(&pos).cloned()
     }
 
-    /// P68：在营火会话锁内执行闭包（锁顺序：先 campfire、再 inventory）。
+    /// P70：在营火共享格锁内执行闭包（锁顺序：先 campfire、再 inventory）。
+    /// 取食竞态在此原子完成：同一格同时只能被一个闭包拿走。
     pub fn with_campfire<R>(&self, conn_id: u64, f: impl FnOnce(&mut CampfireSession) -> R) -> Option<R> {
-        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+        let pos = self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()?;
+        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&pos).map(f)
     }
 
-    /// P69：右键锻造台后开会话（同格重复开保留三槽；跨格重开清空）。
+    /// P69：右键锻造台后开会话（同格重复开保留三槽；跨格重开先落旧盘）。
     pub fn open_smith(&self, conn_id: u64, x: i32, y: i32, z: i32) {
-        let mut sessions = self.smith.lock().unwrap_or_else(|p| p.into_inner());
-        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
-        if !same {
-            sessions.insert(conn_id, SmithSession { x, y, z, template: None, base: None, addition: None });
+        let same = self
+            .smith
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z) == (x, y, z))
+            .unwrap_or(false);
+        if same {
+            return;
         }
+        // P70 换窗：旧会话先落盘（不断线丢失口径），再建新会话。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_smith_session(conn_id, &owner);
+        }
+        self.smith.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            conn_id,
+            SmithSession { x, y, z, template: None, base: None, addition: None },
+        );
     }
 
     /// P69：锻造会话快照。
@@ -1887,12 +1956,23 @@ impl DropState {
         self.smith.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
-    /// P69：右键酿造台后开会话（同格重复开保留 3 瓶 + 试剂 + 燃料 + 进度；换格重开清空）。
+    /// P69：右键酿造台后开会话（同格重复开保留 3 瓶 + 试剂 + 燃料 + 进度；换格先落旧盘）。
     pub fn open_brew(&self, conn_id: u64, x: i32, y: i32, z: i32) {
-        let mut sessions = self.brew.lock().unwrap_or_else(|p| p.into_inner());
-        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
-        if !same {
-            sessions.insert(
+        let same = self
+            .brew
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z) == (x, y, z))
+            .unwrap_or(false);
+        if same {
+            return;
+        }
+        // P70 换窗：旧会话先落盘（不断线丢失口径），再建新会话。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_brew_session(conn_id, &owner);
+        }
+        self.brew.lock().unwrap_or_else(|p| p.into_inner()).insert(
                 conn_id,
                 BrewSession {
                     x,
@@ -1908,7 +1988,6 @@ impl DropState {
                     last_data: [0, 0, 0, 0],
                 },
             );
-        }
     }
 
     /// P69：酿造会话快照。

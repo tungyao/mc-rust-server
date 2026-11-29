@@ -175,6 +175,20 @@ async fn open_brewing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     }
     Ok(true)
 }
+/// P70：营火状态脉冲——放/取成功后给视距内全体重发营火 BlockUpdate。
+/// 营火无 GUI，这是其它观看者能收到的唯一可见脉冲（状态一致性靠共享格保证）。
+fn broadcast_campfire_pulse(opts: &PlayOptions, world: &mc_world::MutableWorld, x: i32, y: i32, z: i32) {
+    let Some(hub) = &opts.hub else { return };
+    let mut body = Vec::new();
+    packets::BlockUpdate { x, y, z, block_id: world.get(x, y, z) as i32 }.encode_body(&mut body);
+    hub.broadcast(
+        u64::MAX,
+        mc_world::chunk_of_block(x, z),
+        packets::PLAY_BLOCK_UPDATE_S2C_ID,
+        &body,
+    );
+}
+
 /// P68：右键营火 -> 放料/取餐（无 GUI）；成功后发窗口 0 全量（+ 取餐经验 0x69）。
 async fn interact_campfire_for<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
@@ -185,11 +199,18 @@ async fn interact_campfire_for<S: AsyncRead + AsyncWrite + Unpin>(
     z: i32,
     conn_user: &str,
 ) -> io::Result<bool> {
+    // P70：脉冲需要世界读口径；调用方保证 world 存在（营火分支本就在 world 门内）。
+    let pulse = |opts: &PlayOptions| {
+        if let Some(world) = opts.mutable_world.as_deref() {
+            broadcast_campfire_pulse(opts, world, x, y, z);
+        }
+    };
     match furnace::interact_campfire(ds, opts.conn_id, x, y, z) {
         furnace::CampAction::None => Ok(false),
         furnace::CampAction::Placed => {
             send_full_inventory(stream, opts, ds).await?;
             ds.save_inventory(opts.conn_id, conn_user);
+            pulse(opts);
             Ok(true)
         }
         furnace::CampAction::Took { xp } => {
@@ -198,6 +219,12 @@ async fn interact_campfire_for<S: AsyncRead + AsyncWrite + Unpin>(
                 send_experience(stream, opts, ds).await?;
             }
             ds.save_inventory(opts.conn_id, conn_user);
+            pulse(opts);
+            Ok(true)
+        }
+        // P70 空取：显式刷新（竞态失败者的回滚），消费本次交互不再落通用路径。
+        furnace::CampAction::Empty => {
+            send_full_inventory(stream, opts, ds).await?;
             Ok(true)
         }
     }

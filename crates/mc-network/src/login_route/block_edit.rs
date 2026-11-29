@@ -404,6 +404,12 @@ pub(crate) async fn apply_block_outcome<S: AsyncRead + AsyncWrite + Unpin>(
                 new_id: c.new_id,
             },
         );
+        // P70：营火方块被挖：共享格食物塞给挖掘者背包（塞不下保留共享格），快照同步。
+        if c.old_id == mc_world::drops::CAMPFIRE_BLOCK_ID && c.new_id == mc_world::AIR_BLOCK_ID {
+            if let Some(ds) = &opts.drops {
+                ds.campfire_broken((c.x, c.y, c.z), opts.conn_id);
+            }
+        }
         // P53 A7：在既有 PlayEvent::BlockEdit 路径累加本地统计（不发包、不新增 ticker）。
         if opts.stats && c.old_id != c.new_id {
             if let Some(ds) = &opts.drops {

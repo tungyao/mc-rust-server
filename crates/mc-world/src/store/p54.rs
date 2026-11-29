@@ -19,6 +19,32 @@ pub fn craft_container_key(owner: &str, pos: (i32, i32, i32)) -> String {
     format!("craft9|{owner}|{},{},{}", pos.0, pos.1, pos.2)
 }
 
+/// P70：其它会话/共享状态的键。切石机/炉子/锻造/酿造按稳定 UUID + 方块坐标
+/// （与 craft9 同口径，避免串料）；营火全服唯一，按方块坐标（无 owner）。
+pub fn stone_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
+    format!("stone|{owner}|{},{},{}", pos.0, pos.1, pos.2)
+}
+
+/// P70：炉子快照键（含 kind，见值编码）。
+pub fn furnace_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
+    format!("furnace|{owner}|{},{},{}", pos.0, pos.1, pos.2)
+}
+
+/// P70：锻造台快照键。
+pub fn smith_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
+    format!("smith|{owner}|{},{},{}", pos.0, pos.1, pos.2)
+}
+
+/// P70：酿造台快照键。
+pub fn brew_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
+    format!("brew|{owner}|{},{},{}", pos.0, pos.1, pos.2)
+}
+
+/// P70：营火共享状态键（全服唯一，不分 owner）。
+pub fn campfire_state_key(pos: (i32, i32, i32)) -> String {
+    format!("campfire|{},{},{}", pos.0, pos.1, pos.2)
+}
+
 fn encode_craft_snapshot(s: &CraftSnapshot) -> Vec<u8> {
     let mut out = Vec::new();
     let owner = s.owner.as_bytes();
@@ -176,13 +202,66 @@ impl WorldStore {
     }
 
     /// 全部快照（后台列表/清空用）。
+    /// P70：只收 `craft9|` 前缀；其它会话（stone/furnace/smith/brew/campfire）
+    /// 同表不同前缀，由各自带前缀的扫描读取（见 `scan_block_entities`）。
     pub fn craft_snapshots(&self) -> Result<Vec<CraftSnapshot>, StoreError> {
         let tx = self.db.begin_read()?;
         let Ok(t) = tx.open_table(BLOCK_ENTITIES) else { return Ok(Vec::new()) };
         let mut out = Vec::new();
         for item in t.iter()? {
-            let (_, v) = item?;
+            let (k, v) = item?;
+            if !k.value().starts_with("craft9|") {
+                continue;
+            }
             out.push(decode_craft_snapshot(v.value())?);
+        }
+        Ok(out)
+    }
+
+    // --- P70：会话快照通用 kv（stone/furnace/smith/brew/campfire 值编码见调用方） ---
+
+    /// 存一条原始快照（调用方负责值编码；同键覆盖）。
+    pub fn save_raw_block_entity(&self, key: &str, value: &[u8]) -> Result<(), StoreError> {
+        self.with_write(|tx, _| {
+            let mut t = tx.open_table(BLOCK_ENTITIES)?;
+            t.insert(key, value)?;
+            Ok(())
+        })
+    }
+
+    /// 读一条原始快照（缺键返回 None；值原样返回，解码是调用方的事）。
+    pub fn load_raw_block_entity(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        let tx = self.db.begin_read()?;
+        let Ok(t) = tx.open_table(BLOCK_ENTITIES) else { return Ok(None) };
+        match t.get(key)? {
+            Some(v) => Ok(Some(v.value().to_vec())),
+            None => Ok(None),
+        }
+    }
+
+    /// 删一条原始快照（返回是否删掉过）。
+    pub fn delete_raw_block_entity(&self, key: &str) -> Result<bool, StoreError> {
+        self.with_write(|tx, _| {
+            let mut t = tx.open_table(BLOCK_ENTITIES)?;
+            let exists = t.get(key)?.is_some();
+            if exists {
+                t.remove(key)?;
+            }
+            Ok(exists)
+        })
+    }
+
+    /// 按前缀扫全部 `(key, value)`（P70 各会话恢复用；损坏条目由调用方跳过）。
+    pub fn scan_block_entities(&self, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, StoreError> {
+        let tx = self.db.begin_read()?;
+        let Ok(t) = tx.open_table(BLOCK_ENTITIES) else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        for item in t.iter()? {
+            let (k, v) = item?;
+            let key = k.value();
+            if key.starts_with(prefix) {
+                out.push((key.to_string(), v.value().to_vec()));
+            }
         }
         Ok(out)
     }

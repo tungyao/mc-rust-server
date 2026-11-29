@@ -1,6 +1,6 @@
 //! live_bot: 真进服 bot（连 LIVE mc-server.exe，默认 127.0.0.1:25565）。
 //!
-//! 用法: live_bot <smoke|drag|fall|stone|furnace|smithing|brewing> [--addr 127.0.0.1:25565] [--name McpBot]
+//! 用法: live_bot <smoke|drag|fall|stone|furnace|smithing|brewing|special|session_persist|campfire|campfire_race> [--addr 127.0.0.1:25565] [--name McpBot]
 //!   smoke: join → 移动 → 放 1 石头（BlockUpdate+ack+槽位-1）→ 挖掉（变空气）
 //!   drag:  快捷合成拖拽（需提前 /api/give 发木板）：拿起 → 划过两格 → 落子均分
 //!   fall:  飞高 35 格再落地摔死 → Health 0 → 点重生 → Respawn+区块+满血 → 再移动
@@ -9,6 +9,9 @@
 //!   smithing: 锻造台（需投喂台+模板+钻石斧+下界锭）：脚下放台 → 开窗8 → 三槽进料 → 取下界斧三槽各扣1
 //!   brewing: 酿造台（需投喂台+烈焰粉+疣+水瓶）：脚下放台 → 开窗7 → 瓶/疣/粉进槽 → 两轮酿造试剂各-1
 //!   special: 2x2 修理（需投喂 2 铁剑）：右键分放格1/格2 → 结果修1把 → 取走格空
+//!   session_persist: 切石机+炉子放料 → 断线 → 重进 → 两窗物品保留且炉子继续烧
+//!   campfire: 营火放牛肉 → 断线 → 重进 → 空手取回
+//!   campfire_race: 双连接同营火背靠背取，恰好一个成功
 //!
 //! 所有断言失败即 exit 1 并打印 FAIL 行；全过打印 PASS 行。只用公有协议 API，
 //! 与 tests/common.rs 同握手流程（动态等 BatchFinished，不假设视距）。
@@ -1161,6 +1164,530 @@ async fn scenario_special(
 }
 
 /// fall: 飞高 35 格 → 落地摔死（Health 0）→ 点重生 → Respawn+区块+满血 → 再移动。
+/// 把包里 id 物品挪到快捷栏 36 并选中 hotbar 0（P70 新场景共用；旧场景不动）。
+async fn ensure_hotbar36(
+    s: &mut TcpStream,
+    mut c: packets::SetContainerContent,
+    id: i32,
+) -> packets::SetContainerContent {
+    let cp = c
+        .slots
+        .iter()
+        .position(|sl| sl.item_id == id)
+        .map(|i| i as i16)
+        .unwrap_or_else(|| panic!("no item {id} in bag"));
+    if cp != 36 {
+        send_click(s, 0, 1, cp, 0, packets::CLICK_PICKUP).await;
+        c = read_content_win(s, 0, 30).await;
+        if c.carried.item_id != id {
+            let bag: Vec<(usize, i32, i32)> = c
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, sl)| sl.item_id != 0)
+                .map(|(i, sl)| (i, sl.item_id, sl.count))
+                .collect();
+            println!("FAIL pickup {id} failed at slot {cp}, carried={:?} bag={bag:?}", c.carried);
+            std::process::exit(1);
+        }
+        send_click(s, 0, 2, 36, 0, packets::CLICK_PICKUP).await;
+        c = read_content_win(s, 0, 30).await;
+        if c.carried.item_id != 0 {
+            send_click(s, 0, 3, cp, 0, packets::CLICK_PICKUP).await;
+            c = read_content_win(s, 0, 30).await;
+        }
+        check!(c.carried.item_id == 0, "cursor must be empty, carried={:?}", c.carried);
+    }
+    send_held(s, 0).await;
+    c
+}
+
+/// 选中一个空格快捷栏（空手用；返回 hotbar 序号 0..=8）。
+async fn select_empty_hotbar(s: &mut TcpStream, c: &packets::SetContainerContent) -> u8 {
+    for i in 0..9u8 {
+        if c.slots[36 + i as usize].item_id == 0 {
+            send_held(s, i).await;
+            return i;
+        }
+    }
+    panic!("no empty hotbar slot for empty-hand use");
+}
+
+/// 清脚两格（幂等）再把手持方块放在脚下格；返回落子 block id。
+async fn place_at_feet(
+    s: &mut TcpStream,
+    gx: i32,
+    gy: i32,
+    gz: i32,
+    fy: f64,
+    label: &str,
+) -> i32 {
+    for seq in [500, 501] {
+        let mut body = Vec::new();
+        packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: seq }
+            .encode_body(&mut body);
+        framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+        let t1 = std::time::Instant::now();
+        while t1.elapsed() < Duration::from_secs(8) {
+            let (id, payload) = next_packet(s).await.unwrap();
+            if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+                let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+                if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: fy as i32 - 1, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 1.0f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 502,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+            if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id != 0 {
+                println!("- placed {label} block id={} at ({},{},{})", bu.block_id, bu.x, bu.y, bu.z);
+                return bu.block_id;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "{label} never placed");
+    }
+}
+
+/// 右键已有方块开窗；断言 win/menu；返回该窗全量。
+async fn open_window(
+    s: &mut TcpStream,
+    gx: i32,
+    gy: i32,
+    gz: i32,
+    seq: i32,
+    want_win: i32,
+    want_menu: i32,
+    label: &str,
+) -> packets::SetContainerContent {
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: gy, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 0.5f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: seq,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    let mut saw_open = false;
+    while t1.elapsed() < Duration::from_secs(30) {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_OPEN_SCREEN_S2C_ID && !saw_open {
+            let o = packets::OpenScreen::decode_body(&payload).unwrap().0;
+            println!("- open screen win={} menu={} title={}", o.window_id, o.menu_type, o.title);
+            check!(o.window_id == want_win && o.menu_type == want_menu,
+                "want window {want_win} menu {want_menu}, got {} {}", o.window_id, o.menu_type);
+            saw_open = true;
+        }
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let cc = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if cc.window_id == want_win {
+                check!(saw_open, "{label} GUI never opened");
+                return cc;
+            }
+        }
+    }
+    panic!("{label} GUI never opened");
+}
+
+/// 右键营火（无 GUI）；返回之后第一个窗口 0 全量。
+/// 调试输出等待期间见到的其它包（定位路由/静默问题）。
+async fn use_campfire(s: &mut TcpStream, gx: i32, gy: i32, gz: i32, seq: i32) -> packets::SetContainerContent {
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: gy, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 0.5f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: seq,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t0 = std::time::Instant::now();
+    loop {
+        check!(t0.elapsed() < Duration::from_secs(35), "no content packet for window 0 after campfire use");
+        let (id, payload) = next_packet(s).await.unwrap();
+        eprintln!("- campfire-use wait: id={id:#x}");
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let c = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            eprintln!("- campfire-use wait: content win={} state={} carried={:?}", c.window_id, c.state_id, c.carried);
+            if c.window_id == 0 {
+                return c;
+            }
+        }
+        if id == packets::PLAY_OPEN_SCREEN_S2C_ID {
+            let o = packets::OpenScreen::decode_body(&payload).unwrap().0;
+            eprintln!("- UNEXPECTED open screen win={} menu={} title={}", o.window_id, o.menu_type, o.title);
+        }
+    }
+}
+
+/// 刷出最新背包快照：win0 槽 36 双击自撤销（拿起再放回，净零；win0 每次点击必回全量）。
+/// 调用时光标必须为空（放料后都是空，断言兜底）。
+async fn refresh_bag(s: &mut TcpStream, st: &mut i32) -> packets::SetContainerContent {
+    send_click(s, 0, *st, 36, 0, packets::CLICK_PICKUP).await; *st += 1;
+    let mut c = read_content_win(s, 0, 30).await;
+    send_click(s, 0, *st, 36, 0, packets::CLICK_PICKUP).await; *st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == 0, "refresh must end with empty cursor, carried={:?}", c.carried);
+    c
+}
+
+/// 包里 id 物品总数（各槽相加）。
+fn bag_total(c: &packets::SetContainerContent, id: i32) -> i32 {
+    c.slots.iter().filter(|sl| sl.item_id == id).map(|sl| sl.count).sum()
+}
+
+/// join 失败直接 FAIL 退出（场景函数返回 ()，不能用 `?`）。
+async fn join_or_fail(
+    addr: &str,
+    name: &str,
+) -> (
+    tokio::net::TcpStream,
+    (f64, f64, f64),
+    packets::SetContainerContent,
+    packets::SetHealth,
+) {
+    match join(addr, name).await {
+        Ok(v) => v,
+        Err(e) => {
+            println!("FAIL join failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+/// 断言：stone 输入精确保留；furnace 铁守恒（输入+产物==N）且重进后能烧出第 1 块。
+async fn scenario_session_persist(
+    addr: &str,
+    s: &mut TcpStream,
+    name: &str,
+    spawn: (f64, f64, f64),
+    join_content: &packets::SetContainerContent,
+) {
+    let stone = mc_world::drops::ITEM_STONE;
+    let cutter = mc_world::drops::ITEM_STONECUTTER;
+    let furnace = mc_world::drops::ITEM_FURNACE;
+    let coal = mc_world::drops::ITEM_COAL;
+    let raw = mc_world::drops::ITEM_RAW_IRON;
+    let ingot = mc_registry::item_id("minecraft:iron_ingot").unwrap() as i32;
+    println!("- [{name}] waiting for cutter+stone+furnace+coal+raw_iron via POST /api/give ...");
+    let has_all = |c: &packets::SetContainerContent| {
+        c.slots.iter().any(|sl| sl.item_id == cutter && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == stone && sl.count >= 4)
+            && c.slots.iter().any(|sl| sl.item_id == furnace && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == coal && sl.count >= 2)
+            && c.slots.iter().any(|sl| sl.item_id == raw && sl.count >= 4)
+    };
+    let mut c0 = if has_all(join_content) { join_content.clone() } else {
+        let t0 = std::time::Instant::now();
+        loop {
+            let c = read_content_win(s, 0, 100).await;
+            if has_all(&c) {
+                break c;
+            }
+            check!(t0.elapsed() < Duration::from_secs(100), "no session_persist kit in 100s");
+            println!("- ... still waiting ({:.0}s)", t0.elapsed().as_secs_f32());
+        }
+    };
+    let pos_of = |c: &packets::SetContainerContent, id: i32| {
+        c.slots.iter().position(|sl| sl.item_id == id).map(|i| i as i16)
+    };
+    let mut st: i32 = 10;
+    let (fx, fy, fz) = spawn;
+    send_move(s, fx, fy, fz, true).await;
+    let (gx, gy, gz) = (fx as i32, fy as i32, fz as i32);
+    let (hx, hz) = (gx + 2, gz);
+    // 1) 切石机放脚下，开窗 2，旧料先退回背包（幂等重跑），再放 4 石头。
+    c0 = ensure_hotbar36(s, c0, cutter).await;
+    place_at_feet(s, gx, gy, gz, fy, "stonecutter").await;
+    let mut w = open_window(s, gx, gy, gz, 503, 2, 24, "stone").await;
+    if w.slots[0].item_id != 0 {
+        send_click(s, 2, st, 0, 0, packets::CLICK_QUICK_MOVE).await; st += 1;
+        w = read_content_win(s, 2, 30).await;
+    }
+    check!(w.slots[0].item_id == 0, "stone input must start empty, got {:?}", w.slots[0]);
+    // 背包在退料后变了（旧料回包），自撤销双击刷最新快照再定位石头。
+    let mut c = refresh_bag(s, &mut st).await;
+    let sp = pos_of(&c, stone).unwrap();
+    send_click(s, 0, st, sp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == stone && c.carried.count >= 4, "pickup stone failed, carried={:?}", c.carried);
+    let stone_n = c.carried.count;
+    send_click(s, 2, st, 0, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 2, 30).await;
+    check!(w.slots[0].item_id == stone && w.slots[0].count == stone_n, "stone input must hold {stone_n}");
+    println!("- stone fed: input={:?}", w.slots[0]);
+    // 2) 炉子放 (gx+2)，开窗 3，旧料退回，铁矿进 0、煤进 1。
+    c0 = ensure_hotbar36(s, c, furnace).await;
+    // 炉子脚下 (hx,gy,hz)：清脚。
+    for seq in [510, 511] {
+        let mut body = Vec::new();
+        packets::PlayerAction { status: 3, x: hx, y: gy, z: hz, face: 1, sequence: seq }
+            .encode_body(&mut body);
+        framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+        let t1 = std::time::Instant::now();
+        while t1.elapsed() < Duration::from_secs(8) {
+            let (id, payload) = next_packet(s).await.unwrap();
+            if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+                let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+                if bu.x == hx && bu.y == gy && bu.z == hz && bu.block_id == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    send_move(s, fx + 2.0, fy, fz, true).await;
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: hx, y: fy as i32 - 1, z: hz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 1.0f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 512,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+            if bu.x == hx && bu.y == gy && bu.z == hz && bu.block_id != 0 {
+                println!("- placed furnace block id={} at ({},{},{})", bu.block_id, bu.x, bu.y, bu.z);
+                break;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "furnace never placed");
+    }
+    send_move(s, fx, fy, fz, true).await;
+    w = open_window(s, hx, gy, hz, 513, 3, 14, "furnace").await;
+    for slot in [0, 1, 2] {
+        if w.slots[slot as usize].item_id != 0 {
+            send_click(s, 3, st, slot, 0, packets::CLICK_QUICK_MOVE).await; st += 1;
+            w = read_content_win(s, 3, 30).await;
+        }
+    }
+    check!(w.slots[0].item_id == 0 && w.slots[1].item_id == 0, "furnace must start empty");
+    // 退料后背包变了，自撤销双击刷最新快照再定位铁矿。
+    c = refresh_bag(s, &mut st).await;
+    let rp = pos_of(&c, raw).unwrap();
+    send_click(s, 0, st, rp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == raw && c.carried.count >= 4, "pickup raw failed, carried={:?}", c.carried);
+    let iron_n = c.carried.count;
+    send_click(s, 3, st, 0, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 3, 30).await;
+    check!(w.slots[0].item_id == raw && w.slots[0].count == iron_n, "furnace input must hold {iron_n}");
+    let cop = pos_of(&c, coal).unwrap();
+    send_click(s, 0, st, cop, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    send_click(s, 3, st, 1, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 3, 30).await;
+    check!(w.slots[1].item_id == coal, "furnace fuel must hold coal, got {:?}", w.slots[1]);
+    println!("- furnace fed: input={:?} fuel={:?}", w.slots[0], w.slots[1]);
+    // 3) 断线 → 重进（同名；Health 晚到 ~20s，join 内已处理）。
+    println!("- disconnecting with sessions loaded ...");
+    use tokio::io::AsyncWriteExt as _;
+    s.shutdown().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (mut s2, spawn2, _c2, _h2) = join_or_fail(addr, name).await;
+    println!("- rejoined: spawn=({:.1},{:.1},{:.1})", spawn2.0, spawn2.1, spawn2.2);
+    send_move(&mut s2, fx, fy, fz, true).await;
+    // 4) 重开切石机：输入精确保留。
+    let w2 = open_window(&mut s2, gx, gy, gz, 603, 2, 24, "stone-rejoin").await;
+    check!(w2.slots[0].item_id == stone && w2.slots[0].count == stone_n,
+        "stone input must survive disconnect, got {:?} want stone x{stone_n}", w2.slots[0]);
+    println!("- stone restored: input={:?}", w2.slots[0]);
+    // 5) 重开炉子：铁守恒（输入+产物==N），且能继续烧出第 1 块。
+    let mut w3 = open_window(&mut s2, hx, gy, hz, 613, 3, 14, "furnace-rejoin").await;
+    let total_iron = (if w3.slots[0].item_id == raw { w3.slots[0].count } else { 0 })
+        + (if w3.slots[2].item_id == ingot { w3.slots[2].count } else { 0 });
+    check!(total_iron == iron_n, "iron must be conserved across disconnect, input={:?} result={:?}",
+        w3.slots[0], w3.slots[2]);
+    println!("- furnace restored: input={:?} fuel={:?} result={:?}", w3.slots[0], w3.slots[1], w3.slots[2]);
+    let t1 = std::time::Instant::now();
+    loop {
+        if w3.slots[2].item_id == ingot && w3.slots[2].count >= 1 {
+            break;
+        }
+        if t1.elapsed() > Duration::from_secs(90) {
+            break;
+        }
+        w3 = read_content_win(&mut s2, 3, 90).await;
+    }
+    check!(w3.slots[2].item_id == ingot && w3.slots[2].count >= 1,
+        "furnace must resume smelting after rejoin, result={:?}", w3.slots[2]);
+    println!("PASS session_persist: stone x{stone_n} exact + furnace iron conserved + resumed smelt all live");
+}
+
+/// campfire: 放营火 → 放 1 生牛肉 → 断线 → 重进 → 空手取回（生/熟都认）。
+async fn scenario_campfire(
+    addr: &str,
+    s: &mut TcpStream,
+    name: &str,
+    spawn: (f64, f64, f64),
+    join_content: &packets::SetContainerContent,
+) {
+    let fire = mc_world::drops::ITEM_CAMPFIRE;
+    let beef = mc_registry::item_id("minecraft:beef").unwrap() as i32;
+    let cooked = mc_registry::item_id("minecraft:cooked_beef").unwrap() as i32;
+    println!("- [{name}] waiting for campfire+beef via POST /api/give ...");
+    let has_all = |c: &packets::SetContainerContent| {
+        c.slots.iter().any(|sl| sl.item_id == fire && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == beef && sl.count >= 1)
+    };
+    let mut c0 = if has_all(join_content) { join_content.clone() } else {
+        let t0 = std::time::Instant::now();
+        loop {
+            let c = read_content_win(s, 0, 100).await;
+            if has_all(&c) {
+                break c;
+            }
+            check!(t0.elapsed() < Duration::from_secs(100), "no campfire+beef in 100s");
+            println!("- ... still waiting ({:.0}s)", t0.elapsed().as_secs_f32());
+        }
+    };
+    let (fx, fy, fz) = spawn;
+    send_move(s, fx, fy, fz, true).await;
+    let (gx, gy, gz) = (fx as i32, fy as i32, fz as i32);
+    c0 = ensure_hotbar36(s, c0, fire).await;
+    place_at_feet(s, gx, gy, gz, fy, "campfire").await;
+    // 排空旧火（幂等重跑）：空手连取直到光标无货（c0 是放块前的背包快照，位置仍有效）。
+    let mut c = c0;
+    select_empty_hotbar(s, &c).await;
+    for seq in 600..606 {
+        c = use_campfire(s, gx, gy, gz, seq).await;
+        if c.carried.item_id == 0 {
+            break;
+        }
+        // 取出的放回背包空格。
+        let empty = c.slots.iter().position(|sl| sl.item_id == 0).map(|i| i as i16).unwrap();
+        send_click(s, 0, 20, empty, 0, packets::CLICK_PICKUP).await;
+        c = read_content_win(s, 0, 30).await;
+        check!(c.carried.item_id == 0, "stash must clear cursor");
+    }
+    // 放 1 牛肉：手持牛肉右键。
+    c = read_content_win(s, 0, 30).await;
+    let bp = c.slots.iter().position(|sl| sl.item_id == beef).map(|i| i as i16).unwrap();
+    let before = bag_total(&c, beef);
+    if bp != 36 {
+        send_click(s, 0, 21, bp, 0, packets::CLICK_PICKUP).await;
+        c = read_content_win(s, 0, 30).await;
+        send_click(s, 0, 22, 36, 0, packets::CLICK_PICKUP).await;
+        c = read_content_win(s, 0, 30).await;
+        if c.carried.item_id != 0 {
+            send_click(s, 0, 23, bp, 0, packets::CLICK_PICKUP).await;
+            c = read_content_win(s, 0, 30).await;
+        }
+        check!(c.carried.item_id == 0, "cursor must be empty");
+    }
+    send_held(s, 0).await;
+    c = use_campfire(s, gx, gy, gz, 610).await;
+    check!(bag_total(&c, beef) == before - 1, "campfire must consume 1 beef, before={before} after={}", bag_total(&c, beef));
+    println!("- campfire fed: 1 beef placed");
+    // 断线 → 重进 → 空手取回。
+    println!("- disconnecting with campfire loaded ...");
+    use tokio::io::AsyncWriteExt as _;
+    s.shutdown().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (mut s2, _spawn2, c2, _h2) = join_or_fail(addr, name).await;
+    send_move(&mut s2, fx, fy, fz, true).await;
+    select_empty_hotbar(&mut s2, &c2).await;
+    let took = use_campfire(&mut s2, gx, gy, gz, 620).await;
+    let got = took.carried.item_id;
+    check!((got == beef || got == cooked) && took.carried.count >= 1,
+        "rejoin take must return beef (raw or cooked), carried={:?}", took.carried);
+    println!("PASS campfire: place/disconnect/rejoin/take (got id={got}) all live");
+}
+
+/// campfire_race: 双连接同火竞取——A 放 1 牛肉，A/B 背靠背空手取，恰好一个成功。
+async fn scenario_campfire_race(addr: &str, s: &mut TcpStream, name: &str) {
+    let fire = mc_world::drops::ITEM_CAMPFIRE;
+    let beef = mc_registry::item_id("minecraft:beef").unwrap() as i32;
+    let cooked = mc_registry::item_id("minecraft:cooked_beef").unwrap() as i32;
+    let name_b = format!("{name}B");
+    use tokio::io::AsyncWriteExt as _;
+    s.shutdown().await.unwrap();
+    let (mut a, spawn, ca0, _ha) = join_or_fail(addr, name).await;
+    let (mut b, _spawn_b, cb, _hb) = join_or_fail(addr, &name_b).await;
+    let (fx, fy, fz) = spawn;
+    println!("- race pair joined: A={name} B={name_b} spawn=({fx:.1},{fy:.1},{fz:.1})");
+    // A 等料（投喂只发给 A；若给料先于等待到达/断线继承已到货，直接用 join 快照）。
+    let t0 = std::time::Instant::now();
+    let mut ca = ca0;
+    loop {
+        if ca.slots.iter().any(|sl| sl.item_id == fire)
+            && ca.slots.iter().any(|sl| sl.item_id == beef)
+        {
+            break;
+        }
+        check!(t0.elapsed() < Duration::from_secs(100), "no campfire+beef for race A in 100s");
+        ca = read_content_win(&mut a, 0, 100).await;
+    }
+    let (gx, gy, gz) = (fx as i32, fy as i32, fz as i32);
+    send_move(&mut a, fx, fy, fz, true).await;
+    send_move(&mut b, fx, fy, fz, true).await;
+    ca = ensure_hotbar36(&mut a, ca, fire).await;
+    place_at_feet(&mut a, gx, gy, gz, fy, "campfire").await;
+    // 排空旧火（A 空手连取；ca 是放块后的背包快照，位置仍有效）。
+    let mut c = ca;
+    select_empty_hotbar(&mut a, &c).await;
+    for seq in 600..606 {
+        c = use_campfire(&mut a, gx, gy, gz, seq).await;
+        if c.carried.item_id == 0 {
+            break;
+        }
+        let empty = c.slots.iter().position(|sl| sl.item_id == 0).map(|i| i as i16).unwrap();
+        send_click(&mut a, 0, 20, empty, 0, packets::CLICK_PICKUP).await;
+        c = read_content_win(&mut a, 0, 30).await;
+    }
+    // A 放 1 牛肉（手持牛肉右键；只放 1 个，多余的不管）。
+    c = read_content_win(&mut a, 0, 30).await;
+    let bp = c.slots.iter().position(|sl| sl.item_id == beef).map(|i| i as i16).unwrap();
+    if bp != 36 {
+        send_click(&mut a, 0, 21, bp, 0, packets::CLICK_PICKUP).await;
+        c = read_content_win(&mut a, 0, 30).await;
+        send_click(&mut a, 0, 22, 36, 0, packets::CLICK_PICKUP).await;
+        c = read_content_win(&mut a, 0, 30).await;
+        if c.carried.item_id != 0 {
+            send_click(&mut a, 0, 23, bp, 0, packets::CLICK_PICKUP).await;
+            c = read_content_win(&mut a, 0, 30).await;
+        }
+    }
+    send_held(&mut a, 0).await;
+    c = use_campfire(&mut a, gx, gy, gz, 610).await;
+    // 放完切空手（选空格快捷栏；若 36 还有牛肉就换格；c 已是放料后的最新背包）。
+    if c.slots[36].item_id != 0 {
+        select_empty_hotbar(&mut a, &c).await;
+    }
+    select_empty_hotbar(&mut b, &cb).await;
+    // 背靠背取：两包不读回，直接连发（服务端串行化，先到者赢）。
+    for (stream, seq) in [(&mut a, 620), (&mut b, 620)] {
+        let mut body = Vec::new();
+        packets::UseItemOn {
+            hand: 0, x: gx, y: gy, z: gz, face: 1,
+            cursor_x: 0.5f32, cursor_y: 0.5f32, cursor_z: 0.5f32,
+            inside_block: false, world_border_hit: false, sequence: seq,
+        }
+        .encode_body(&mut body);
+        framing::write_packet(stream, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    }
+    let ra = read_content_win(&mut a, 0, 30).await;
+    let rb = read_content_win(&mut b, 0, 30).await;
+    let a_got = (ra.carried.item_id == beef || ra.carried.item_id == cooked) && ra.carried.count >= 1;
+    let b_got = (rb.carried.item_id == beef || rb.carried.item_id == cooked) && rb.carried.count >= 1;
+    println!("- race result: A_carried={:?} B_carried={:?}", ra.carried, rb.carried);
+    check!(a_got ^ b_got, "exactly one take must win, A={a_got} B={b_got}");
+    println!("PASS campfire_race: shared fire, single winner all live");
+}
+
 async fn scenario_fall(s: &mut TcpStream, spawn: (f64, f64, f64)) {
     let (fx, fy, fz) = spawn;
     // 原地垂直拉升（同一区块柱，不触发视距重发）。
@@ -1245,6 +1772,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "smithing" => scenario_smithing(&mut s, &name, spawn, &content).await,
         "brewing" => scenario_brewing(&mut s, &name, spawn, &content).await,
         "special" => scenario_special(&mut s, &name, &content).await,
+        "session_persist" => scenario_session_persist(&addr, &mut s, &name, spawn, &content).await,
+        "campfire" => scenario_campfire(&addr, &mut s, &name, spawn, &content).await,
+        "campfire_race" => scenario_campfire_race(&addr, &mut s, &name).await,
         _ => {
             println!("FAIL unknown scenario {scenario}");
             std::process::exit(1);

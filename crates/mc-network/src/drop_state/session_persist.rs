@@ -1,0 +1,879 @@
+//! P70 会话断线保留 + 营火多人共享。
+//!
+//! - stone（窗2）/furnace（窗3/4/5）/smithing（窗8）/brewing（窗7）：断线前把
+//!   会话内物品写 redb `block_entities`，重进恢复（复用 P54 A8 `craft9` 的落盘
+//!   口径：同表不同键前缀，见 `mc_world::store` 的 `*_session_key`）。
+//!   键 = `<kind>|<稳定UUID>|<x>,<y>,<z>`（玩家稳定身份 + 窗口/方块位置，
+//!   避免串料）；legacy（`store=None`）模式仍是纯内存 MVP（与 craft9 一致）。
+//! - 营火：同一方块位置的 4 格改为全服唯一（`campfire` 表项按方块 pos 键，
+//!   无 owner）。`campfire` 内存表从 `conn_id → 会话` 改为 `pos → 共享格`，
+//!   另有 `campfire_watch: conn_id → pos` 记录谁在看哪堆火；取食在同一把锁内
+//!   原子完成（两人同时空手取同一格只有一个成功，另一个拿到 `Empty` 刷新）。
+//!
+//! 锁序沿用 P68/P69：会话锁 → inventory → hub 克隆；redb IO 永远在放掉全部
+//! 内存锁之后做（P38 锁纪律）。ticker 只推进内存态，完成/变更时直写 redb。
+
+use super::{BrewSession, CampfireSession, DropState, FurnaceSession, SmithSession, StoneSession};
+use mc_world::store as S;
+use tracing::{debug, warn};
+
+// ---------------------------------------------------------------------------
+// 二进制小 codec（big-endian；首字节版本 + u64 last_saved，之后按 kind 排槽）
+// ---------------------------------------------------------------------------
+
+const VER: u8 = 1;
+
+fn w_u8(out: &mut Vec<u8>, v: u8) {
+    out.push(v);
+}
+
+fn w_i32(out: &mut Vec<u8>, v: i32) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn w_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn w_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+
+fn w_f32(out: &mut Vec<u8>, v: f32) {
+    out.extend_from_slice(&v.to_bits().to_be_bytes());
+}
+
+/// 槽位：flag(0 空 / 1 有) + id + count。
+fn w_slot(out: &mut Vec<u8>, s: Option<(i32, i32)>) {
+    match s {
+        Some((id, count)) => {
+            out.push(1);
+            w_i32(out, id);
+            w_i32(out, count);
+        }
+        None => out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    }
+}
+
+struct Reader<'a> {
+    b: &'a [u8],
+    off: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let end = self.off.checked_add(n)?;
+        let s = self.b.get(self.off..end)?;
+        self.off = end;
+        Some(s)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|s| s[0])
+    }
+
+    fn i32(&mut self) -> Option<i32> {
+        self.take(4).map(|s| i32::from_be_bytes(s.try_into().unwrap()))
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.take(4).map(|s| u32::from_be_bytes(s.try_into().unwrap()))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        self.take(8).map(|s| u64::from_be_bytes(s.try_into().unwrap()))
+    }
+
+    fn f32(&mut self) -> Option<f32> {
+        self.take(4).map(|s| f32::from_bits(u32::from_be_bytes(s.try_into().unwrap())))
+    }
+
+    fn slot(&mut self) -> Option<Option<(i32, i32)>> {
+        let flag = self.u8()?;
+        let id = self.i32()?;
+        let count = self.i32()?;
+        if flag == 1 {
+            // 基础卫生：非法 id/数量直接视为损坏（调用方整条跳过）。
+            if count <= 0 || count > 64 {
+                return None;
+            }
+            Some(Some((id, count)))
+        } else {
+            Some(None)
+        }
+    }
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn furnace_kind_code(k: mc_world::furnace::FurnaceKind) -> u8 {
+    use mc_world::furnace::FurnaceKind as K;
+    match k {
+        K::Furnace => 0,
+        K::Blast => 1,
+        K::Smoker => 2,
+    }
+}
+
+fn furnace_kind_of(code: u8) -> Option<mc_world::furnace::FurnaceKind> {
+    use mc_world::furnace::FurnaceKind as K;
+    match code {
+        0 => Some(K::Furnace),
+        1 => Some(K::Blast),
+        2 => Some(K::Smoker),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 各会话快照的值编码（版本 + last_saved + 槽/进度；last_data 不同步）
+// ---------------------------------------------------------------------------
+
+fn encode_stone(s: &StoneSession, last_saved: u64) -> Vec<u8> {
+    let mut out = vec![VER];
+    w_u64(&mut out, last_saved);
+    w_i32(&mut out, s.x);
+    w_i32(&mut out, s.y);
+    w_i32(&mut out, s.z);
+    w_u32(&mut out, s.selected as u32);
+    w_slot(&mut out, s.input);
+    out
+}
+
+fn decode_stone(b: &[u8]) -> Option<StoneSession> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    let _saved = r.u64()?;
+    let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+    let selected = r.u32()? as usize;
+    let input = r.slot()?;
+    Some(StoneSession { x, y, z, input, selected })
+}
+
+fn encode_furnace(s: &FurnaceSession, last_saved: u64) -> Vec<u8> {
+    let mut out = vec![VER];
+    w_u64(&mut out, last_saved);
+    w_i32(&mut out, s.x);
+    w_i32(&mut out, s.y);
+    w_i32(&mut out, s.z);
+    w_u8(&mut out, furnace_kind_code(s.kind));
+    w_slot(&mut out, s.input);
+    w_slot(&mut out, s.fuel);
+    w_slot(&mut out, s.result);
+    w_i32(&mut out, s.progress);
+    w_i32(&mut out, s.total);
+    w_i32(&mut out, s.lit_left);
+    w_i32(&mut out, s.lit_total);
+    w_f32(&mut out, s.xp_due);
+    out
+}
+
+fn decode_furnace(b: &[u8]) -> Option<FurnaceSession> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    let _saved = r.u64()?;
+    let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+    let kind = furnace_kind_of(r.u8()?)?;
+    let (input, fuel, result) = (r.slot()?, r.slot()?, r.slot()?);
+    let (progress, total, lit_left, lit_total) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+    let xp_due = r.f32()?;
+    if !(0.0..1e9).contains(&xp_due) {
+        return None;
+    }
+    let s = FurnaceSession {
+        x,
+        y,
+        z,
+        kind,
+        input,
+        fuel,
+        result,
+        progress: progress.max(0),
+        total: total.max(1),
+        lit_left: lit_left.max(0),
+        lit_total: lit_total.max(0),
+        xp_due,
+        last_data: [lit_left.max(0), lit_total.max(0), progress.max(0), total.max(1)],
+    };
+    Some(s)
+}
+
+fn encode_smith(s: &SmithSession, last_saved: u64) -> Vec<u8> {
+    let mut out = vec![VER];
+    w_u64(&mut out, last_saved);
+    w_i32(&mut out, s.x);
+    w_i32(&mut out, s.y);
+    w_i32(&mut out, s.z);
+    w_slot(&mut out, s.template);
+    w_slot(&mut out, s.base);
+    w_slot(&mut out, s.addition);
+    out
+}
+
+fn decode_smith(b: &[u8]) -> Option<SmithSession> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    let _saved = r.u64()?;
+    let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+    let (template, base, addition) = (r.slot()?, r.slot()?, r.slot()?);
+    Some(SmithSession { x, y, z, template, base, addition })
+}
+
+fn encode_brew(s: &BrewSession, last_saved: u64) -> Vec<u8> {
+    let mut out = vec![VER];
+    w_u64(&mut out, last_saved);
+    w_i32(&mut out, s.x);
+    w_i32(&mut out, s.y);
+    w_i32(&mut out, s.z);
+    for b in s.bottles {
+        match b {
+            Some((id, count, pot)) => {
+                out.push(1);
+                w_i32(&mut out, id);
+                w_i32(&mut out, count);
+                w_u32(&mut out, pot as u32);
+            }
+            None => out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        }
+    }
+    w_slot(&mut out, s.reagent);
+    w_slot(&mut out, s.fuel);
+    w_i32(&mut out, s.remaining);
+    w_i32(&mut out, s.total);
+    w_i32(&mut out, s.fuel_uses);
+    w_i32(&mut out, s.fuel_total);
+    out
+}
+
+fn decode_brew(b: &[u8]) -> Option<BrewSession> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    let _saved = r.u64()?;
+    let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+    let mut bottles = [None; 3];
+    for slot in bottles.iter_mut() {
+        let flag = r.u8()?;
+        let id = r.i32()?;
+        let count = r.i32()?;
+        let pot = r.u32()? as usize;
+        if flag == 1 {
+            if count <= 0 || count > 64 {
+                return None;
+            }
+            // 类型下标越界（jar 更新导致表变长/变短）回退 water，不整条丢弃。
+            let pot = if pot < mc_world::brewing::POTIONS.len() {
+                pot
+            } else {
+                mc_world::brewing::default_potion()
+            };
+            *slot = Some((id, count, pot));
+        }
+    }
+    let (reagent, fuel) = (r.slot()?, r.slot()?);
+    let (remaining, total, fuel_uses, fuel_total) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+    let s = BrewSession {
+        x,
+        y,
+        z,
+        bottles,
+        reagent,
+        fuel,
+        remaining: remaining.max(0),
+        total: total.max(1),
+        fuel_uses: fuel_uses.max(0),
+        fuel_total: fuel_total.max(0),
+        last_data: [
+            remaining.max(0),
+            fuel_uses.max(0),
+            total.max(1),
+            fuel_total.max(0),
+        ],
+    };
+    Some(s)
+}
+
+fn encode_campfire(s: &CampfireSession, last_saved: u64) -> Vec<u8> {
+    let mut out = vec![VER];
+    w_u64(&mut out, last_saved);
+    w_i32(&mut out, s.x);
+    w_i32(&mut out, s.y);
+    w_i32(&mut out, s.z);
+    for slot in s.slots {
+        match slot {
+            Some((id, count, prog)) => {
+                out.push(1);
+                w_i32(&mut out, id);
+                w_i32(&mut out, count);
+                w_i32(&mut out, prog);
+            }
+            None => out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+        }
+    }
+    w_f32(&mut out, s.xp_due);
+    out
+}
+
+fn decode_campfire(b: &[u8]) -> Option<CampfireSession> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    let _saved = r.u64()?;
+    let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+    let mut slots = [None; 4];
+    for slot in slots.iter_mut() {
+        let flag = r.u8()?;
+        let id = r.i32()?;
+        let count = r.i32()?;
+        let prog = r.i32()?;
+        if flag == 1 {
+            if count <= 0 || count > 64 {
+                return None;
+            }
+            *slot = Some((id, count, prog));
+        }
+    }
+    let xp_due = r.f32()?;
+    if !(0.0..1e9).contains(&xp_due) {
+        return None;
+    }
+    Some(CampfireSession { x, y, z, slots, xp_due })
+}
+
+// ---------------------------------------------------------------------------
+// DropState 方法：落盘 / 恢复 / 营火共享
+// ---------------------------------------------------------------------------
+
+/// 快照值里的 last_saved（恢复时选最大；损坏返回 None 跳过）。
+fn snapshot_saved(b: &[u8]) -> Option<u64> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    r.u64()
+}
+
+impl DropState {
+    /// 本连接的稳定身份（uuid 优先，旧入口退化成 tag）。
+    pub(crate) fn session_owner(&self, conn_id: u64) -> Option<String> {
+        if let Some(u) = self.player_uuids.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id) {
+            return Some(u.clone());
+        }
+        self.player_tags.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// 从扫描结果里按 owner 选最新（last_saved 最大）的一条并解码。
+    fn pick_latest<T>(rows: Vec<(String, Vec<u8>)>, owner: &str, decode: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+        let mut best: Option<(u64, T)> = None;
+        for (key, val) in rows {
+            // 键形如 `<kind>|<owner>|x,y,z`；owner 段必须精确相等（UUID 无 `|`）。
+            let mut parts = key.splitn(3, '|');
+            let (_kind, o) = (parts.next()?, parts.next()?);
+            if o != owner {
+                continue;
+            }
+            let saved = snapshot_saved(&val).unwrap_or(0);
+            if best.as_ref().map(|(s, _)| *s > saved).unwrap_or(false) {
+                continue;
+            }
+            if let Some(v) = decode(&val) {
+                best = Some((saved, v));
+            }
+        }
+        best.map(|(_, v)| v)
+    }
+
+    fn store_or_skip(&self, what: &str) -> bool {
+        if !self.craft_session_persist() {
+            return false;
+        }
+        if self.store.is_none() {
+            debug!("p70 {what}: legacy store, skip persist (memory only)");
+            return false;
+        }
+        true
+    }
+
+    // --- stone ---
+
+    /// 断线/换窗时落石机会话（空会话删快照，避免僵尸空恢复）。
+    pub fn persist_stone_session(&self, conn_id: u64, owner: &str) {
+        if !self.store_or_skip("stone") || owner.is_empty() {
+            return;
+        }
+        let Some(session) = self.stone_session(conn_id) else { return };
+        let Some(store) = &self.store else { return };
+        let key = S::stone_session_key(owner, (session.x, session.y, session.z));
+        if session.input.is_none() {
+            if let Err(e) = store.delete_raw_block_entity(&key) {
+                warn!("stone persist delete failed ({e})");
+            }
+            return;
+        }
+        let val = encode_stone(&session, now_unix());
+        if let Err(e) = store.save_raw_block_entity(&key, &val) {
+            warn!("stone persist failed ({e})");
+        }
+    }
+
+    // --- furnace ---
+
+    /// 炉子会话是否值得落盘（有料/有产物/在烧/有经验）。
+    fn furnace_live(s: &FurnaceSession) -> bool {
+        s.input.is_some() || s.fuel.is_some() || s.result.is_some() || s.progress > 0 || s.xp_due > 0.0
+    }
+
+    pub fn persist_furnace_session(&self, conn_id: u64, owner: &str) {
+        if !self.store_or_skip("furnace") || owner.is_empty() {
+            return;
+        }
+        let Some(session) = self.furnace_session(conn_id) else { return };
+        let Some(store) = &self.store else { return };
+        let key = S::furnace_session_key(owner, (session.x, session.y, session.z));
+        if !Self::furnace_live(&session) {
+            if let Err(e) = store.delete_raw_block_entity(&key) {
+                warn!("furnace persist delete failed ({e})");
+            }
+            return;
+        }
+        let val = encode_furnace(&session, now_unix());
+        if let Err(e) = store.save_raw_block_entity(&key, &val) {
+            warn!("furnace persist failed ({e})");
+        }
+    }
+
+    // --- smith ---
+
+    pub fn persist_smith_session(&self, conn_id: u64, owner: &str) {
+        if !self.store_or_skip("smith") || owner.is_empty() {
+            return;
+        }
+        let Some(session) = self.smith_session(conn_id) else { return };
+        let Some(store) = &self.store else { return };
+        let key = S::smith_session_key(owner, (session.x, session.y, session.z));
+        if session.template.is_none() && session.base.is_none() && session.addition.is_none() {
+            if let Err(e) = store.delete_raw_block_entity(&key) {
+                warn!("smith persist delete failed ({e})");
+            }
+            return;
+        }
+        let val = encode_smith(&session, now_unix());
+        if let Err(e) = store.save_raw_block_entity(&key, &val) {
+            warn!("smith persist failed ({e})");
+        }
+    }
+
+    // --- brew ---
+
+    fn brew_live(s: &BrewSession) -> bool {
+        s.bottles.iter().any(|b| b.is_some())
+            || s.reagent.is_some()
+            || s.fuel.is_some()
+            || s.remaining > 0
+    }
+
+    pub fn persist_brew_session(&self, conn_id: u64, owner: &str) {
+        if !self.store_or_skip("brew") || owner.is_empty() {
+            return;
+        }
+        let Some(session) = self.brew_session(conn_id) else { return };
+        let Some(store) = &self.store else { return };
+        let key = S::brew_session_key(owner, (session.x, session.y, session.z));
+        if !Self::brew_live(&session) {
+            if let Err(e) = store.delete_raw_block_entity(&key) {
+                warn!("brew persist delete failed ({e})");
+            }
+            return;
+        }
+        let val = encode_brew(&session, now_unix());
+        if let Err(e) = store.save_raw_block_entity(&key, &val) {
+            warn!("brew persist failed ({e})");
+        }
+    }
+
+    /// Join 时恢复四种窗口会话（只填内存，不补发任何包；GUI 重开同坐标即见）。
+    pub fn restore_window_sessions(&self, conn_id: u64, owner: &str) {
+        if !self.craft_session_persist() || owner.is_empty() {
+            return;
+        }
+        let Some(store) = &self.store else { return };
+        let get = |prefix: &str| store.scan_block_entities(prefix).unwrap_or_default();
+        if let Some(s) = Self::pick_latest(get("stone|"), owner, decode_stone) {
+            self.stone.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, s.clone());
+            debug!("stone session restored conn_id={conn_id} owner={owner}");
+        }
+        if let Some(s) = Self::pick_latest(get("furnace|"), owner, decode_furnace) {
+            self.furnace.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, s.clone());
+            debug!("furnace session restored conn_id={conn_id} owner={owner}");
+        }
+        if let Some(s) = Self::pick_latest(get("smith|"), owner, decode_smith) {
+            self.smith.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, s.clone());
+            debug!("smith session restored conn_id={conn_id} owner={owner}");
+        }
+        if let Some(s) = Self::pick_latest(get("brew|"), owner, decode_brew) {
+            self.brew.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, s.clone());
+            debug!("brew session restored conn_id={conn_id} owner={owner}");
+        }
+    }
+
+    /// 断线时落四种窗口会话（调用点在 `unload_inventory`，uuid 还在 map 里）。
+    pub fn persist_window_sessions(&self, conn_id: u64, user_tag: &str) {
+        let owner = self
+            .player_uuids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .cloned()
+            .unwrap_or_else(|| user_tag.to_string());
+        self.persist_stone_session(conn_id, &owner);
+        self.persist_furnace_session(conn_id, &owner);
+        self.persist_smith_session(conn_id, &owner);
+        self.persist_brew_session(conn_id, &owner);
+    }
+
+    // --- campfire 共享 ---
+
+    /// 共享格直写（放料/取餐/断线/ticker 完成时调；锁外 IO）。
+    pub fn persist_campfire_pos(&self, pos: (i32, i32, i32)) {
+        if !self.store_or_skip("campfire") {
+            return;
+        }
+        let shared = self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get(&pos).cloned();
+        let Some(store) = &self.store else { return };
+        let key = S::campfire_state_key(pos);
+        match shared {
+            Some(s) if s.slots.iter().any(|sl| sl.is_some()) || s.xp_due > 0.0 => {
+                let val = encode_campfire(&s, now_unix());
+                if let Err(e) = store.save_raw_block_entity(&key, &val) {
+                    warn!("campfire persist failed ({e})");
+                }
+            }
+            _ => {
+                if let Err(e) = store.delete_raw_block_entity(&key) {
+                    warn!("campfire persist delete failed ({e})");
+                }
+            }
+        }
+    }
+
+    /// 内存缺失时从 redb 认领共享格（open/checkout 时调；已有条目不覆盖）。
+    pub fn load_campfire_pos(&self, pos: (i32, i32, i32)) {
+        if !self.craft_session_persist() {
+            return;
+        }
+        let Some(store) = &self.store else { return };
+        if self.campfire.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&pos) {
+            return;
+        }
+        let key = S::campfire_state_key(pos);
+        let raw: Option<Vec<u8>> = store.load_raw_block_entity(&key).unwrap_or_default();
+        let Some(raw) = raw else { return };
+        let Some(shared) = decode_campfire(&raw) else {
+            warn!("campfire snapshot undecodable pos={pos:?}, ignoring");
+            return;
+        };
+        // 两个并发 open 都 miss 时后到的不覆盖先到的非空条目。
+        let mut map = self.campfire.lock().unwrap_or_else(|p| p.into_inner());
+        match map.get(&pos) {
+            Some(cur) if cur.slots.iter().any(|sl| sl.is_some()) => {}
+            _ => {
+                map.insert(pos, shared);
+            }
+        }
+    }
+
+    /// 营火方块被挖：把共享格里的食物塞给挖掘者背包；
+    /// 背包塞不下的余量保留在共享格（不断线丢失口径），快照同步更新。
+    pub fn campfire_broken(&self, pos: (i32, i32, i32), spiller: u64) {
+        let shared = self.campfire.lock().unwrap_or_else(|p| p.into_inner()).remove(&pos);
+        let Some(mut s) = shared else { return };
+        // 观看者指向已不存在的火：清掉，避免下次 interact 误判。
+        self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner()).retain(|_, p| *p != pos);
+        let mut leftovers = Vec::new();
+        for slot in s.slots.iter_mut() {
+            if let Some((id, count, _)) = slot.take() {
+                let left = self
+                    .with_inventory(spiller, |inv| inv.add_item(id, count))
+                    .unwrap_or(count);
+                if left > 0 {
+                    leftovers.push((id, left));
+                }
+            }
+        }
+        // 有余量：重建共享格保留（进度清零，按新放入口径）。
+        if !leftovers.is_empty() {
+            let mut slots = [None; 4];
+            for (i, (id, count)) in leftovers.into_iter().enumerate().take(4) {
+                slots[i] = Some((id, count, 0));
+            }
+            s.slots = slots;
+            self.campfire.lock().unwrap_or_else(|p| p.into_inner()).insert(pos, s);
+        }
+        self.persist_campfire_pos(pos);
+    }
+
+    /// ticker 营火完成一批后直写（`tick_furnaces` 在放锁后调）。
+    pub fn persist_campfire_list(&self, poses: &[(i32, i32, i32)]) {
+        if poses.is_empty() {
+            return;
+        }
+        for pos in poses {
+            self.persist_campfire_pos(*pos);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    fn mem() -> DropState {
+        DropState::new(PathBuf::from(std::env::temp_dir().join(format!("mc-p70-ut-{}", std::process::id()))), 777)
+    }
+
+    fn redb() -> (DropState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mc-p70-redb-{}-{}", std::process::id(), rand_suffix()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(mc_world::store::WorldStore::open(&dir, 777).unwrap());
+        (DropState::with_store(dir.clone(), 777, Some(store)), dir)
+    }
+
+    fn rand_suffix() -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        std::thread::current().id().hash(&mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn slot_codec_roundtrip_and_rejects_bad_count() {
+        let s = StoneSession { x: 1, y: 2, z: 3, input: Some((5, 9)), selected: 3 };
+        let v = encode_stone(&s, 42);
+        let d = decode_stone(&v).unwrap();
+        assert_eq!((d.x, d.y, d.z, d.input, d.selected), (1, 2, 3, Some((5, 9)), 3));
+        // count 越界整条拒绝。
+        let mut bad = v.clone();
+        let n = bad.len();
+        bad[n - 1] = 65;
+        assert!(decode_stone(&bad).is_none());
+        // 版本不对拒绝。
+        let mut v2 = v.clone();
+        v2[0] = 0x7F;
+        assert!(decode_stone(&v2).is_none());
+    }
+
+    #[test]
+    fn furnace_codec_roundtrip_and_last_data_reset() {
+        let s = FurnaceSession {
+            x: 4, y: 5, z: 6,
+            kind: mc_world::furnace::FurnaceKind::Blast,
+            input: Some((10, 3)), fuel: Some((11, 2)), result: Some((12, 1)),
+            progress: 40, total: 100, lit_left: 900, lit_total: 1600,
+            xp_due: 1.25, last_data: [9, 9, 9, 9],
+        };
+        let d = decode_furnace(&encode_furnace(&s, 7)).unwrap();
+        assert_eq!((d.x, d.y, d.z, d.kind, d.input, d.fuel, d.result), (4, 5, 6, s.kind, s.input, s.fuel, s.result));
+        assert_eq!((d.progress, d.total, d.lit_left, d.lit_total), (40, 100, 900, 1600));
+        assert!((d.xp_due - 1.25).abs() < 1e-6);
+        assert_eq!(d.last_data, [900, 1600, 40, 100]);
+        assert!(decode_furnace(&encode_furnace(&s, 7)[..10]).is_none());
+    }
+
+    #[test]
+    fn brew_codec_roundtrip_and_bad_potion_falls_back() {
+        let water = mc_world::brewing::default_potion();
+        let s = BrewSession {
+            x: 1, y: 2, z: 3,
+            bottles: [Some((100, 2, water)), None, Some((101, 1, water))],
+            reagent: Some((200, 3)), fuel: Some((201, 1)),
+            remaining: 399, total: 400, fuel_uses: 19, fuel_total: 20,
+            last_data: [0, 0, 0, 0],
+        };
+        let d = decode_brew(&encode_brew(&s, 9)).unwrap();
+        assert_eq!(d.bottles, s.bottles);
+        assert_eq!((d.remaining, d.total, d.fuel_uses, d.fuel_total), (399, 400, 19, 20));
+        // potion 下标越界回退 water（瓶0 pot 字段在 30..34）。
+        let mut v = encode_brew(&s, 9);
+        v[30] = 0xFF;
+        v[31] = 0xFF;
+        v[32] = 0xFF;
+        v[33] = 0xFF;
+        let d2 = decode_brew(&v).unwrap();
+        assert_eq!(d2.bottles[0], Some((100, 2, water)));
+    }
+
+    #[test]
+    fn campfire_codec_roundtrip() {
+        let s = CampfireSession { x: 7, y: 8, z: 9, slots: [Some((1, 2, 300)), None, Some((3, 1, -1)), None], xp_due: 0.7 };
+        let d = decode_campfire(&encode_campfire(&s, 3)).unwrap();
+        assert_eq!((d.x, d.y, d.z), (7, 8, 9));
+        assert_eq!(d.slots, s.slots);
+        assert!((d.xp_due - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn four_windows_survive_disconnect_and_reconnect() {
+        let (ds, dir) = redb();
+        let uuid = "550e8400-e29b-41d4-a716-446655440001";
+        ds.load_inventory_with_uuid(7, "PersistP70", uuid);
+        ds.open_stone(7, 1, 64, 1);
+        ds.with_stone(7, |s| {
+            s.input = Some((5, 9));
+            s.selected = 2;
+        });
+        ds.open_furnace(7, 2, 64, 2, mc_world::furnace::FurnaceKind::Furnace);
+        ds.with_furnace(7, |s| {
+            s.input = Some((10, 3));
+            s.fuel = Some((11, 2));
+        });
+        ds.open_smith(7, 3, 64, 3);
+        ds.with_smith(7, |s| {
+            s.template = Some((20, 1));
+        });
+        ds.open_brew(7, 4, 64, 4);
+        ds.with_brew(7, |s| {
+            s.reagent = Some((30, 2));
+            s.fuel_uses = 7;
+        });
+        ds.unload_inventory(7, "PersistP70");
+        assert!(ds.stone_session(7).is_none());
+        assert!(ds.furnace_session(7).is_none());
+        assert!(ds.smith_session(7).is_none());
+        assert!(ds.brew_session(7).is_none());
+        // 新连接重进恢复四种会话。
+        ds.load_inventory_with_uuid(8, "PersistP70", uuid);
+        assert_eq!(ds.stone_session(8).unwrap().input, Some((5, 9)));
+        assert_eq!(ds.stone_session(8).unwrap().selected, 2);
+        assert_eq!(ds.furnace_session(8).unwrap().input, Some((10, 3)));
+        assert_eq!(ds.furnace_session(8).unwrap().fuel, Some((11, 2)));
+        assert_eq!(ds.smith_session(8).unwrap().template, Some((20, 1)));
+        assert_eq!(ds.brew_session(8).unwrap().reagent, Some((30, 2)));
+        assert_eq!(ds.brew_session(8).unwrap().fuel_uses, 7);
+        // 同坐标重开保留（GUI 重开即见）。
+        ds.open_stone(8, 1, 64, 1);
+        assert_eq!(ds.stone_session(8).unwrap().input, Some((5, 9)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_sessions_delete_snapshots() {
+        let (ds, dir) = redb();
+        let uuid = "550e8400-e29b-41d4-a716-446655440002";
+        ds.load_inventory_with_uuid(7, "EmptyP70", uuid);
+        ds.open_stone(7, 9, 64, 9);
+        ds.open_furnace(7, 9, 64, 9, mc_world::furnace::FurnaceKind::Furnace);
+        ds.unload_inventory(7, "EmptyP70");
+        ds.load_inventory_with_uuid(8, "EmptyP70", uuid);
+        assert!(ds.stone_session(8).is_none());
+        assert!(ds.furnace_session(8).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sessions_are_keyed_per_owner_and_pos() {
+        let (ds, dir) = redb();
+        let (a, b) = ("550e8400-e29b-41d4-a716-44665544000a", "550e8400-e29b-41d4-a716-44665544000b");
+        ds.load_inventory_with_uuid(1, "OwnerA", a);
+        ds.load_inventory_with_uuid(2, "OwnerB", b);
+        ds.open_stone(1, 1, 64, 1);
+        ds.with_stone(1, |s| s.input = Some((5, 1)));
+        ds.open_stone(2, 1, 64, 1);
+        ds.with_stone(2, |s| s.input = Some((6, 2)));
+        ds.unload_inventory(1, "OwnerA");
+        ds.unload_inventory(2, "OwnerB");
+        ds.load_inventory_with_uuid(3, "OwnerA", a);
+        ds.load_inventory_with_uuid(4, "OwnerB", b);
+        assert_eq!(ds.stone_session(3).unwrap().input, Some((5, 1)));
+        assert_eq!(ds.stone_session(4).unwrap().input, Some((6, 2)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn campfire_shared_across_viewers_and_persists() {
+        let (ds, dir) = redb();
+        let (a, b) = ("550e8400-e29b-41d4-a716-4466554400aa", "550e8400-e29b-41d4-a716-4466554400ab");
+        ds.load_inventory_with_uuid(1, "FireA", a);
+        ds.load_inventory_with_uuid(2, "FireB", b);
+        ds.open_campfire(1, 0, 64, 0);
+        ds.open_campfire(2, 0, 64, 0);
+        ds.with_campfire(1, |s| {
+            s.slots[0] = Some((50, 1, 10));
+        });
+        // B 看到同一格（全服唯一）。
+        assert_eq!(ds.campfire_session(2).unwrap().slots[0], Some((50, 1, 10)));
+        // B 取走后 A 再看是空的。
+        ds.with_campfire(2, |s| {
+            s.slots[0] = None;
+        });
+        assert_eq!(ds.campfire_session(1).unwrap().slots[0], None);
+        // 断线不丢（共享态按 pos 落盘，无 owner）。
+        ds.persist_campfire_pos((0, 64, 0));
+        ds.with_campfire(1, |s| {
+            s.slots[1] = Some((51, 1, 0));
+        });
+        ds.persist_campfire_pos((0, 64, 0));
+        // 内存清空后重认领。
+        ds.campfire.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        ds.load_campfire_pos((0, 64, 0));
+        assert_eq!(ds.campfire.lock().unwrap_or_else(|p| p.into_inner()).get(&(0, 64, 0)).unwrap().slots[1], Some((51, 1, 0)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn campfire_take_race_only_one_wins() {
+        let ds = mem();
+        ds.load_inventory(1, "RaceA");
+        ds.load_inventory(2, "RaceB");
+        ds.load_inventory(3, "RaceC");
+        ds.open_campfire(1, 5, 64, 5);
+        ds.open_campfire(2, 5, 64, 5);
+        ds.open_campfire(3, 5, 64, 5);
+        ds.with_campfire(1, |s| {
+            s.slots[0] = Some((60, 1, -1));
+        });
+        // 三连接同时取同一格：原子 take，恰好一个成功。
+        let wins = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        std::thread::scope(|scope| {
+            for conn in [1u64, 2, 3] {
+                let ds_ref = &ds;
+                let wins = wins.clone();
+                scope.spawn(move || {
+                    let took = ds_ref.with_campfire(conn, |s| s.slots[0].take().is_some()).unwrap_or(false);
+                    if took {
+                        wins.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(wins.load(Ordering::SeqCst), 1, "exactly one take must win");
+        assert_eq!(ds.campfire_session(1).unwrap().slots[0], None);
+    }
+
+    #[test]
+    fn mem_mode_stays_memory_only() {
+        let ds = mem();
+        ds.load_inventory(1, "MemP70");
+        ds.open_stone(1, 1, 64, 1);
+        ds.with_stone(1, |s| s.input = Some((5, 1)));
+        ds.unload_inventory(1, "MemP70");
+        ds.load_inventory(2, "MemP70");
+        assert!(ds.stone_session(2).is_none(), "legacy store keeps memory-only MVP");
+    }
+}

@@ -1,0 +1,36 @@
+{
+  "branch": "main",
+  "created": "2026-11-30T00:00:00+00:00",
+  "deps": [
+    "p69-smithing-brewing-special"
+  ],
+  "detail": "stone/furnace/smith/brew断线落盘+重进恢复; 营火pos共享+竞态单胜+广播脉冲; 真机session_persist/campfire/campfire_race PASS+五回归PASS; workspace全绿(p27单跑复核)",
+  "files": [
+    "crates/mc-network/src/drop_state/session_persist.rs",
+    "crates/mc-network/src/drop_state.rs",
+    "crates/mc-network/src/login_route/furnace.rs",
+    "crates/mc-network/src/login_route/mod.rs",
+    "crates/mc-network/src/login_route/block_edit.rs",
+    "crates/mc-world/src/store/p54.rs",
+    "crates/mc-world/src/store.rs",
+    "crates/mc-network/src/bin/live_bot.rs",
+    "tools/mc-live-mcp/server.py",
+    "HANDOFF.md"
+  ],
+  "finished": "2026-11-29T13:00:00+00:00",
+  "id": "p70-session-persist",
+  "owner": "main",
+  "priority": "p0",
+  "status": "done",
+  "title": "会话断线保留+营火共享",
+  "verify": {
+    "live": [
+      "PASS session_persist: stone x64 exact + furnace iron conserved + resumed smelt",
+      "PASS campfire: place/disconnect/rejoin/take (got id=1260)",
+      "PASS campfire_race: shared fire, single winner",
+      "stone/furnace/smithing/brewing/special live_play all PASS"
+    ],
+    "unit": "cargo test --workspace全绿 (p27并行抖动单跑复核; mc-server.exe锁定时用exclude+lib口径)"
+  },
+  "updated": "2026-11-29T05:55:28+00:00"
+}

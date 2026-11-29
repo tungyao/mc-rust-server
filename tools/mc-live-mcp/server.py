@@ -178,12 +178,13 @@ def live_recipes() -> str:
 
 BOT = REPO / "target" / "debug" / "live_bot.exe"
 
-SCENARIOS = ("smoke", "drag", "fall", "stone", "furnace", "smithing", "brewing", "special")
+SCENARIOS = ("smoke", "drag", "fall", "stone", "furnace", "smithing", "brewing", "special",
+             "session_persist", "campfire", "campfire_race")
 
 
 @mcp.tool()
 def live_play(scenario: str = "smoke", name: str = "McpBot", give: str = "") -> str:
-    """真进服实玩：跑 live_bot 场景（smoke=放/扣/挖，drag=拖拽均分，fall=摔死重生，stone=切石机全链，furnace=炉子烧炼，smithing=锻造三槽，brewing=酿造两轮）。
+    """真进服实玩：跑 live_bot 场景（smoke=放/扣/挖，drag=拖拽均分，fall=摔死重生，stone=切石机全链，furnace=炉子烧炼，smithing=锻造三槽，brewing=酿造两轮，session_persist=两窗断线保留，campfire=营火断线保留，campfire_race=双人同火竞取）。
 
     give: 可选投喂，格式 "item,count"，多组用 ";" 分隔（stone 默认自动投喂切石机+石头）；
     drag/stone 场景自动先经 /api/give 发给 bot
@@ -210,6 +211,12 @@ def _live_play_impl(scenario: str = "smoke", name: str = "McpBot", give: str = "
         give = "minecraft:brewing_stand,1;minecraft:blaze_powder,2;minecraft:nether_wart,4;minecraft:potion,3"
     if scenario == "special" and not give:
         give = "minecraft:iron_sword,2"
+    if scenario == "session_persist" and not give:
+        give = "minecraft:stonecutter,1;minecraft:stone,4;minecraft:furnace,1;minecraft:coal,2;minecraft:raw_iron,4"
+    if scenario == "campfire" and not give:
+        give = "minecraft:campfire,1;minecraft:beef,2"
+    if scenario == "campfire_race" and not give:
+        give = "minecraft:campfire,1;minecraft:beef,1"
     gave = None
     try:
         import time as _t

@@ -1487,6 +1487,54 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
   改复用末轮回包；②brewing 第二轮无粉——只给了 1 粉全进燃料槽，改给 2 粉并从燃料槽取 1 进试剂；
   ③`cargo test --workspace` 链 mc-server.exe 被 live 服锁住——改 `--exclude mc-server`
   + 单跑 `--lib`；④p27 并行抖动复现一次，单跑复核过。
+### 5.59 P70 会话断线保留 + 营火多人共享（stone/furnace/smithing/brewing 落盘 + 营火全服唯一）
+
+- 存盘（`mc-world/src/store/p54.rs` + `store.rs` 导出）：`block_entities` 表复用 P54 A8
+  口径，同表不同键前缀。新增键 `stone|uuid|x,y,z` / `furnace|…` / `smith|…` /
+  `brew|…`（玩家稳定身份 + 窗口/方块坐标，防串料）与 `campfire|x,y,z`
+  （全服唯一，无 owner）；新增通用 `save/load/delete_raw_block_entity` +
+  `scan_block_entities(prefix)`。`craft_snapshots()` 改为只收 `craft9|` 前缀
+  （混表后旧快照 listing 不受新键影响）；legacy（`store=None`）仍纯内存 MVP。
+- 会话快照（新文件 `mc-network/src/drop_state/session_persist.rs`，约 700 行）：
+  首字节版本 + u64 last_saved + 槽/进度小 codec。stone 存 input+selected；
+  furnace 存 input/fuel/result + progress/total/lit_left/lit_total + xp_due
+  （last_data 不同步，重进按当前值重置）；smith 存三槽；brew 存 3 瓶
+  （id/count/potion 下标，越界回退 water）+ 试剂/燃料 + remaining/total/
+  fuel_uses/fuel_total。损坏/越界整条跳过（恢复时选同 owner 最新一条）。
+- 落盘时机：断线 `unload_inventory` 内落四种窗口（uuid 还在 map 里时取主键；
+  全空会话删快照，防僵尸空恢复）；换窗（同种窗口切到不同坐标）先落旧盘；
+  营火放/取直写 + 断线直写 + ticker 烤好一批直写（锁外 IO，P38 锁纪律）。
+  重进恢复点：`load_inventory_with_uuid` 内只填内存（不补发任何包，Join 包序不变），
+  玩家右键重开同坐标 GUI 即见（open_* 同坐标保留）；炉/酿造恢复后 ticker 继续推进。
+- 营火共享：`campfire` 内存表从 `conn→会话` 改为 `pos→共享格`，另有
+  `campfire_watch: conn→pos`（断线只清观看关系，不断共享格；重启/重进经
+  redb 按 pos 认领）。取食在同一把会话锁内原子完成（两人同时空手取同一格恰好
+  一个成功，另一个拿 `CampAction::Empty` → 调用方回窗口 0 全量显式刷新，不再落
+  通用路径）。更新广播：放/取成功后给视距内全体重发营火 BlockUpdate 脉冲
+  （无 GUI 的唯一可见脉冲，一致性靠共享格保证；`hub.broadcast(u64::MAX,…)`）。
+  营火方块被挖：`apply_block_outcome` 内钩 `campfire_broken`，共享格食物塞给挖掘者
+  背包（塞不下保留共享格 + 快照同步）。锁序沿用 furnace/brew（会话→inventory→hub）。
+- bot（`live_bot` 新增三场景 + `server.py` SCENARIOS/give）：`session_persist`
+  （切石机放料 + 炉子放料点火 → 断线 → 重进 → 两窗保留且炉子继续烧）、
+  `campfire`（放牛肉 → 断线 → 重进 → 空手取回）、`campfire_race`
+  （单进程双连接同火背靠背取，恰好一个成功）。另加 `refresh_bag`
+  （win0 槽 36 双击自撤销刷最新背包）与包级调试打印；排查结论：服务端不校验点击
+  state，之前失败是裸读 win0（点击其它窗后无 win0 回包）与放置残留包
+  （Ack/0x14 slot 同步）污染后续读，均已改按包消费。
+- 测试：新增 11 个单测（含三线程同取一格恰好一胜、断线重连四窗恢复、空会话删快照、
+  跨 owner/pos 隔离、营火共享跨连接可见 + persist/load）；`cargo test --workspace`
+  全绿（p27 并行抖动单跑复核过；mc-server.exe 被 live 服锁住时用 P69 口径）。
+  真机（live 服，新二进制）：`PASS session_persist: stone x64 exact + furnace iron
+  conserved + resumed smelt`、`PASS campfire: place/disconnect/rejoin/take (got
+  id=1260)`、`PASS campfire_race: shared fire, single winner`（A 取走牛肉，
+  B 拿到 win0 刷新）；stone/furnace/smithing/brewing/special 五回归全 PASS live。
+- 已知 MVP 残留：①断线时 GUI 正开着的窗口客户端需重右键（服务端只恢复内存，
+  不补发 0x3c/0x12）；②多人同开一方块炉子仍是各玩各的 per-conn 会话（仅营火共享；
+  炉子键按 owner 隔离是刻意设计）；③换方块开窗会把旧会话落盘，新窗是空会话
+  （vanilla 会把东西留在旧方块里，本服需回旧坐标重开才见，属简化）；
+  ④race 期间抓到过来源未完全定性的非零窗 0x12（bot 按"等目标窗"跳过，无影响，
+  待下轮抓窗号定性）；⑤`drop_state.rs` 2101→约 2160 行（P70 前已超 2000 软预算，
+  check_budget 只告警不失败；下轮可把 P54 persist 块搬进 session_persist.rs 降回去）。
 ### 5.55 P66 真进服bot三幕实玩（live_play MCP）
 
 - 新增 crates/mc-network/src/bin/live_bot.rs：真进服 bot（join/移动/放/挖/拖拽/摔死重生），

@@ -372,16 +372,20 @@ fn restore_result(ds: &DropState, conn: u64, item: i32, leftover: i32) {
     }
 }
 
-/// 营火右键结果：放料 / 取餐 / 无操作（满格、非法手持、空营火空手）。
+/// 营火右键结果：放料 / 取餐 / 空取（无物可取，调用方发刷新）/ 无操作（走通用路径）。
 pub enum CampAction {
     Placed,
     Took { xp: i32 },
+    /// P70：空手取但格里没东西（被别人先拿走 / 本来就空）：
+    /// 调用方回窗口 0 全量做显式刷新，不再落通用放置路径。
+    Empty,
     None,
 }
 
 /// 右键营火：手持可烤食物 -> 首空格放 1 个（扣手持 1）；空手 -> 取首个成品
 /// （无成品则取首个在烤，vanilla 口径有啥拿啥）；营火满/手持不可烤则无操作。
 /// 调用方负责成功后发窗口 0 全量（+ 取餐经验 0x69）。
+/// P70：共享格按 pos 全服唯一；放/取在同一把锁内原子完成并直写 redb。
 pub fn interact_campfire(ds: &DropState, conn: u64, x: i32, y: i32, z: i32) -> CampAction {
     ds.open_campfire(conn, x, y, z);
     let held = ds.with_inventory(conn, |inv| inv.held()).flatten();
@@ -403,6 +407,8 @@ pub fn interact_campfire(ds: &DropState, conn: u64, x: i32, y: i32, z: i32) -> C
             ds.with_inventory(conn, |inv| {
                 inv.consume_held();
             });
+            // P70：放料直写（不断线丢失）+ 调用方广播脉冲。
+            ds.persist_campfire_pos((x, y, z));
             return CampAction::Placed;
         }
         return CampAction::None;
@@ -450,9 +456,12 @@ pub fn interact_campfire(ds: &DropState, conn: u64, x: i32, y: i32, z: i32) -> C
                     }
                 }
             });
+            // P70：取餐直写（不断线丢失）+ 调用方广播脉冲。
+            ds.persist_campfire_pos((x, y, z));
             CampAction::Took { xp }
         }
-        None => CampAction::None,
+        // P70：格里没东西（竞态失败 / 本来就空）：显式 Empty，调用方刷新。
+        None => CampAction::Empty,
     }
 }
 
