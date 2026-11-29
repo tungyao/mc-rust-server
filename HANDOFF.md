@@ -1401,6 +1401,15 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.55 P66 真进服bot三幕实玩（live_play MCP）
+
+- 新增 crates/mc-network/src/bin/live_bot.rs：真进服 bot（join/移动/放/挖/拖拽/摔死重生），
+  smoke/drag/fall 三场景 live 全 PASS（放石头 BlockUpdate+槽36 64→63+挖回空气；
+  8 木板拖拽 4/4 均分；35 格摔死 Health0→重生 Respawn+区块+满血→能动）。
+- 排查实录：占格回滚（别人石头误判放下）、Health 包晚到 ~10-20s（join 超时放宽 30s）、
+  continue 跳过 break 检查、拖拽误选结果槽 0（整单 no-op，改选 9..=45）。
+- tools/mc-live-mcp/server.py 新增 live_play(scenario,name,give)：Popen 起 bot→等上线→/api/give
+  投喂→收 PASS/FAIL；--selftest-play smoke/drag/fall 自测全 ok（gave delivered:true）。
 ### 5.54 P65 客户端jar直提配方（逆向数据源）
 
 - 用户要求直接逆向客户端拿正确合成列表。数据源：本机. minecraft/versions/26.3/26.3.jar

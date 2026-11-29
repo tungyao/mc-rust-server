@@ -176,15 +176,93 @@ def live_recipes() -> str:
     return json.dumps({"ok": d.get("ok"), "count": d.get("count"), "sample": names}, ensure_ascii=False)
 
 
+BOT = REPO / "target" / "debug" / "live_bot.exe"
+
+SCENARIOS = ("smoke", "drag", "fall")
+
+
+@mcp.tool()
+def live_play(scenario: str = "smoke", name: str = "McpBot", give: str = "") -> str:
+    """真进服实玩：跑 live_bot 场景（smoke=放/扣/挖，drag=拖拽均分，fall=摔死重生）。
+
+    give: 可选投喂，格式 "item,count"，drag 场景自动先经 /api/give 发给 bot
+    （bot 进服慢 ~20s，投喂自带等待；give 失败也继续跑，bot 会报缺料）。
+    返回 bot 全程输出（PASS/FAIL 行）即结论。
+    """
+    return _live_play_impl(scenario, name, give)
+
+
+def _live_play_impl(scenario: str = "smoke", name: str = "McpBot", give: str = "") -> str:
+    if scenario not in SCENARIOS:
+        return json.dumps({"ok": False, "error": f"unknown scenario, choose from {SCENARIOS}"}, ensure_ascii=False)
+    if not BOT.exists():
+        return json.dumps({"ok": False, "error": "live_bot.exe missing, build it first"}, ensure_ascii=False)
+    if scenario == "drag" and not give:
+        give = "minecraft:oak_planks,8"
+    gave = None
+    try:
+        import time as _t
+        proc = subprocess.Popen(
+            [str(BOT), scenario, "--name", name], cwd=str(REPO),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True,
+        )
+        try:
+            if give:
+                item, _, count = give.partition(",")
+                body = json.dumps({
+                    "username": name,
+                    "item": item.strip() or "minecraft:oak_planks",
+                    "count": int(count or 8),
+                }).encode()
+                # bot 进服要 ~20s（等血条包），等它上线再投喂。
+                for _ in range(60):
+                    try:
+                        with urllib.request.urlopen(f"{LIVE_HTTP}/api/online", timeout=3) as r:
+                            online = r.read().decode("utf-8")
+                        if name in online:
+                            break
+                    except Exception:  # noqa: BLE001
+                        pass
+                    _t.sleep(2)
+                try:
+                    req = urllib.request.Request(
+                        f"{LIVE_HTTP}/api/give", data=body,
+                        headers={"Content-Type": "application/json"}, method="POST")
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        gave = r.read().decode("utf-8")[:300]
+                except Exception as e:  # noqa: BLE001
+                    gave = f"give failed: {type(e).__name__}: {e}"
+            out, _ = proc.communicate(timeout=240)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, _ = proc.communicate()
+            out += "\n[TIMEOUT bot killed after 240s]"
+        out = out[-4000:]
+        return json.dumps({
+            "ok": "PASS" in out,
+            "scenario": scenario, "gave": gave,
+            "tail": out[-2000:],
+        }, ensure_ascii=False)
+    except Exception as e:  # noqa: BLE001
+        return json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}", "gave": gave}, ensure_ascii=False)
+
+
 def _selftest() -> None:
     print(live_status())
     print(live_drag_sequence()[:500])
     print(live_recipes()[:300])
 
 
+def _selftest_play(scenario: str) -> None:
+    print(_live_play_impl(scenario, f"McpSelf{scenario[:4].title()}", ""))
+
+
 if __name__ == "__main__":
     import sys
-    if "--selftest" in sys.argv:
+    if "--selftest-play" in sys.argv:
+        _selftest_play(sys.argv[sys.argv.index("--selftest-play") + 1])
+    elif "--selftest" in sys.argv:
         _selftest()
     else:
         mcp.run()
