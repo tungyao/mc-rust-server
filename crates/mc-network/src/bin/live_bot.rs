@@ -1,10 +1,11 @@
 //! live_bot: 真进服 bot（连 LIVE mc-server.exe，默认 127.0.0.1:25565）。
 //!
-//! 用法: live_bot <smoke|drag|fall|stone> [--addr 127.0.0.1:25565] [--name McpBot]
+//! 用法: live_bot <smoke|drag|fall|stone|furnace> [--addr 127.0.0.1:25565] [--name McpBot]
 //!   smoke: join → 移动 → 放 1 石头（BlockUpdate+ack+槽位-1）→ 挖掉（变空气）
 //!   drag:  快捷合成拖拽（需提前 /api/give 发木板）：拿起 → 划过两格 → 落子均分
 //!   fall:  飞高 35 格再落地摔死 → Health 0 → 点重生 → Respawn+区块+满血 → 再移动
 //!   stone: 切石机（需投喂切石机+石头）：脚下放机 → 右键开窗2 → 放料 → 选第2配方 → 取货扣1
+//!   furnace: 炉子（需投喂炉子+煤+铁矿）：脚下放炉 → 右键开窗3 → 铁矿进0煤进1 → 等烧好 → 取货扣1+经验涨
 //!
 //! 所有断言失败即 exit 1 并打印 FAIL 行；全过打印 PASS 行。只用公有协议 API，
 //! 与 tests/common.rs 同握手流程（动态等 BatchFinished，不假设视距）。
@@ -547,6 +548,222 @@ async fn scenario_stone(
         input_n - 1, want.item_id, want.count);
 }
 
+/// 等炉子结果槽出现 want_count 个产物（跳过 0x13，顺带记 0x69 最大 total 作经验基线）。
+async fn wait_furnace_result(
+    s: &mut TcpStream,
+    ingot: i32,
+    want_count: i32,
+    what: &str,
+    xp_seen: &mut i32,
+) -> packets::SetContainerContent {
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let cc = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if cc.window_id == 3 && cc.slots[2].item_id == ingot && cc.slots[2].count >= want_count {
+                return cc;
+            }
+        }
+        if id == packets::PLAY_SET_EXPERIENCE_S2C_ID {
+            let e = packets::SetExperience::decode_body(&payload).unwrap().0;
+            *xp_seen = (*xp_seen).max(e.total);
+        }
+        check!(t1.elapsed() < Duration::from_secs(150), "{what} never finished");
+    }
+}
+
+/// furnace: 投喂炉子+煤+铁矿 → 脚下放炉 → 右键开窗(menu 14) → 铁矿进槽0、煤进槽1 →
+/// 等烧好取货（输入-1、光标拿铁锭、0x69 经验涨）→ 再烧好一块 SHIFT 取（背包收、经验再涨）。
+async fn scenario_furnace(
+    s: &mut TcpStream,
+    name: &str,
+    spawn: (f64, f64, f64),
+    join_content: &packets::SetContainerContent,
+) {
+    let furnace = mc_world::drops::ITEM_FURNACE;
+    let coal = mc_world::drops::ITEM_COAL;
+    let raw = mc_world::drops::ITEM_RAW_IRON;
+    let ingot = mc_registry::item_id("minecraft:iron_ingot").unwrap() as i32;
+    println!("- [{name}] waiting for furnace+coal+raw_iron via POST /api/give ...");
+    let has_all = |c: &packets::SetContainerContent| {
+        c.slots.iter().any(|sl| sl.item_id == furnace && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == coal && sl.count >= 2)
+            && c.slots.iter().any(|sl| sl.item_id == raw && sl.count >= 4)
+    };
+    // 等投喂到货（join 后 Health 也要 ~20s，给投喂留窗口；先查 join 包）。
+    let mut c0 = if has_all(join_content) { join_content.clone() } else {
+        let t0 = std::time::Instant::now();
+        loop {
+            let c = read_content_win(s, 0, 100).await;
+            if has_all(&c) {
+                break c;
+            }
+            check!(t0.elapsed() < Duration::from_secs(100), "no furnace+coal+raw_iron in 100s");
+            println!("- ... still waiting ({:.0}s)", t0.elapsed().as_secs_f32());
+        }
+    };
+    let pos_of = |c: &packets::SetContainerContent, id: i32| {
+        c.slots.iter().position(|sl| sl.item_id == id).map(|i| i as i16)
+    };
+    let mut st: i32 = 1;
+    // 经验基线：之后见到的 0x69 total 取最大（join 时的包 join() 没收，基线 0 也行；
+    // 关键断言是 T2>T1 两连涨，证明取餐发经验）。
+    let mut xp_seen: i32 = 0;
+    // 1) 炉子倒腾到快捷栏 36，选中。
+    let cp = pos_of(&c0, furnace).unwrap();
+    if cp != 36 {
+        send_click(s, 0, st, cp, 0, packets::CLICK_PICKUP).await; st += 1;
+        c0 = read_content_win(s, 0, 30).await;
+        check!(c0.carried.item_id == furnace, "pickup furnace failed, carried={:?}", c0.carried);
+        send_click(s, 0, st, 36, 0, packets::CLICK_PICKUP).await; st += 1;
+        c0 = read_content_win(s, 0, 30).await;
+        if c0.carried.item_id != 0 {
+            send_click(s, 0, st, cp, 0, packets::CLICK_PICKUP).await; st += 1;
+            c0 = read_content_win(s, 0, 30).await;
+        }
+        check!(c0.carried.item_id == 0, "cursor must be empty, carried={:?}", c0.carried);
+    }
+    send_held(s, 0).await;
+    let (fx, fy, fz) = spawn;
+    send_move(s, fx, fy, fz, true).await;
+    let (gx, gy, gz) = (fx as i32, fy as i32, fz as i32);
+    // 2) 先清脚（幂等），再把炉子放在脚下格。
+    for seq in [500, 501] {
+        let mut body = Vec::new();
+        packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: seq }
+            .encode_body(&mut body);
+        framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+        let t1 = std::time::Instant::now();
+        while t1.elapsed() < Duration::from_secs(8) {
+            let (id, payload) = next_packet(s).await.unwrap();
+            if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+                let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+                if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: fy as i32 - 1, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 1.0f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 502,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+            if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id != 0 {
+                println!("- placed furnace block id={} at ({},{},{})", bu.block_id, bu.x, bu.y, bu.z);
+                break;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "furnace never placed");
+    }
+    // 3) 右键炉子开窗。
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: gy, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 0.5f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 503,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    let mut saw_open = false;
+    let mut w3 = None;
+    while t1.elapsed() < Duration::from_secs(30) {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_OPEN_SCREEN_S2C_ID && !saw_open {
+            let o = packets::OpenScreen::decode_body(&payload).unwrap().0;
+            println!("- open screen win={} menu={} title={}", o.window_id, o.menu_type, o.title);
+            check!(o.window_id == 3 && o.menu_type == 14, "want window 3 menu 14, got {} {}", o.window_id, o.menu_type);
+            saw_open = true;
+        }
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let cc = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if cc.window_id == 3 {
+                w3 = Some(cc);
+                break;
+            }
+        }
+        if id == packets::PLAY_SET_EXPERIENCE_S2C_ID {
+            let e = packets::SetExperience::decode_body(&payload).unwrap().0;
+            xp_seen = xp_seen.max(e.total);
+        }
+    }
+    check!(saw_open && w3.is_some(), "furnace GUI never opened");
+    // 4) 铁矿进槽 0、煤进槽 1（光标中转；win0 快照用已跟踪的 c0，click 后自带新快照，不凭空读）。
+    let mut c = c0.clone();
+    let rp = pos_of(&c, raw).unwrap();
+    send_click(s, 0, st, rp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == raw && c.carried.count >= 4, "pickup raw_iron failed, carried={:?}", c.carried);
+    send_click(s, 3, st, 0, 0, packets::CLICK_PICKUP).await; st += 1;
+    let mut w = read_content_win(s, 3, 30).await;
+    check!(w.carried.item_id == 0, "cursor must be empty after feeding, carried={:?}", w.carried);
+    check!(w.slots[0].item_id == raw && w.slots[0].count >= 4, "input must hold raw_iron, got {:?}", w.slots[0]);
+    let input_n = w.slots[0].count;
+    // win3 放料不碰背包，c（pickup 后 win0 快照）里煤位置仍有效。
+    let cop = pos_of(&c, coal).unwrap();
+    send_click(s, 0, st, cop, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == coal, "pickup coal failed, carried={:?}", c.carried);
+    send_click(s, 3, st, 1, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 3, 30).await;
+    check!(w.slots[1].item_id == coal, "fuel must hold coal, got {:?}", w.slots[1]);
+    println!("- fueled: input={:?} fuel={:?}", w.slots[0], w.slots[1]);
+    // 5) 等两块烧好再取（0.7/块 floor 后首块 0 经验是原版正确行为；攒 2 块=1.4 必发 1）。
+    // ticker 到 completion 会下发窗口 3 全量；0x13 进度条包顺带记经验基线。
+    let mut w = wait_furnace_result(s, ingot, 1, "first smelt", &mut xp_seen).await;
+    println!("- smelted#1: input={:?} result={:?}", w.slots[0], w.slots[2]);
+    check!(w.slots[0].count == input_n - 1, "input must drop to {}", input_n - 1);
+    w = wait_furnace_result(s, ingot, 2, "second smelt", &mut xp_seen).await;
+    println!("- smelted#2: input={:?} result={:?}", w.slots[0], w.slots[2]);
+    check!(w.slots[0].count == input_n - 2, "input must drop to {}", input_n - 2);
+    // 6) 左键取货 → 光标拿 2 锭 + 0x69 涨（累计 1.4 发 1）。
+    send_click(s, 3, st, 2, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 3, 30).await;
+    check!(w.carried.item_id == ingot && w.carried.count == 2, "cursor must hold 2 ingots, carried={:?}", w.carried);
+    check!(w.slots[2].item_id == 0, "result must clear after take");
+    let t1 = std::time::Instant::now();
+    let t_after_1 = loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_SET_EXPERIENCE_S2C_ID {
+            let e = packets::SetExperience::decode_body(&payload).unwrap().0;
+            if e.total > xp_seen {
+                break e.total;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "no xp after first take (want total>{xp_seen})");
+    };
+    println!("- xp after take1: {xp_seen} -> {t_after_1}");
+    // 7) 第三块烧好后 SHIFT 取（进包，光标 2 锭不动），经验再涨（T2>T1 证明取餐发经验）。
+    w = wait_furnace_result(s, ingot, 1, "third smelt", &mut xp_seen).await;
+    check!(w.slots[0].count == input_n - 3, "input must drop to {}", input_n - 3);
+    send_click(s, 3, st, 2, 0, packets::CLICK_QUICK_MOVE).await;
+    w = read_content_win(s, 3, 30).await;
+    check!(w.slots[2].item_id == 0, "result must clear after quick-move take");
+    check!(w.carried.item_id == ingot && w.carried.count == 2, "quick-move must not touch cursor, carried={:?}", w.carried);
+    let t1 = std::time::Instant::now();
+    let t_after_2 = loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_SET_EXPERIENCE_S2C_ID {
+            let e = packets::SetExperience::decode_body(&payload).unwrap().0;
+            if e.total > t_after_1 {
+                break e.total;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "no xp after second take (want total>{t_after_1})");
+    };
+    println!("PASS furnace: place/open/fuel/3x smelt/take/xp {xp_seen}->{t_after_1}->{t_after_2} all live");
+}
+
 /// fall: 飞高 35 格 → 落地摔死（Health 0）→ 点重生 → Respawn+区块+满血 → 再移动。
 async fn scenario_fall(s: &mut TcpStream, spawn: (f64, f64, f64)) {
     let (fx, fy, fz) = spawn;
@@ -628,6 +845,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "drag" => scenario_drag(&mut s, &name, &content).await,
         "fall" => scenario_fall(&mut s, spawn).await,
         "stone" => scenario_stone(&mut s, &name, spawn, &content).await,
+        "furnace" => scenario_furnace(&mut s, &name, spawn, &content).await,
         _ => {
             println!("FAIL unknown scenario {scenario}");
             std::process::exit(1);

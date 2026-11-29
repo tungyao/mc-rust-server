@@ -63,6 +63,24 @@ pub const ITEM_STONECUTTER: i32 =
     crate::registry_id(mc_registry::ITEMS, "minecraft:stonecutter") as i32;
 pub const STONECUTTER_BLOCK_ID: u16 =
     crate::registry_id(mc_registry::BLOCKS, "minecraft:stonecutter") as u16;
+/// P68 炉子全家：物品/方块 ID 均来自生成表（furnace=6884、blast=24120、smoker=24112、
+/// campfire=24237）；通用同名口径已可放可掉（见 blockitems），右键开窗/放取走新路径。
+pub const ITEM_FURNACE: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:furnace") as i32;
+pub const FURNACE_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:furnace") as u16;
+pub const ITEM_BLAST_FURNACE: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:blast_furnace") as i32;
+pub const BLAST_FURNACE_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:blast_furnace") as u16;
+pub const ITEM_SMOKER: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:smoker") as i32;
+pub const SMOKER_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:smoker") as u16;
+pub const ITEM_CAMPFIRE: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:campfire") as i32;
+pub const CAMPFIRE_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:campfire") as u16;
 /// P27 苹果：`data/777/items.json` 的 `apple.id=1007`（仅树叶 decay 小概率掉落；
 /// 无饥饿/进食系统，吃苹果不做，见 HANDOFF §5）。
 pub const ITEM_APPLE: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:apple") as i32;

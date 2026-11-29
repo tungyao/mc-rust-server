@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub mod block_edit;
 pub mod craft9;
 pub mod stone;
+pub mod furnace;
 pub mod crops;
 pub mod drop_sync;
 pub mod login;
@@ -21,7 +22,7 @@ pub use self::login::{config_finish, enter_play, enter_play_with_events, enter_p
 
 use self::block_edit::{apply_block_outcome, eye_of};
 use self::drop_sync::{
-    handle_throw_action, send_ack_only, send_full_inventory, send_held_slot, spawn_drops,
+    handle_throw_action, send_ack_only, send_experience, send_full_inventory, send_held_slot, spawn_drops,
     spawn_thrown_items, tick_drops,
 };
 use self::survival_sync::{apply_fall_and_sync, build_respawn_body, send_set_health};
@@ -114,6 +115,53 @@ async fn open_stone_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
         write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
     }
     Ok(true)
+}
+
+/// P68：右键炉子/高炉/烟熏炉 -> 打开窗口 3/4/5（menu=14/10/22），同序 0x3c + 0x12。
+async fn open_furnace_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+    kind: mc_world::furnace::FurnaceKind,
+) -> io::Result<bool> {
+    let Some(packets_to_send) = furnace::open_furnace_gui(ds, opts.conn_id, x, y, z, kind) else {
+        return Ok(false);
+    };
+    for pkt in packets_to_send {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(true)
+}
+
+/// P68：右键营火 -> 放料/取餐（无 GUI）；成功后发窗口 0 全量（+ 取餐经验 0x69）。
+async fn interact_campfire_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+    conn_user: &str,
+) -> io::Result<bool> {
+    match furnace::interact_campfire(ds, opts.conn_id, x, y, z) {
+        furnace::CampAction::None => Ok(false),
+        furnace::CampAction::Placed => {
+            send_full_inventory(stream, opts, ds).await?;
+            ds.save_inventory(opts.conn_id, conn_user);
+            Ok(true)
+        }
+        furnace::CampAction::Took { xp } => {
+            send_full_inventory(stream, opts, ds).await?;
+            if xp > 0 {
+                send_experience(stream, opts, ds).await?;
+            }
+            ds.save_inventory(opts.conn_id, conn_user);
+            Ok(true)
+        }
+    }
 }
 
 /// P47：把挖掘进度发给视距内其它连接（本人由客户端本地动画驱动，Ack 只回本人）。
@@ -644,6 +692,44 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     }
                                 }
                             }
+                        // P68：右键炉子/高炉/烟熏炉 -> 打开窗口 3/4/5；右键营火 -> 放料/取餐。
+                        if let (Some(ds), Some(world)) = (&opts.drops, mutable) {
+                            let in_reach_f = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&act.y)
+                                && block_edit::in_view(view.center(), view.radius(), act.x, act.z)
+                                && block_edit::eye_block_dist(eye_of(last_pos), act.x, act.y, act.z)
+                                    <= mc_world::MAX_REACH;
+                            let bid = world.get(act.x, act.y, act.z);
+                            let kind = if bid == mc_world::drops::FURNACE_BLOCK_ID {
+                                Some(mc_world::furnace::FurnaceKind::Furnace)
+                            } else if bid == mc_world::drops::BLAST_FURNACE_BLOCK_ID {
+                                Some(mc_world::furnace::FurnaceKind::Blast)
+                            } else if bid == mc_world::drops::SMOKER_BLOCK_ID {
+                                Some(mc_world::furnace::FurnaceKind::Smoker)
+                            } else {
+                                None
+                            };
+                            if in_reach_f {
+                                if let Some(kind) = kind {
+                                    match open_furnace_gui_for(stream, opts, ds, act.x, act.y, act.z, kind).await {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} furnace gui open failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                } else if bid == mc_world::drops::CAMPFIRE_BLOCK_ID {
+                                    match interact_campfire_for(stream, opts, ds, act.x, act.y, act.z, &conn_user).await {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} campfire interact failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // P27：手持骨粉右键小麦/树苗本身 → 催熟（专属路径，不走种植/放置）。
                         // 小麦推进 1~2 阶段扣 1；树苗直接长成扣 1；成熟/非作物不扣。
                         let held_bonemeal: bool = opts
@@ -1443,6 +1529,44 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         "play uuid={} craft9 apply_click=false (no session?)",
                                         profile.uuid
                                     );
+                                }
+                            }
+                            continue;
+                        }
+                        // P68：炉子窗口 3/4/5 走独立会话（取餐经验经 0x69 发放）。
+                        if matches!(
+                            click.container_id,
+                            mc_world::furnace::WINDOW_FURNACE
+                            | mc_world::furnace::WINDOW_BLAST
+                            | mc_world::furnace::WINDOW_SMOKER
+                        ) {
+                            if let Some(ds) = &opts.drops {
+                                debug!(
+                                    "play uuid={} furnace click win={} slot={} button={} type={} state={}",
+                                    profile.uuid, click.container_id, click.slot, click.button, click.click_type, click.state_id
+                                );
+                                let (handled, xp) = furnace::apply_click(ds, opts.conn_id, &click);
+                                if handled {
+                                    if let Some(body) = furnace::build_furnace_content_body(ds, opts.conn_id) {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} furnace sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    if xp > 0 {
+                                        if let Err(e) = send_experience(stream, opts, ds).await {
+                                            debug!("play uuid={} furnace xp sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    ds.save_inventory(opts.conn_id, &conn_user);
                                 }
                             }
                             continue;

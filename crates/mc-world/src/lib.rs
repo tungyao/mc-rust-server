@@ -3,6 +3,7 @@
 pub mod blockitems; // P64：通用方块物品口径（同名即方块物品）
 pub mod crafting;
 pub mod stonecutting; // P67：切石机 351 配方（jar 直提，单物品输入）
+pub mod furnace; // P68：炉子全家（smelting/blasting/smoking/campfire，tag 展开）
 pub mod crops;
 pub mod drops;
 pub mod fluid;

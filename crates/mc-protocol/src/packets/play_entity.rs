@@ -44,6 +44,9 @@ pub const PLAY_PICKUP_ITEM_S2C_ID: i32 = super::packet_id("clientbound.play", "t
 pub const PLAY_SET_CONTAINER_CONTENT_S2C_ID: i32 = super::packet_id("clientbound.play", "container_set_content");
 /// S2C Set Container Slot：`container_set_slot`（window 0=玩家背包）。
 pub const PLAY_SET_CONTAINER_SLOT_S2C_ID: i32 = super::packet_id("clientbound.play", "container_set_slot");
+/// P68: S2C Set Container Data（0x13，生成表真值）：炉子进度/火候同步。
+/// jar 真值（AbstractFurnaceMenu ContainerData）：0=litTimeRemaining、1=litTotalTime、2=cookingTimer、3=cookingTotalTime。
+pub const PLAY_SET_CONTAINER_DATA_S2C_ID: i32 = super::packet_id("clientbound.play", "container_set_data");
 /// S2C Open Screen：`open_screen`（777 clientbound play = 60 = 0x3c，数据表真值）。
 pub const PLAY_OPEN_SCREEN_S2C_ID: i32 = super::packet_id("clientbound.play", "open_screen");
 
@@ -1074,6 +1077,38 @@ pub fn encode_set_container_slot_packet(v: &SetContainerSlot, out: &mut Vec<u8>)
 }
 
 // ---------------------------------------------------------------------------
+// P68 Set Container Data（S2C 0x13）：VarInt window + Short property + Short value。
+// 来源：wiki ClientboundContainerSetDataPacket + data/777/packets.json container_set_data。
+// ---------------------------------------------------------------------------
+
+/// 容器数据同步包体（炉子：0=剩余燃烧、1=燃料总量、2=烧制进度、3=烧制总量）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetContainerData {
+    pub window_id: i32,
+    pub property: i16,
+    pub value: i16,
+}
+
+impl SetContainerData {
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        write_varint(self.window_id, out);
+        write_short_be(self.property, out);
+        write_short_be(self.value, out);
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let mut off = 0;
+        let (window_id, n) = read_varint(&buf[off..])?;
+        off += n;
+        let (property, n) = read_short_be(&buf[off..])?;
+        off += n;
+        let (value, n) = read_short_be(&buf[off..])?;
+        off += n;
+        Ok((Self { window_id, property, value }, off))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // C2S Set Held Item（0x36）：Short BE 0..=8，越界返回错误（调用方忽略不断线）。
 // ---------------------------------------------------------------------------
 
@@ -1240,6 +1275,7 @@ mod tests {
         assert_eq!(PLAY_PICKUP_ITEM_S2C_ID, 0x7F);
         assert_eq!(PLAY_SET_CONTAINER_CONTENT_S2C_ID, 0x12);
         assert_eq!(PLAY_SET_CONTAINER_SLOT_S2C_ID, 0x14);
+        assert_eq!(PLAY_SET_CONTAINER_DATA_S2C_ID, 0x13);
         assert_eq!(super::super::play_block::PLAY_SET_HELD_ITEM_C2S_ID, 0x36);
         assert_eq!(super::super::play_block::PLAY_CLICK_CONTAINER_C2S_ID, 0x12);
         assert_eq!(PLAY_SET_HELD_SLOT_S2C_ID, 0x6B);

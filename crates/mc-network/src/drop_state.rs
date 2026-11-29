@@ -71,6 +71,41 @@ pub struct StoneSession {
     pub selected: usize,
 }
 
+/// P68 炉子会话：右键炉子/高炉/烟熏炉后按连接登记；槽 0 输入/1 燃料/2 结果。
+/// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）；
+/// 进度由全服唯一 ticker 推进（连接侧绝不 tick，P18.1 R1）。
+#[derive(Debug, Clone)]
+pub struct FurnaceSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub kind: mc_world::furnace::FurnaceKind,
+    pub input: Option<(i32, i32)>,
+    pub fuel: Option<(i32, i32)>,
+    pub result: Option<(i32, i32)>,
+    pub progress: i32,
+    pub total: i32,
+    pub lit_left: i32,
+    pub lit_total: i32,
+    /// 已烧出但未领取的经验（取餐时 floor 后经 0x69 发放，余数保留）。
+    pub xp_due: f32,
+    /// 上次已同步的 ContainerData 四值（0x13 差量发送用）。
+    pub last_data: [i32; 4],
+}
+
+/// P68 营火会话：右键营火后按连接登记；4 格并行、无燃料、无 GUI（原版即无 GUI）。
+/// 每格 `(输入, 数量, 进度)`，`progress < 0` 表示已烤好（取餐前为成品）。
+/// **MVP**：内存会话不存档；多人同营火各看各的 4 格（见 HANDOFF §5.57）。
+#[derive(Debug, Clone)]
+pub struct CampfireSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub slots: [Option<(i32, i32, i32)>; 4],
+    /// 已烤好但未领取的经验（取餐时 floor 后经 0x69 发放，余数保留）。
+    pub xp_due: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct DragState {
     pub window: i32,
@@ -174,6 +209,10 @@ pub struct DropState {
     craft9: Mutex<HashMap<u64, Craft9Session>>,
     /// P67 切石机会话（仅当前连接/进程内；MVP 不写存档）。
     stone: Mutex<HashMap<u64, StoneSession>>,
+    /// P68 炉子会话（仅当前连接/进程内；MVP 不写存档）。
+    furnace: Mutex<HashMap<u64, FurnaceSession>>,
+    /// P68 营火会话（仅当前连接/进程内；MVP 不写存档）。
+    campfire: Mutex<HashMap<u64, CampfireSession>>,
     /// P60 拖拽分堆进行态（QUICK_CRAFT 起拖→加槽→落子；非拖拽点击/断线清零）。
     drag: Mutex<HashMap<u64, DragState>>,
     // --- P53 批次 1：四项独立开关 + 纯服务端状态（全服唯一 ticker 推进） ---
@@ -247,6 +286,8 @@ impl DropState {
             tool_enchants: Mutex::new(HashMap::new()),
             craft9: Mutex::new(HashMap::new()),
             stone: Mutex::new(HashMap::new()),
+            furnace: Mutex::new(HashMap::new()),
+            campfire: Mutex::new(HashMap::new()),
             drag: Mutex::new(HashMap::new()),
             xp_merge_enabled: AtomicBool::new(false),
             hunger_detail_enabled: AtomicBool::new(false),
@@ -437,6 +478,130 @@ impl DropState {
         // P40 生存：饥饿衰减/饿死伤害在本唯一 ticker 内推进，连接侧绝不 tick
         //（P18.1 R1 不重犯）。P62：尸体只等客户端重生按钮，不自动复活。
         self.tick_survival();
+        // P68 炉子/营火烧制：同一唯一 ticker 内推进，连接侧绝不碰。
+        self.tick_furnaces();
+    }
+
+    /// P68：推进全部炉子会话（燃料消耗 + 进度 + 产物 + 0x12/0x13 差量同步）。
+    /// 锁顺序恒为 furnace → inventory → hub 克隆，连接侧同序，绝不反序。
+    pub(crate) fn tick_furnaces(&self) {
+        use mc_world::furnace as F;
+        // --- pass 1：只持 furnace 锁推进，记下槽位/数据变化的连接 ---
+        // 槽位变化 -> 下发 0x12 全量；纯数据变化（进度/火候）-> 只下发 0x13，
+        // 避免全量包与 click 回包错位（bot 按序读包，旧全量会盖住新状态）。
+        let dirty: Vec<(u64, FurnaceSession, bool)> = {
+            let mut map = self.furnace.lock().unwrap_or_else(|p| p.into_inner());
+            let mut out = Vec::new();
+            for (conn, s) in map.iter_mut() {
+                let recipe = s.input.and_then(|(id, _)| F::recipe_for(s.kind, id));
+                let want_total = recipe.map(|r| F::effective_time(s.kind, r.time)).unwrap_or(F::effective_time(s.kind, 200));
+                if s.total != want_total {
+                    s.total = want_total;
+                    s.progress = 0;
+                }
+                let accepts = match (recipe, s.result) {
+                    (Some(r), None) => Some(r),
+                    (Some(r), Some((rid, rc))) if rid == r.output && rc + r.count <= 64 => Some(r),
+                    _ => None,
+                };
+                if s.lit_left > 0 {
+                    s.lit_left -= 1;
+                }
+                let lit = s.lit_left > 0;
+                let mut slots_dirty = false;
+                if !lit && accepts.is_some() {
+                    // 点火：耗 1 燃料（lava_bucket 回空桶进燃料格；堆叠异常时空桶丢失见 HANDOFF §5.57）。
+                    if let Some((fid, fc)) = s.fuel {
+                        if let Some(burn) = F::fuel_ticks(fid) {
+                            let bucket = mc_registry::item_id("minecraft:bucket").unwrap_or(0) as i32;
+                            let lava = mc_registry::item_id("minecraft:lava_bucket").unwrap_or(0) as i32;
+                            if fid == lava && fc == 1 {
+                                s.fuel = Some((bucket, 1));
+                            } else {
+                                s.fuel = if fc > 1 { Some((fid, fc - 1)) } else { None };
+                            }
+                            s.lit_left = burn;
+                            s.lit_total = burn;
+                            slots_dirty = true;
+                        }
+                    }
+                }
+                if s.lit_left > 0 && accepts.is_some() {
+                    let r = accepts.unwrap();
+                    let speed = if matches!(s.kind, F::FurnaceKind::Furnace) { 1 } else { F::SPEED_FAST };
+                    s.progress += speed;
+                    if s.progress >= s.total {
+                        // 出炉：输入-1，结果叠加，经验入账待领。
+                        if let Some((iid, ic)) = s.input {
+                            s.input = if ic > 1 { Some((iid, ic - 1)) } else { None };
+                        }
+                        s.result = match s.result {
+                            None => Some((r.output, r.count)),
+                            Some((rid, rc)) => Some((rid, rc + r.count)),
+                        };
+                        s.xp_due += r.xp;
+                        s.progress = 0;
+                        slots_dirty = true;
+                    }
+                } else if accepts.is_none() && s.progress > 0 {
+                    // 断料/满格：按 jar 口径回冷（每次 -2，不直接清零）。
+                    s.progress = (s.progress - 2).max(0);
+                }
+                let now = [s.lit_left, s.lit_total, s.progress, s.total];
+                if slots_dirty || now != s.last_data {
+                    out.push((*conn, s.clone(), slots_dirty));
+                }
+                s.last_data = now;
+            }
+            out
+        };
+        // --- 营火：只持 campfire 锁推进（无 GUI，无需同步；取餐时读最新）。 ---
+        {
+            let mut map = self.campfire.lock().unwrap_or_else(|p| p.into_inner());
+            for s in map.values_mut() {
+                for slot in s.slots.iter_mut() {
+                    if let Some((id, count, prog)) = *slot {
+                        if prog < 0 {
+                            continue; // 已烤好等取
+                        }
+                        if F::campfire_recipe_for(id).is_none() {
+                            *slot = None; // 非法输入清掉（防旧存档口径漂移）
+                            continue;
+                        }
+                        let np = prog + 1;
+                        if np >= 600 {
+                            // 烤好：同格变成品（progress=-1 标记）。
+                            if let Some(r) = F::campfire_recipe_for(id) {
+                                *slot = Some((r.output, count * r.count, -1));
+                            }
+                        } else {
+                            *slot = Some((id, count, np));
+                        }
+                    }
+                }
+            }
+        }
+        if dirty.is_empty() {
+            return;
+        }
+        let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(hub) = hub else { return };
+        for (conn, sess, slots_dirty) in dirty {
+            let (window, _) = F::window_menu(sess.kind);
+            if slots_dirty {
+                let body = crate::login_route::furnace::build_furnace_content_body(self, conn);
+                if let Some(body) = body {
+                    hub.unicast(conn, mc_protocol::packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body);
+                }
+            }
+            for (i, v) in [sess.lit_left, sess.lit_total, sess.progress, sess.total].iter().enumerate() {
+                let vv = (*v).clamp(0, i16::MAX as i32) as i16;
+                let mut db = Vec::new();
+                mc_protocol::packets::SetContainerData { window_id: window, property: i as i16, value: vv }
+                    .encode_body(&mut db);
+                hub.unicast(conn, mc_protocol::packets::PLAY_SET_CONTAINER_DATA_S2C_ID, db);
+            }
+        }
     }
 
     /// P22：按 `(now - planted) / interval` 算应处 age，到阶段即
@@ -1395,6 +1560,8 @@ impl DropState {
         // P54 A8：断线写会话快照（uuid 还在 map 里，取到主键后再清连接态）。
         self.persist_craft9(conn_id, user_tag);
         self.craft9.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        self.furnace.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.drag.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.lock_tags().remove(&conn_id);
         self.survival.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
@@ -1499,6 +1666,64 @@ impl DropState {
     /// P67：在会话锁内执行闭包（锁顺序：先 stone、再 inventory）。
     pub fn with_stone<R>(&self, conn_id: u64, f: impl FnOnce(&mut StoneSession) -> R) -> Option<R> {
         self.stone.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P68：右键炉子/高炉/烟熏炉后开会话（同格重复开保留进度；换格/换种重开清空）。
+    pub fn open_furnace(&self, conn_id: u64, x: i32, y: i32, z: i32, kind: mc_world::furnace::FurnaceKind) {
+        let mut sessions = self.furnace.lock().unwrap_or_else(|p| p.into_inner());
+        let same = sessions
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z, s.kind) == (x, y, z, kind))
+            .unwrap_or(false);
+        if !same {
+            sessions.insert(
+                conn_id,
+                FurnaceSession {
+                    x,
+                    y,
+                    z,
+                    kind,
+                    input: None,
+                    fuel: None,
+                    result: None,
+                    progress: 0,
+                    total: mc_world::furnace::effective_time(kind, 200),
+                    lit_left: 0,
+                    lit_total: 0,
+                    xp_due: 0.0,
+                    last_data: [0, 0, 0, 0],
+                },
+            );
+        }
+    }
+
+    /// P68：炉子会话快照。
+    pub fn furnace_session(&self, conn_id: u64) -> Option<FurnaceSession> {
+        self.furnace.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P68：在会话锁内执行闭包（锁顺序：先 furnace、再 inventory，绝不反序）。
+    pub fn with_furnace<R>(&self, conn_id: u64, f: impl FnOnce(&mut FurnaceSession) -> R) -> Option<R> {
+        self.furnace.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P68：右键营火后开会话（同格重复开保留 4 格；换格重开清空）。
+    pub fn open_campfire(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let mut sessions = self.campfire.lock().unwrap_or_else(|p| p.into_inner());
+        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
+        if !same {
+            sessions.insert(conn_id, CampfireSession { x, y, z, slots: [None, None, None, None], xp_due: 0.0 });
+        }
+    }
+
+    /// P68：营火会话快照。
+    pub fn campfire_session(&self, conn_id: u64) -> Option<CampfireSession> {
+        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P68：在营火会话锁内执行闭包（锁顺序：先 campfire、再 inventory）。
+    pub fn with_campfire<R>(&self, conn_id: u64, f: impl FnOnce(&mut CampfireSession) -> R) -> Option<R> {
+        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
     /// P47：离开/关闭会话（背包原样保留，光标由 `stow_cursor` 在断线时收回）。

@@ -1415,6 +1415,35 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
   （452→62）→取货输入-1，全 PASS live；smoke/drag/fall 回归全 PASS。
 - 排查实录：join 慢（Health 晚到 ~13s）时投喂中途到货被旧 Content 吞掉——`join()` 改保留
   最新包，场景先查 join 包；smoke 改相对断言（持久化背包重跑非满 64）。
+### 5.57 P68 炉子全家（smelting73+blasting25+smoking9+campfire9，furnace PASS live）
+
+- 数据：`scripts/gen_furnace.py` 从 jar 直提四类（文件数 73/25/9/9，单测按配方名去重断言），
+  tag 输入展开（`logs_that_burn`40/`leaves`14/`smelts_to_glass`2，口径与 `gen_recipes` 一致）、
+  工具列表配料逐件展开（blast 3 套 + smelt 3 套）；行数 smelting163/blasting62/smoking9/campfire9。
+  `crates/mc-world/src/furnace.rs` 生成表 + `--check` 一致；`gen_stonecutting`/`gen_recipes` 仍一致。
+- 反编译（javap 26.3 jar）：`AbstractFurnaceMenu` 槽 0 输入/1 燃料/2 结果；
+  `AbstractFurnaceBlockEntity$1` ContainerData 下标 0=litTime/1=litTotal/2=progress/3=total
+  （S2C 0x13 `container_set_data`，生成表真值 19，包体 VarInt+Short+Short 已加 `SetContainerData`）；
+  MenuType 真值见 P67（furnace=14、blast=10、smoker=22；brewing=11 备用）。
+- 燃料：jar 侧是 `DataComponents.COOKING_FUEL` 组件（`getBurnDuration` 读组件，无写死 int 可提），
+  故用原版 wiki 真值并注明：lava20000/coal_block16000/kelp_block4000/blaze2400/coal&charcoal1600/
+  log&planks300/bamboo50/stick100（MVP 子集，`fuel_ticks`）；lava_bucket 烧完回空桶进燃料格。
+- 服务端：窗口 3/4/5（furnace/blast/smoker）会话（`login_route/furnace.rs`），右键开 GUI；
+  烧炼 tick（smelting 200 基准，blast/smoker 2 倍速有效 100，campfire 600 免燃料 4 格并行）由
+  全服唯一 ticker 推进（`DropState::tick_furnaces`，锁序 furnace→inventory→hub）；
+  纯数据变化只发 0x13（槽位变化才发 0x12 全量，避免与 click 回包错位，见排查实录）；
+  取餐按 `xp_due.floor()` 发经验（0x69 复用 `send_experience`，0 值不发包）。
+  营火无 GUI（原版即无）：右键手持食物放 1 进首空格、空手取（成品优先，经验同口径累积）。
+- 放置/挖掘走通用同名口径（`furnace`6884/`blast`24120/`smoker`24112/`campfire`24237 已可放可掉）。
+- bot `live_bot furnace` + MCP `live_play(furnace)`（自动投喂炉+2煤+4铁矿）：
+  放炉→开窗3(menu14)→铁矿进0煤进1→连烧3块→取货输入-1→经验 0→1→2 两连涨，全 PASS live。
+- 已知 MVP 偏差（文档化，非 bug）：①断线丢会话内物品（与 StoneSession 同口径）；
+  ②营火多人同格各看各的 4 格（per-conn 会话）；③堆叠异常的 lava 空桶丢失；
+  ④背包满取餐多余退回结果槽（不消失）；⑤结果槽合并上限 64；⑥燃料表 MVP 子集。
+- 排查实录：①首跑 GUI 不开——live 服是旧二进制（先 Stop-Process 再 build 再起服）；
+  ②开窗后读 win0  hanging——开窗不下发 win0，要用已跟踪快照定位（stone 同坑变体）；
+  ③喂料后 carried 未空——ticker 在 total 变化时也下发全量，与 click 回包错位，
+  改纯数据变化只发 0x13；④首块 0.7 经验 floor=0 不发包是原版正确行为——bot 改攒 2 块再取。
 ### 5.55 P66 真进服bot三幕实玩（live_play MCP）
 
 - 新增 crates/mc-network/src/bin/live_bot.rs：真进服 bot（join/移动/放/挖/拖拽/摔死重生），

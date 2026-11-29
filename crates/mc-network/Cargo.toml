@@ -8,6 +8,7 @@ license.workspace = true
 mc-core = { workspace = true }
 mc-protocol = { workspace = true }
 mc-world = { workspace = true }
+mc-registry = { workspace = true }
 thiserror.workspace = true
 tokio.workspace = true
 bytes.workspace = true
