@@ -58,6 +58,11 @@ pub const ITEM_CRAFTING_TABLE: i32 =
     crate::registry_id(mc_registry::ITEMS, "minecraft:crafting_table") as i32;
 pub const CRAFTING_TABLE_BLOCK_ID: u16 =
     crate::registry_id(mc_registry::BLOCKS, "minecraft:crafting_table") as u16;
+/// P67 切石机：物品/方块 ID 均来自生成表，可放置并开窗口 2 会话。
+pub const ITEM_STONECUTTER: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:stonecutter") as i32;
+pub const STONECUTTER_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:stonecutter") as u16;
 /// P27 苹果：`data/777/items.json` 的 `apple.id=1007`（仅树叶 decay 小概率掉落；
 /// 无饥饿/进食系统，吃苹果不做，见 HANDOFF §5）。
 pub const ITEM_APPLE: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:apple") as i32;

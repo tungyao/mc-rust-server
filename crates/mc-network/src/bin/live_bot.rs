@@ -1,9 +1,10 @@
 //! live_bot: 真进服 bot（连 LIVE mc-server.exe，默认 127.0.0.1:25565）。
 //!
-//! 用法: live_bot <smoke|drag|fall> [--addr 127.0.0.1:25565] [--name McpBot]
+//! 用法: live_bot <smoke|drag|fall|stone> [--addr 127.0.0.1:25565] [--name McpBot]
 //!   smoke: join → 移动 → 放 1 石头（BlockUpdate+ack+槽位-1）→ 挖掉（变空气）
 //!   drag:  快捷合成拖拽（需提前 /api/give 发木板）：拿起 → 划过两格 → 落子均分
 //!   fall:  飞高 35 格再落地摔死 → Health 0 → 点重生 → Respawn+区块+满血 → 再移动
+//!   stone: 切石机（需投喂切石机+石头）：脚下放机 → 右键开窗2 → 放料 → 选第2配方 → 取货扣1
 //!
 //! 所有断言失败即 exit 1 并打印 FAIL 行；全过打印 PASS 行。只用公有协议 API，
 //! 与 tests/common.rs 同握手流程（动态等 BatchFinished，不假设视距）。
@@ -125,10 +126,10 @@ async fn join(
                 }
             }
             x if x == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
-                if content.is_none() {
-                    eprintln!("join t={:.1}s got Content", t0.elapsed().as_secs_f32());
-                    content = Some(packets::SetContainerContent::decode_body(&payload).unwrap().0);
-                }
+                // P67：投喂可能在 join 中途到货（Health 晚到 ~13s 时），必须保留最新背包，
+                // 否则场景等待的新 Content 永远不来（旧包已把到货吞掉）。
+                eprintln!("join t={:.1}s got Content", t0.elapsed().as_secs_f32());
+                content = Some(packets::SetContainerContent::decode_body(&payload).unwrap().0);
             }
             x if x == packets::PLAY_SET_HEALTH_S2C_ID => {
                 if health.is_none() {
@@ -219,7 +220,9 @@ async fn scenario_smoke(s: &mut TcpStream, _name: &str, spawn: (f64, f64, f64), 
     let stone = mc_world::drops::ITEM_STONE;
     let held = content.slots.iter().position(|sl| sl.item_id == stone);
     check!(held.is_some(), "new bot must hold stone, slots={:?}", content.slots.iter().filter(|s| s.item_id != 0).collect::<Vec<_>>());
-    println!("- bot holds stone, health ok");
+    // P67：背包按稳定名持久化，重跑时石头不是满 64；记放前数，只断言放后=放前-1。
+    let held_before = content.slots[held.unwrap()].count;
+    println!("- bot holds stone x{held_before}, health ok");
     let (fx, fy, fz) = spawn;
     send_move(s, fx, fy, fz, true).await;
     // 目标：脚下那格顶面（脚下必实、脚部必空，不猜地形）。
@@ -272,11 +275,11 @@ async fn scenario_smoke(s: &mut TcpStream, _name: &str, spawn: (f64, f64, f64), 
             let sl = packets::SetContainerSlot::decode_body(&payload).unwrap().0;
             println!("- got Slot win={} slot={} item={} x{}", sl.window_id, sl.slot, sl.data.item_id, sl.data.count);
             if sl.data.item_id == stone {
-                if sl.data.count == 63 {
+                if sl.data.count == held_before - 1 {
                     saw_slot = true;
-                    println!("- held consumed 64 -> 63 (slot {})", sl.slot);
+                    println!("- held consumed {held_before} -> {} (slot {})", sl.data.count, sl.slot);
                 } else {
-                    println!("- NOTE stone slot sync count={} (want 63)", sl.data.count);
+                    println!("- NOTE stone slot sync count={} (want {})", sl.data.count, held_before - 1);
                 }
             }
             continue;
@@ -293,7 +296,7 @@ async fn scenario_smoke(s: &mut TcpStream, _name: &str, spawn: (f64, f64, f64), 
         }
     }
     check!(saw_update, "stone BlockUpdate never arrived (ghost place?)");
-    check!(saw_slot, "held slot sync 63 never arrived");
+    check!(saw_slot, "held slot sync {} never arrived", held_before - 1);
     let mut body = Vec::new();
     // 挖掉自己刚放的脚下格。
     packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 502 }
@@ -318,11 +321,15 @@ async fn scenario_smoke(s: &mut TcpStream, _name: &str, spawn: (f64, f64, f64), 
 
 /// drag: 拿起木板 → 划过两空格 → 落子均分（P61 键值真值 0/1/2）。
 /// 木板靠外部 /api/give 投喂：最多等 90s（join 后 Health 也要 ~20s，给投喂留窗口）。
-async fn scenario_drag(s: &mut TcpStream, name: &str) {
+async fn scenario_drag(s: &mut TcpStream, name: &str, join_content: &packets::SetContainerContent) {
     let planks = mc_world::drops::ITEM_OAK_PLANKS;
     println!("- [{name}] waiting for >=2 planks via POST /api/give ...");
     let t0 = std::time::Instant::now();
     let (c, from) = loop {
+        // 先查 join 带回的最新包（投喂若在 join 中途到货，包里已有）。
+        if let Some(from) = join_content.slots.iter().position(|sl| sl.item_id == planks && sl.count >= 2) {
+            break (join_content.clone(), from as i16);
+        }
         let c = read_content(s).await;
         if let Some(from) = c.slots.iter().position(|sl| sl.item_id == planks && sl.count >= 2) {
             break (c, from as i16);
@@ -355,6 +362,189 @@ async fn scenario_drag(s: &mut TcpStream, name: &str) {
     check!(a.item_id == planks && b.item_id == planks, "both slots must get planks");
     check!(a.count + b.count == total, "split must conserve {}", total);
     println!("PASS drag: {total} planks split {}/{} live", a.count, b.count);
+}
+
+/// 读到指定窗口的全量包（其它窗口的跳过；心跳自动回）。
+async fn read_content_win(s: &mut TcpStream, win: i32, secs: u64) -> packets::SetContainerContent {
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < Duration::from_secs(secs) {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let c = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if c.window_id == win {
+                return c;
+            }
+        }
+    }
+    panic!("no content packet for window {win}");
+}
+
+async fn send_button(s: &mut TcpStream, container: i32, button: i32) {
+    let mut b = Vec::new();
+    write_varint(container, &mut b);
+    write_varint(button, &mut b);
+    framing::write_packet(s, packets::PLAY_CONTAINER_BUTTON_CLICK_C2S_ID, &b).await.unwrap();
+}
+
+async fn send_held(s: &mut TcpStream, hotbar: u8) {
+    let b = (hotbar as u16).to_be_bytes();
+    framing::write_packet(s, packets::PLAY_SET_HELD_ITEM_C2S_ID, &b).await.unwrap();
+}
+
+/// stone: 投喂切石机+石头 → 脚下放机 → 右键开窗(menu 24) → 光标放料 → 选配方1 → 取货扣1。
+/// 断言：输入 N→N-1、光标拿到第2候选产物、结果槽随选择切换。
+async fn scenario_stone(
+    s: &mut TcpStream,
+    name: &str,
+    spawn: (f64, f64, f64),
+    join_content: &packets::SetContainerContent,
+) {
+    let stone = mc_world::drops::ITEM_STONE;
+    let cutter = mc_world::drops::ITEM_STONECUTTER;
+    println!("- [{name}] waiting for stonecutter+stone via POST /api/give ...");
+    let t0 = std::time::Instant::now();
+    let mut st: i32 = 1;
+    let has_both = |c: &packets::SetContainerContent| {
+        c.slots.iter().any(|sl| sl.item_id == cutter && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == stone && sl.count >= 2)
+    };
+    // 等投喂到货（join 后 Health 也要 ~20s，给投喂留窗口；先查 join 包，免中途到货被吞）。
+    let c0 = loop {
+        if has_both(join_content) {
+            break join_content.clone();
+        }
+        let c = read_content_win(s, 0, 100).await;
+        let has_cutter = c.slots.iter().any(|sl| sl.item_id == cutter && sl.count >= 1);
+        let has_stone = c.slots.iter().any(|sl| sl.item_id == stone && sl.count >= 2);
+        if has_cutter && has_stone {
+            break c;
+        }
+        if t0.elapsed() > Duration::from_secs(100) {
+            println!("- bag now: {:?}", c.slots.iter().filter(|x| x.item_id != 0).collect::<Vec<_>>());
+            check!(false, "no stonecutter+stone in 100s (POST /api/give username={name})");
+        }
+        println!("- ... still waiting ({:.0}s)", t0.elapsed().as_secs_f32());
+    };
+    let pos_of = |c: &packets::SetContainerContent, id: i32| {
+        c.slots.iter().position(|sl| sl.item_id == id).map(|i| i as i16)
+    };
+    // 1) 把切石机倒腾到快捷栏 36（hotbar 0），选中它。
+    let mut c = c0;
+    let cp = pos_of(&c, cutter).unwrap();
+    if cp != 36 {
+        send_click(s, 0, st, cp, 0, packets::CLICK_PICKUP).await; st += 1;
+        c = read_content_win(s, 0, 30).await;
+        check!(c.carried.item_id == cutter, "pickup cutter failed, carried={:?}", c.carried);
+        send_click(s, 0, st, 36, 0, packets::CLICK_PICKUP).await; st += 1;
+        c = read_content_win(s, 0, 30).await;
+        // 光标若还有东西（原36槽的），放回原位。
+        if c.carried.item_id != 0 {
+            send_click(s, 0, st, cp, 0, packets::CLICK_PICKUP).await; st += 1;
+            c = read_content_win(s, 0, 30).await;
+        }
+        check!(c.carried.item_id == 0, "cursor must be empty, carried={:?}", c.carried);
+    }
+    send_held(s, 0).await;
+    let (fx, fy, fz) = spawn;
+    send_move(s, fx, fy, fz, true).await;
+    let (gx, gy, gz) = (fx as i32, fy as i32, fz as i32);
+    // 2) 先清脚（幂等），再把切石机放在脚下格。
+    for seq in [500, 501] {
+        let mut body = Vec::new();
+        packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: seq }
+            .encode_body(&mut body);
+        framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+        let t1 = std::time::Instant::now();
+        while t1.elapsed() < Duration::from_secs(8) {
+            let (id, payload) = next_packet(s).await.unwrap();
+            if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+                let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+                if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: fy as i32 - 1, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 1.0f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 502,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    // 等切石机落子（BlockUpdate 非空）。
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+            if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id != 0 {
+                println!("- placed stonecutter block id={} at ({},{},{})", bu.block_id, bu.x, bu.y, bu.z);
+                break;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "stonecutter never placed");
+    }
+    // 3) 右键切石机开窗。
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: gy, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 0.5f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 503,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    let mut saw_open = false;
+    let mut w2 = None;
+    while t1.elapsed() < Duration::from_secs(30) {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_OPEN_SCREEN_S2C_ID && !saw_open {
+            let o = packets::OpenScreen::decode_body(&payload).unwrap().0;
+            println!("- open screen win={} menu={} title={}", o.window_id, o.menu_type, o.title);
+            check!(o.window_id == 2 && o.menu_type == 24, "want window 2 menu 24, got {} {}", o.window_id, o.menu_type);
+            saw_open = true;
+        }
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let cc = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if cc.window_id == 2 {
+                w2 = Some(cc);
+                break;
+            }
+        }
+    }
+    check!(saw_open && w2.is_some(), "stone GUI never opened");
+    // 4) 光标拿石头 → 放进输入槽 0。
+    c = read_content_win(s, 0, 30).await;
+    let sp = pos_of(&c, stone).unwrap();
+    send_click(s, 0, st, sp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == stone, "pickup stone failed, carried={:?}", c.carried);
+    let input_n = c.carried.count;
+    check!(input_n >= 2, "need >=2 stone, got {input_n}");
+    send_click(s, 2, st, 0, 0, packets::CLICK_PICKUP).await; st += 1;
+    let mut w = read_content_win(s, 2, 30).await;
+    println!("- stone in: input={:?} result={:?}", w.slots[0], w.slots[1]);
+    check!(w.slots[0].item_id == stone && w.slots[0].count == input_n, "input must hold {input_n} stone");
+    check!(w.slots[1].item_id != 0, "result must show first candidate");
+    let first_out = w.slots[1].item_id;
+    // 5) 选第 2 个配方 → 结果切换。
+    send_button(s, 2, 1).await;
+    w = read_content_win(s, 2, 30).await;
+    println!("- after select#1: result={:?}", w.slots[1]);
+    check!(w.slots[1].item_id != 0 && w.slots[1].item_id != first_out, "result must switch to 2nd candidate, got {:?}", w.slots[1]);
+    let want = w.slots[1];
+    // 6) 取货 → 输入扣 1、光标拿货。
+    send_click(s, 2, st, 1, 0, packets::CLICK_PICKUP).await;
+    w = read_content_win(s, 2, 30).await;
+    println!("- after take: input={:?} result={:?}", w.slots[0], w.slots[1]);
+    check!(w.slots[0].item_id == stone && w.slots[0].count == input_n - 1, "input must drop to {}", input_n - 1);
+    // 取货产物在光标（2 窗包 carried 里，左键拿整份时进光标）。
+    check!(w.carried.item_id == want.item_id && w.carried.count >= want.count,
+        "cursor must hold {}x{}, carried={:?}", want.item_id, want.count, w.carried);
+    println!("PASS stone: place/open/feed/select/take all live (in {input_n}->{}, out {}x{})",
+        input_n - 1, want.item_id, want.count);
 }
 
 /// fall: 飞高 35 格 → 落地摔死（Health 0）→ 点重生 → Respawn+区块+满血 → 再移动。
@@ -435,8 +625,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("- joined: spawn=({:.1},{:.1},{:.1}) health={}", spawn.0, spawn.1, spawn.2, health.health);
     match scenario {
         "smoke" => scenario_smoke(&mut s, &name, spawn, &content).await,
-        "drag" => scenario_drag(&mut s, &name).await,
+        "drag" => scenario_drag(&mut s, &name, &content).await,
         "fall" => scenario_fall(&mut s, spawn).await,
+        "stone" => scenario_stone(&mut s, &name, spawn, &content).await,
         _ => {
             println!("FAIL unknown scenario {scenario}");
             std::process::exit(1);

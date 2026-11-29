@@ -178,14 +178,15 @@ def live_recipes() -> str:
 
 BOT = REPO / "target" / "debug" / "live_bot.exe"
 
-SCENARIOS = ("smoke", "drag", "fall")
+SCENARIOS = ("smoke", "drag", "fall", "stone")
 
 
 @mcp.tool()
 def live_play(scenario: str = "smoke", name: str = "McpBot", give: str = "") -> str:
-    """真进服实玩：跑 live_bot 场景（smoke=放/扣/挖，drag=拖拽均分，fall=摔死重生）。
+    """真进服实玩：跑 live_bot 场景（smoke=放/扣/挖，drag=拖拽均分，fall=摔死重生，stone=切石机全链）。
 
-    give: 可选投喂，格式 "item,count"，drag 场景自动先经 /api/give 发给 bot
+    give: 可选投喂，格式 "item,count"，多组用 ";" 分隔（stone 默认自动投喂切石机+石头）；
+    drag/stone 场景自动先经 /api/give 发给 bot
     （bot 进服慢 ~20s，投喂自带等待；give 失败也继续跑，bot 会报缺料）。
     返回 bot 全程输出（PASS/FAIL 行）即结论。
     """
@@ -199,6 +200,8 @@ def _live_play_impl(scenario: str = "smoke", name: str = "McpBot", give: str = "
         return json.dumps({"ok": False, "error": "live_bot.exe missing, build it first"}, ensure_ascii=False)
     if scenario == "drag" and not give:
         give = "minecraft:oak_planks,8"
+    if scenario == "stone" and not give:
+        give = "minecraft:stonecutter,1;minecraft:stone,4"
     gave = None
     try:
         import time as _t
@@ -209,12 +212,7 @@ def _live_play_impl(scenario: str = "smoke", name: str = "McpBot", give: str = "
         )
         try:
             if give:
-                item, _, count = give.partition(",")
-                body = json.dumps({
-                    "username": name,
-                    "item": item.strip() or "minecraft:oak_planks",
-                    "count": int(count or 8),
-                }).encode()
+                gave_parts = []
                 # bot 进服要 ~20s（等血条包），等它上线再投喂。
                 for _ in range(60):
                     try:
@@ -225,14 +223,20 @@ def _live_play_impl(scenario: str = "smoke", name: str = "McpBot", give: str = "
                     except Exception:  # noqa: BLE001
                         pass
                     _t.sleep(2)
-                try:
-                    req = urllib.request.Request(
-                        f"{LIVE_HTTP}/api/give", data=body,
-                        headers={"Content-Type": "application/json"}, method="POST")
-                    with urllib.request.urlopen(req, timeout=10) as r:
-                        gave = r.read().decode("utf-8")[:300]
-                except Exception as e:  # noqa: BLE001
-                    gave = f"give failed: {type(e).__name__}: {e}"
+                for spec, body in zip(give.split(";"), [json.dumps({
+                        "username": name,
+                        "item": spec.partition(",")[0].strip() or "minecraft:oak_planks",
+                        "count": int(spec.partition(",")[2] or 8),
+                    }).encode() for spec in give.split(";")]):
+                    try:
+                        req = urllib.request.Request(
+                            f"{LIVE_HTTP}/api/give", data=body,
+                            headers={"Content-Type": "application/json"}, method="POST")
+                        with urllib.request.urlopen(req, timeout=10) as r:
+                            gave_parts.append(r.read().decode("utf-8")[:150])
+                    except Exception as e:  # noqa: BLE001
+                        gave_parts.append(f"give failed: {type(e).__name__}: {e}")
+                gave = ";".join(gave_parts)[:300]
             out, _ = proc.communicate(timeout=240)
         except subprocess.TimeoutExpired:
             proc.kill()

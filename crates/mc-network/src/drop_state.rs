@@ -61,6 +61,16 @@ pub struct Craft9Session {
 
 /// P60 拖拽分堆（QUICK_CRAFT）进行态：按连接记录起始窗口/左右键/已划过槽。
 /// 任何非拖拽点击、断线都会清掉；end 时按 vanilla 口径从光标均分。
+/// P67 切石机会话：右键切石机方块后按连接登记；input 输入格，selected 配方下标。
+#[derive(Debug, Clone)]
+pub struct StoneSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub input: Option<(i32, i32)>,
+    pub selected: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct DragState {
     pub window: i32,
@@ -162,6 +172,8 @@ pub struct DropState {
     tool_enchants: Mutex<HashMap<u64, mc_world::tools::ToolEnchant>>,
     /// P47 工作台 3×3 会话（仅当前连接/进程内；无 block entity 存档 MVP）。
     craft9: Mutex<HashMap<u64, Craft9Session>>,
+    /// P67 切石机会话（仅当前连接/进程内；MVP 不写存档）。
+    stone: Mutex<HashMap<u64, StoneSession>>,
     /// P60 拖拽分堆进行态（QUICK_CRAFT 起拖→加槽→落子；非拖拽点击/断线清零）。
     drag: Mutex<HashMap<u64, DragState>>,
     // --- P53 批次 1：四项独立开关 + 纯服务端状态（全服唯一 ticker 推进） ---
@@ -234,6 +246,7 @@ impl DropState {
             player_uuids: Mutex::new(HashMap::new()),
             tool_enchants: Mutex::new(HashMap::new()),
             craft9: Mutex::new(HashMap::new()),
+            stone: Mutex::new(HashMap::new()),
             drag: Mutex::new(HashMap::new()),
             xp_merge_enabled: AtomicBool::new(false),
             hunger_detail_enabled: AtomicBool::new(false),
@@ -1462,6 +1475,30 @@ impl DropState {
                 Craft9Session { x, y, z, grid: [None; mc_world::crafting::GRID9_SIZE] },
             );
         }
+    }
+
+    /// P67：放置/右键切石机后开会话（同格重复开保留输入与选择；跨格重开清空）。
+    pub fn open_stone(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let mut sessions = self.stone.lock().unwrap_or_else(|p| p.into_inner());
+        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
+        if !same {
+            sessions.insert(conn_id, StoneSession { x, y, z, input: None, selected: 0 });
+        }
+    }
+
+    /// P67：关闭切石机会话（输入格内物品由调用方先退回背包；此处只删会话）。
+    pub fn close_stone(&self, conn_id: u64) {
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+    }
+
+    /// P67：切石机会话快照。
+    pub fn stone_session(&self, conn_id: u64) -> Option<StoneSession> {
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P67：在会话锁内执行闭包（锁顺序：先 stone、再 inventory）。
+    pub fn with_stone<R>(&self, conn_id: u64, f: impl FnOnce(&mut StoneSession) -> R) -> Option<R> {
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
     /// P47：离开/关闭会话（背包原样保留，光标由 `stow_cursor` 在断线时收回）。

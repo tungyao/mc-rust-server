@@ -6,6 +6,7 @@
 use tokio::io::{AsyncRead, AsyncWrite};
 pub mod block_edit;
 pub mod craft9;
+pub mod stone;
 pub mod crops;
 pub mod drop_sync;
 pub mod login;
@@ -86,6 +87,26 @@ async fn open_workbench_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<bool> {
     let Some(packets_to_send) =
         craft9::open_workbench_gui(ds, opts.conn_id, x, y, z, mc_protocol::packets::CRAFTING_MENU_TYPE_ID)
+    else {
+        return Ok(false);
+    };
+    for pkt in packets_to_send {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(true)
+}
+
+/// P67：右键切石机方块 -> 打开窗口 2（menu=24），与工作台同序 0x3c + 0x12。
+async fn open_stone_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> io::Result<bool> {
+    let Some(packets_to_send) =
+        stone::open_stone_gui(ds, opts.conn_id, x, y, z, mc_protocol::packets::STONECUTTER_MENU_TYPE_ID)
     else {
         return Ok(false);
     };
@@ -605,6 +626,24 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 }
                             }
                         }
+                        // P67：右键已存在切石机方块 -> 打开窗口 2（menu=24）。
+                        if let (Some(ds), Some(world)) = (&opts.drops, mutable) {
+                            let sid = mc_world::drops::STONECUTTER_BLOCK_ID;
+                            let in_reach_stone = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&act.y)
+                                && block_edit::in_view(view.center(), view.radius(), act.x, act.z)
+                                && block_edit::eye_block_dist(eye_of(last_pos), act.x, act.y, act.z)
+                                    <= mc_world::MAX_REACH;
+                            if in_reach_stone && world.get(act.x, act.y, act.z) == sid {
+                                    match open_stone_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} stone gui open failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                         // P27：手持骨粉右键小麦/树苗本身 → 催熟（专属路径，不走种植/放置）。
                         // 小麦推进 1~2 阶段扣 1；树苗直接长成扣 1；成熟/非作物不扣。
                         let held_bonemeal: bool = opts
@@ -1408,6 +1447,32 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             continue;
                         }
+                        // P67：切石机窗口 2 走独立会话。
+                        if click.container_id == mc_world::stonecutting::WINDOW_ID {
+                            if let Some(ds) = &opts.drops {
+                                debug!(
+                                    "play uuid={} stone click win={} slot={} button={} type={} state={}",
+                                    profile.uuid, click.container_id, click.slot, click.button, click.click_type, click.state_id
+                                );
+                                if stone::apply_click(ds, opts.conn_id, &click) {
+                                    if let Some(body) = stone::build_stone_content_body(ds, opts.conn_id) {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} stone sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    ds.save_inventory(opts.conn_id, &conn_user);
+                                }
+                            }
+                            continue;
+                        }
                         let mut thrown = None;
                         if click.container_id != packets::PLAYER_INVENTORY_WINDOW_ID {
                             debug!(
@@ -1530,6 +1595,34 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                     }
                     Err(e) => debug!("play uuid={} bad container click: {e}", profile.uuid),
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_CONTAINER_BUTTON_CLICK_C2S_ID => {
+                // P67 切石机选配方：button = 候选下标；之后发窗口 2 全量。
+                match packets::decode_container_button_click(&payload) {
+                    Ok((btn, _)) => {
+                        if btn.container_id == mc_world::stonecutting::WINDOW_ID {
+                            if let Some(ds) = &opts.drops {
+                                if stone::apply_button(ds, opts.conn_id, btn.button) {
+                                    if let Some(body) = stone::build_stone_content_body(ds, opts.conn_id) {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} stone button sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    ds.save_inventory(opts.conn_id, &conn_user);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => debug!("play uuid={} bad button click: {e}", profile.uuid),
                 }
             }
             Ok((id, payload)) if id == packets::PLAY_CLIENT_COMMAND_C2S_ID => {

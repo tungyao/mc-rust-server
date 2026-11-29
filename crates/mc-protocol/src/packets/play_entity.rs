@@ -62,6 +62,13 @@ pub const PLAY_OPEN_SCREEN_S2C_ID: i32 = super::packet_id("clientbound.play", "o
 ///  （`0x08` + payload 直写，无空根名），不是 `writeNbt` 具名形式。
 /// `server.toml::workbench_menu_id` 仍可覆盖以便 A/B；真机抓包可作为最终复核。
 pub const CRAFTING_MENU_TYPE_ID: i32 = 12;
+/// P67: jar MenuType.<clinit> ldc顺序真值 crafting(12) enchantment(13) furnace(14) grindstone(15) hopper(16) lectern(17) loom(18) merchant(19) shulker_box(20) smithing(21) smoker(22) cartography_table(23) stonecutter(24)；切石机 INPUT=0/RESULT=1，经C2S container_button_click(0x11)选配方。
+pub const FURNACE_MENU_TYPE_ID: i32 = 14;
+pub const BLAST_FURNACE_MENU_TYPE_ID: i32 = 10;
+pub const SMOKER_MENU_TYPE_ID: i32 = 22;
+pub const BREWING_STAND_MENU_TYPE_ID: i32 = 11;
+pub const SMITHING_MENU_TYPE_ID: i32 = 21;
+pub const STONECUTTER_MENU_TYPE_ID: i32 = 24;
 /// C2S Set Held Item / Click Container 的 ID 见 `play_block`
 ///（`PLAY_SET_HELD_ITEM_C2S_ID` 0x36 / `PLAY_CLICK_CONTAINER_C2S_ID` 0x12）：
 /// C2S 0x36 是 Short（本文件 `decode_set_held_item_c2s`），注意 S2C 同名包是 VarInt。
@@ -92,6 +99,8 @@ pub const EXPERIENCE_ORB_ENTITY_TYPE_ID: i32 = super::entity_id("minecraft:exper
 pub const PLAYER_ENTITY_TYPE_ID: i32 = super::entity_id("minecraft:player");
 
 /// 玩家背包窗口 ID（window 0）。
+/// P67 C2S ContainerButtonClick 包 ID（serverbound.play=17=0x11，生成表真值）。
+pub const PLAY_CONTAINER_BUTTON_CLICK_C2S_ID: i32 = 17;
 pub const PLAYER_INVENTORY_WINDOW_ID: i32 = 0;
 /// 玩家背包槽位数（container_set_content 的 Slot 数组长度，见 Inventory 窗口表）。
 pub const PLAYER_INVENTORY_SLOT_COUNT: usize = 46;
@@ -1167,6 +1176,20 @@ fn skip_hashed_stack(buf: &[u8], off: &mut usize) -> Result<(), ProtocolError> {
     skip_varint(buf, off)?;
     skip_varint(buf, off)?;
     skip_patchmap(buf, off)
+}
+
+/// P67 C2S ContainerButtonClick(0x11)：切石机等经 clickMenuButton 选配方，包体=container VarInt + button VarInt。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerButtonClick {
+    pub container_id: i32,
+    pub button: i32,
+}
+
+/// 解析 C2S ContainerButtonClick(0x11)。
+pub fn decode_container_button_click(buf: &[u8]) -> Result<(ContainerButtonClick, usize), ProtocolError> {
+    let (container_id, n) = read_varint(buf)?;
+    let (button, m) = read_varint(&buf[n..])?;
+    Ok((ContainerButtonClick { container_id, button }, n + m))
 }
 
 /// 解析 C2S ContainerClick（0x12），changedSlots/carried 只跳过。

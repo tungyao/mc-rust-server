@@ -1401,6 +1401,20 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：竖列木棍 vs 横摆压力板 vs 单格按钮；门两列 vs 散放 6 块 vs 两整行
   活板门；拖一叠木板过合成格（均分不断回弹）；双击收集同种；2×2 镐/剑不出。
 
+### 5.56 P67 切石机351配方+窗口2实玩（stone PASS live）
+
+- 数据：`scripts/gen_stonecutting.py` 从 jar 直提 351 条（零 tag，单物品输入），
+  `crates/mc-world/src/stonecutting.rs` 生成表 + `--check` 一致；工作台 1185/0/0/0 仍绿。
+- 反编译（javap 26.3 jar）：`MenuType.<clinit>` ldc 顺序 crafting(12)→enchantment(13)
+  →furnace(14)→…→smithing(21)→smoker(22)→cartography(23)→stonecutter(24)；
+  `StonecutterMenu` INPUT=0/RESULT=1，选配方经 `clickMenuButton` 即 C2S 0x11。
+  P68 炉子/锻造/酿造 menu id 可直接复用（10/14/22/11/21）。
+- 服务端：窗口 2 会话（`login_route/stone.rs`），右键切石机开 GUI(menu24)，
+  C2S 0x11 选配方，输入→候选→拿取扣 1；放置/挖掘走通用同名口径（已可放可掉）。
+- bot `live_bot stone` + MCP `live_play(stone)`（`;` 多投喂）：放机→开窗2→放料→选第2配方
+  （452→62）→取货输入-1，全 PASS live；smoke/drag/fall 回归全 PASS。
+- 排查实录：join 慢（Health 晚到 ~13s）时投喂中途到货被旧 Content 吞掉——`join()` 改保留
+  最新包，场景先查 join 包；smoke 改相对断言（持久化背包重跑非满 64）。
 ### 5.55 P66 真进服bot三幕实玩（live_play MCP）
 
 - 新增 crates/mc-network/src/bin/live_bot.rs：真进服 bot（join/移动/放/挖/拖拽/摔死重生），
