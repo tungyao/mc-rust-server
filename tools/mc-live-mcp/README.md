@@ -52,7 +52,7 @@ python tools/mc-live-mcp/server.py --selftest-play fall    # 摔死→重生→�
 python tools/mc-live-mcp/server.py --selftest-play stone   # 放切石机→开窗→放料→选配方→取货扣1
 python tools/mc-live-mcp/server.py --selftest-play furnace # 放炉→开窗→铁矿+煤→等烧好→取货扣1+经验涨
 python tools/mc-live-mcp/server.py --selftest-play smithing # 放锻造台→开窗8→三槽进料→取下界斧各扣1
-python tools/mc-live-mcp/server.py --selftest-play brewing # 放酿造台→开窗7→瓶/疣/粉→两轮试剂各-1
+python tools/mc-live-mcp/server.py --selftest-play brewing # 放台→开窗7→3瓶各1/疣/粉→中断料暂停→两轮试剂各-1+组分可见
 python tools/mc-live-mcp/server.py --selftest-play special # 2铁剑分放格1/格2→修1把→格空
 # 特殊类追加例（自定义给料，默认2铁剑口径不变）：盾+白旗→盾徽
 python tools/mc-live-mcp/server.py --selftest-play special --give "minecraft:iron_sword,2;minecraft:shield,1;minecraft:white_banner,1"
@@ -66,7 +66,7 @@ python tools/mc-live-mcp/server.py --selftest-play special --give "minecraft:iro
 | `stone` | 放切石机→右键开窗2(menu24)→石头进料→选第2配方结果切换→取货输入-1 | ~90s |
 | `furnace` | 放炉→右键开窗3(menu14)→铁矿进0煤进1→烧好取货输入-1→经验两连涨 | ~120s |
 | `smithing` | 放锻造台→右键开窗8(menu21)→模板/斧/锭进0/1/2→取下界斧三槽各-1 | ~90s |
-| `brewing` | 放酿造台→右键开窗7(menu11)→瓶进0疣进3粉进4→两轮400tick试剂各-1 | ~150s |
+| `brewing` | 放台→右键开窗7(menu11)→3瓶各1(上限1)疣进3粉进4→中断料暂停不归零→两轮400tick试剂各-1→瓶组分water/awkward/strength包层面可见 | ~150s |
 | `special` | 2 铁剑右键分放格1/格2→结果槽修1把→取走格空（自定义给料可加测盾+白旗→盾徽，默认给料不变） | ~60s |
 
 实现：`crates/mc-network/src/bin/live_bot.rs`（真握手/登录/进服，

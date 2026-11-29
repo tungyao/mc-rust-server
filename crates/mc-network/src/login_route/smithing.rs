@@ -42,13 +42,13 @@ pub fn build_smithing_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>>
     let mut window_slots = vec![packets::Slot::empty(); 40];
     for (i, opt) in [session.template, session.base, session.addition].into_iter().enumerate() {
         window_slots[i] = match opt {
-            Some((id, count)) => packets::Slot { item_id: id, count },
+            Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
             None => packets::Slot::empty(),
         };
     }
     window_slots[smithing::RESULT_SLOT as usize] =
         match current_result(session.template, session.base, session.addition) {
-            Some((id, count)) => packets::Slot { item_id: id, count },
+            Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
             None => packets::Slot::empty(),
         };
     for w in smithing::INV_BEGIN..=smithing::INV_END {

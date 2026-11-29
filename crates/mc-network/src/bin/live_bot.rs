@@ -922,6 +922,38 @@ async fn scenario_smithing(
         t0n - 1, a0n - 1, i0n - 1, naxe, w.carried.count);
 }
 
+/// 等酿造开跑：win7 的 0x13 prop0（brewTime/remaining）首次 < 400 即返回该值。
+async fn wait_brew_start(s: &mut TcpStream) -> i32 {
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_SET_CONTAINER_DATA_S2C_ID {
+            let d = packets::SetContainerData::decode_body(&payload).unwrap().0;
+            if d.window_id == 7 && d.property == 0 && (d.value as i32) < mc_world::brewing::BREW_TICKS {
+                return d.value as i32;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(60), "brew never started");
+    }
+}
+
+/// 断料暂停：`secs` 秒内 win7 不得出 0x13 prop0=0（旧归零口径会立刻推送
+/// prop0=0；B返工暂停则进度冻结、再无推送）。take 在途的尾巴 ticks（prop0 递减）
+/// 允许通过——它们在 take 处理前已发出，不是 reset。
+async fn assert_no_brew_data(s: &mut TcpStream, secs: u64) {
+    let t1 = std::time::Instant::now();
+    while t1.elapsed() < Duration::from_secs(secs) {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_SET_CONTAINER_DATA_S2C_ID {
+            let d = packets::SetContainerData::decode_body(&payload).unwrap().0;
+            check!(
+                !(d.window_id == 7 && d.property == 0 && d.value == 0),
+                "brew progress was reset while reagent is out, got {d:?}"
+            );
+        }
+    }
+}
+
 /// 等酿造台试剂槽降到 want 以下（跳过 0x13，其它窗口包跳过）。
 async fn wait_brew_reagent(
     s: &mut TcpStream,
@@ -942,8 +974,9 @@ async fn wait_brew_reagent(
 }
 
 /// brewing: 投喂酿造台+烈焰粉+地狱疣+水瓶 → 脚下放台 → 右键开窗(menu11) →
-/// 瓶进0/疣进3/粉进4 → 等一轮（试剂-1）→ 试剂换烈焰粉 → 再等一轮（试剂-1）。
-/// 两轮试剂递减证明水→粗制→力量链成立（类型服务端跟踪，见 HANDOFF §5.58）。
+/// 瓶进0/1（槽上限 1）/疣进3/粉进4 → 等一轮（试剂-1）→ 试剂换烈焰粉 → 再等一轮。
+/// 两轮试剂递减证明水→粗制→力量链成立；瓶槽组分包层面断言 holder（B返工真值：
+/// 组件 id 53，holder 为 `minecraft:potion` 注册表 id：water=0/awkward=3/strength=34）。
 async fn scenario_brewing(
     s: &mut TcpStream,
     name: &str,
@@ -1060,16 +1093,28 @@ async fn scenario_brewing(
         }
     }
     check!(saw_open && w7.is_some(), "brewing GUI never opened");
-    // 4) 瓶进槽 0（整栈）、疣进槽 3（SHIFT 整栈）、粉进槽 4（SHIFT 整栈）。
+    // 4) 瓶分 3 槽（槽上限 1：左键逐槽放 1），疣进槽 3（整栈）、粉进槽 4（整栈）。
     let mut c = c0.clone();
     let pp = pos_of(&c, potion).unwrap();
     send_click(s, 0, st, pp, 0, packets::CLICK_PICKUP).await; st += 1;
     c = read_content_win(s, 0, 30).await;
-    check!(c.carried.item_id == potion && c.carried.count >= 2, "pickup potions failed, carried={:?}", c.carried);
-    send_click(s, 7, st, 0, 0, packets::CLICK_PICKUP).await; st += 1;
-    let mut w = read_content_win(s, 7, 30).await;
-    check!(w.carried.item_id == 0, "cursor must be empty after feeding, carried={:?}", w.carried);
-    check!(w.slots[0].item_id == potion, "bottle 0 must hold potions, got {:?}", w.slots[0]);
+    check!(c.carried.item_id == potion && c.carried.count == 3, "pickup potions failed, carried={:?}", c.carried);
+    let mut w: Option<packets::SetContainerContent> = None;
+    for slot in [0i16, 1, 2] {
+        send_click(s, 7, st, slot, 0, packets::CLICK_PICKUP).await; st += 1;
+        let got = read_content_win(s, 7, 30).await;
+        check!(got.slots[slot as usize].item_id == potion && got.slots[slot as usize].count == 1,
+            "bottle slot {slot} must hold exactly 1, got {:?}", got.slots[slot as usize]);
+        w = Some(got);
+    }
+    let fed = w.unwrap();
+    check!(fed.carried.item_id == 0, "cursor must be empty after feeding, carried={:?}", fed.carried);
+    let mut w = fed;
+    // B返工：新瓶默认 water，包层面即带组分（holder=0）。
+    for (i, sl) in w.slots[0..3].iter().enumerate() {
+        check!(sl.count <= 1, "bottle slot {i} overflows max 1: {sl:?}");
+        check!(sl.potion == Some(0), "fresh bottle {i} must be water holder=0, got {sl:?}");
+    }
     // win7 放料不碰背包，c 里疣/粉位置仍有效。
     let wp = pos_of(&c, wart).unwrap();
     send_click(s, 0, st, wp, 0, packets::CLICK_PICKUP).await; st += 1;
@@ -1087,10 +1132,33 @@ async fn scenario_brewing(
     w = read_content_win(s, 7, 30).await;
     check!(w.slots[4].item_id == blaze, "fuel must hold blaze powder, got {:?}", w.slots[4]);
     println!("- fueled: bottles={:?} reagent={:?} fuel={:?}", w.slots[0], w.slots[3], w.slots[4]);
+    // 4.5) 断料暂停：等开跑（0x13 prop0<400）→ 取出试剂 → 6s 内无 prop0=0
+    // （旧口径断料立刻归零并推送 prop0=0）→ 回填续跑。
+    let r1 = wait_brew_start(s).await;
+    println!("- brewing started, remaining={r1}");
+    send_click(s, 7, st, 3, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 7, 30).await;
+    check!(w.carried.item_id == wart, "take reagent mid-brew failed, carried={:?}", w.carried);
+    check!(w.slots[3].item_id == 0, "reagent slot must be empty, got {:?}", w.slots[3]);
+    for (i, sl) in w.slots[0..3].iter().enumerate() {
+        check!(sl.item_id == potion && sl.count == 1 && sl.potion == Some(0),
+            "paused bottles must stay water x1, slot {i}: {sl:?}");
+    }
+    // 暂停期服务端零推送（进度冻结、无脏包），无包可读；静默本身即断言对象。
+    assert_no_brew_data(s, 6).await;
+    println!("- paused 6s: no progress reset, bottles unchanged");
+    send_click(s, 7, st, 3, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 7, 30).await;
+    check!(w.carried.item_id == 0 && w.slots[3].item_id == wart,
+        "reagent must be back, got carried={:?} slot3={:?}", w.carried, w.slots[3]);
     // 5) 第一轮：水+疣=粗制（试剂 wart_n→wart_n-1，约 20s）。
     let w = wait_brew_reagent(s, wart_n, "first brew").await;
-    println!("- brewed#1: bottles={:?} reagent={:?} fuel={:?}", w.slots[0], w.slots[3], w.slots[4]);
-    check!(w.slots[0].item_id == potion, "bottles must stay in place");
+    println!("- brewed#1: bottles={:?}/{:?}/{:?} reagent={:?} fuel={:?}",
+        w.slots[0], w.slots[1], w.slots[2], w.slots[3], w.slots[4]);
+    for (i, sl) in w.slots[0..3].iter().enumerate() {
+        check!(sl.item_id == potion && sl.count == 1, "bottle {i} must stay single, got {sl:?}");
+        check!(sl.potion == Some(3), "bottle {i} must be awkward holder=3, got {sl:?}");
+    }
     // 6) 试剂换烈焰粉：粗制+烈焰粉=力量（试剂从槽取出→放回背包，再把粉 SHIFT 进 3）。
     send_click(s, 7, st, 3, 0, packets::CLICK_PICKUP).await; st += 1;
     let w = read_content_win(s, 7, 30).await;
@@ -1112,9 +1180,14 @@ async fn scenario_brewing(
     let blaze_n = w.slots[3].count;
     // 7) 第二轮：粗制+烈焰粉（试剂 blaze_n→blaze_n-1，瓶子必为 awkward 否则无配方）。
     let w = wait_brew_reagent(s, blaze_n, "second brew").await;
-    println!("- brewed#2: bottles={:?} reagent={:?} fuel={:?}", w.slots[0], w.slots[3], w.slots[4]);
+    println!("- brewed#2: bottles={:?}/{:?}/{:?} reagent={:?} fuel={:?}",
+        w.slots[0], w.slots[1], w.slots[2], w.slots[3], w.slots[4]);
     check!(w.slots[3].count == blaze_n - 1, "reagent must drop to {}", blaze_n - 1);
-    println!("PASS brewing: place/open/fuel/2x brew wart {wart_n}->{left_n}/blaze {blaze_n}->{} all live", w.slots[3].count);
+    for (i, sl) in w.slots[0..3].iter().enumerate() {
+        check!(sl.item_id == potion && sl.count == 1, "bottle {i} must stay single, got {sl:?}");
+        check!(sl.potion == Some(34), "bottle {i} must be strength holder=34, got {sl:?}");
+    }
+    println!("PASS brewing: place/open/fuel/pause/2x brew wart {wart_n}->{left_n}/blaze {blaze_n}->{} holders 0->3->34 all live", w.slots[3].count);
 }
 
 /// special: 2x2 背包修理（2 把铁剑 → 1 把）：左键拿整栈 → 右键分放格1/格2 →

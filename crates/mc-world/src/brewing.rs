@@ -1,7 +1,7 @@
 //! brewing: P69 酿造配方表（scripts/gen_brewing.py 从 jar 直提数据生成；勿手改）。
 //! input（瓶子物品 + potion_contents 类型）+ reagent（试剂物品）
-//! -> output（瓶子物品 + potion_contents 类型）。类型是组分，服务端按槽跟踪
-//! （BrewSession，默认 water；Slot 无 component codec，见 HANDOFF §5.58）。
+//! -> output（瓶子物品 + potion_contents 类型）。类型是组分，B返工起随包发送
+//! （Slot potion 字段 = vanilla holder id，见 HANDOFF §5.62），服务端仍按槽跟踪。
 
 use crate::registry_id;
 
@@ -83,6 +83,68 @@ pub const POTIONS: &[&str] = &[
     "minecraft:wind_charged",
 ];
 // === GEN-POTIONS-END ===
+
+// === GEN-HOLDERS-START === (scripts/gen_brewing.py 生成；勿手改)
+/// POTIONS 下标 -> vanilla `minecraft:potion` holder id（`PotionIds` 顺序真值）。
+/// POTIONS 为字母序（含配方 45 种，无 luck）；holder 为注册表序（含 luck=39）。
+pub const POTION_HOLDER_IDS: &[u32] = &[
+    3, // minecraft:awkward
+    11, // minecraft:fire_resistance
+    26, // minecraft:harming
+    24, // minecraft:healing
+    45, // minecraft:infested
+    6, // minecraft:invisibility
+    8, // minecraft:leaping
+    12, // minecraft:long_fire_resistance
+    7, // minecraft:long_invisibility
+    9, // minecraft:long_leaping
+    5, // minecraft:long_night_vision
+    29, // minecraft:long_poison
+    32, // minecraft:long_regeneration
+    41, // minecraft:long_slow_falling
+    17, // minecraft:long_slowness
+    35, // minecraft:long_strength
+    14, // minecraft:long_swiftness
+    20, // minecraft:long_turtle_master
+    23, // minecraft:long_water_breathing
+    38, // minecraft:long_weakness
+    1, // minecraft:mundane
+    4, // minecraft:night_vision
+    44, // minecraft:oozing
+    28, // minecraft:poison
+    31, // minecraft:regeneration
+    40, // minecraft:slow_falling
+    16, // minecraft:slowness
+    34, // minecraft:strength
+    27, // minecraft:strong_harming
+    25, // minecraft:strong_healing
+    10, // minecraft:strong_leaping
+    30, // minecraft:strong_poison
+    33, // minecraft:strong_regeneration
+    18, // minecraft:strong_slowness
+    36, // minecraft:strong_strength
+    15, // minecraft:strong_swiftness
+    21, // minecraft:strong_turtle_master
+    13, // minecraft:swiftness
+    2, // minecraft:thick
+    19, // minecraft:turtle_master
+    0, // minecraft:water
+    22, // minecraft:water_breathing
+    37, // minecraft:weakness
+    43, // minecraft:weaving
+    42, // minecraft:wind_charged
+];
+// === GEN-HOLDERS-END ===
+
+/// POTIONS 下标 -> holder id（越界返回 `u32::MAX` 哨兵，不 panic）。
+pub fn potion_holder_id(idx: usize) -> u32 {
+    POTION_HOLDER_IDS.get(idx).copied().unwrap_or(u32::MAX)
+}
+
+/// holder id -> POTIONS 下标（luck 等配方未覆盖类型返回 None）。
+pub fn potion_index_from_holder(holder: u32) -> Option<usize> {
+    POTION_HOLDER_IDS.iter().position(|h| *h == holder)
+}
 
 /// 药水类型名 -> 下标（未知返回 None）。
 pub fn potion_index(name: &str) -> Option<usize> {
@@ -409,6 +471,18 @@ pub fn is_bottle_item(id: i32) -> bool {
         || id == ITEM_LINGERING_POTION || id == ITEM_GLASS_BOTTLE
 }
 
+/// 瓶槽堆叠上限（jar `BrewingStandMenu$PotionSlot.getMaxStackSize` 真值 iconst_1）。
+/// 三种药水原版物品上限本就是 1（`items.json` 的 `max_stack_size`）；玻璃瓶
+/// 物品上限虽为 64，但瓶槽内同样只放 1（与原版槽口径一致）。
+pub const BOTTLE_SLOT_MAX: i32 = 1;
+
+/// 线上 potion_contents 组分携带判定：三种药水瓶带组分发包，玻璃瓶永远无组分
+/// （jar 真值：玻璃瓶无 `potion_contents` 默认值，见 `data/777/full/items.json`；
+/// 药水三瓶 + 箭有默认值，箭不在酿造口径内）。
+pub fn carries_potion_contents(id: i32) -> bool {
+    id == ITEM_POTION || id == ITEM_SPLASH_POTION || id == ITEM_LINGERING_POTION
+}
+
 /// 默认药水类型下标（水瓶，见 DEFAULT_POTION）。
 pub fn default_potion() -> usize {
     potion_index(DEFAULT_POTION).expect("POTIONS must contain water")
@@ -431,6 +505,22 @@ mod tests {
         assert_eq!(brew_result(potion, pi("minecraft:awkward"), blaze), Some((potion, pi("minecraft:strength"))), "粗制+烈焰粉=力量");
         assert_eq!(brew_result(potion, pi("minecraft:awkward"), powder), Some((splash, pi("minecraft:awkward"))), "火药变喷溅瓶");
         assert_eq!(brew_result(lingering, pi("minecraft:awkward"), powder), None, "滞留瓶加火药无配方");
+    }
+    #[test]
+    fn potion_holder_ids_match_jar_registry_order() {
+        // jar `PotionIds` 顺序真值（B返工，见 HANDOFF §5.62）：water=0 … infested=45。
+        assert_eq!(POTIONS.len(), 45);
+        assert_eq!(POTION_HOLDER_IDS.len(), 45);
+        assert_eq!(potion_holder_id(pi("minecraft:water")), 0);
+        assert_eq!(potion_holder_id(pi("minecraft:mundane")), 1);
+        assert_eq!(potion_holder_id(pi("minecraft:thick")), 2);
+        assert_eq!(potion_holder_id(pi("minecraft:awkward")), 3);
+        assert_eq!(potion_holder_id(pi("minecraft:strength")), 34);
+        assert_eq!(potion_holder_id(pi("minecraft:infested")), 45);
+        assert_eq!(potion_index_from_holder(0), Some(pi("minecraft:water")));
+        assert_eq!(potion_index_from_holder(34), Some(pi("minecraft:strength")));
+        assert_eq!(potion_index_from_holder(39), None, "luck 无配方覆盖");
+        assert_eq!(potion_index_from_holder(999), None);
     }
 }
 

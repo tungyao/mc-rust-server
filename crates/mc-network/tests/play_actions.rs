@@ -62,11 +62,11 @@ async fn throw_held_q_drops_one_then_all_with_sync() {
             }
             packets::PLAY_SET_ENTITY_DATA_S2C_ID => {
                 let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
-                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 1 }, "Q must throw one stone");
+                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 1, potion: None }, "Q must throw one stone");
             }
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-                assert_eq!(c.slots[36], packets::Slot { count: 63, item_id: 1 });
+                assert_eq!(c.slots[36], packets::Slot { count: 63, item_id: 1, potion: None });
                 assert_eq!(c.carried, packets::Slot::empty());
                 saw_content = true;
             }
@@ -107,7 +107,7 @@ async fn throw_held_q_drops_one_then_all_with_sync() {
             }
             packets::PLAY_SET_ENTITY_DATA_S2C_ID => {
                 let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
-                assert_eq!(data.slot, packets::Slot { count: 63, item_id: 1 });
+                assert_eq!(data.slot, packets::Slot { count: 63, item_id: 1, potion: None });
             }
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
@@ -238,7 +238,7 @@ async fn container_throw_single_all_and_cursor_noop() {
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
     let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
     assert_eq!(c.slots[36], packets::Slot::empty());
-    assert_eq!(c.carried, packets::Slot { count: 64, item_id: 1 });
+    assert_eq!(c.carried, packets::Slot { count: 64, item_id: 1, potion: None });
 
     // 光标上有东西时按 Q（THROW 槽 9 button 0）：原版无操作——
     // 槽 9 不动、光标 64 石头不动、不生成掉落，只全量同步。
@@ -250,7 +250,7 @@ async fn container_throw_single_all_and_cursor_noop() {
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
     let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
     assert_eq!(c.slots[9], packets::Slot::empty());
-    assert_eq!(c.carried, packets::Slot { count: 64, item_id: 1 }, "cursor must survive THROW");
+    assert_eq!(c.carried, packets::Slot { count: 64, item_id: 1, potion: None }, "cursor must survive THROW");
     assert!(drops.items.lock().unwrap().is_empty(), "cursor THROW must not spawn");
 
     // 放下光标：左键点 37（空）→ 槽 37 = 64 石头，光标空。
@@ -261,7 +261,7 @@ async fn container_throw_single_all_and_cursor_noop() {
     let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
     let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-    assert_eq!(c.slots[37], packets::Slot { count: 64, item_id: 1 });
+    assert_eq!(c.slots[37], packets::Slot { count: 64, item_id: 1, potion: None });
     assert_eq!(c.carried, packets::Slot::empty());
 
     // THROW button 0（扔 1 个）：Spawn(1 石头) + Content(37=63)。
@@ -280,11 +280,11 @@ async fn container_throw_single_all_and_cursor_noop() {
             }
             packets::PLAY_SET_ENTITY_DATA_S2C_ID => {
                 let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
-                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 1 });
+                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 1, potion: None });
             }
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-                assert_eq!(c.slots[37], packets::Slot { count: 63, item_id: 1 });
+                assert_eq!(c.slots[37], packets::Slot { count: 63, item_id: 1, potion: None });
                 assert_eq!(c.carried, packets::Slot::empty());
                 break;
             }
@@ -308,7 +308,7 @@ async fn container_throw_single_all_and_cursor_noop() {
             }
             packets::PLAY_SET_ENTITY_DATA_S2C_ID => {
                 let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
-                assert_eq!(data.slot, packets::Slot { count: 63, item_id: 1 });
+                assert_eq!(data.slot, packets::Slot { count: 63, item_id: 1, potion: None });
             }
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
@@ -411,7 +411,7 @@ async fn broadcast_block_update_reaches_viewer_but_ack_only_to_actor() {
             packets::PLAY_SPAWN_ENTITY_S2C_ID => saw_spawn = true,
             packets::PLAY_SET_ENTITY_DATA_S2C_ID => {
                 let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
-                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 55 });
+                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 55, potion: None });
                 saw_data = true;
             }
             packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID => {
@@ -516,12 +516,12 @@ async fn broadcast_thrown_drop_spawns_for_viewer_and_pickup_removes() {
             }
             packets::PLAY_SET_ENTITY_DATA_S2C_ID => {
                 let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
-                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 1 });
+                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 1, potion: None });
                 saw_data = true;
             }
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-                assert_eq!(c.slots[36], packets::Slot { count: 63, item_id: 1 });
+                assert_eq!(c.slots[36], packets::Slot { count: 63, item_id: 1, potion: None });
                 saw_content = true;
             }
             packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID => {
@@ -742,7 +742,7 @@ async fn plant_wheat_seed_grows_and_harvest_drops_wheat_and_seeds() {
     assert_eq!(id, packets::PLAY_SET_CONTAINER_SLOT_S2C_ID, "planting must consume 1 seed");
     let (slot_pkt, _) = packets::SetContainerSlot::decode_body(&payload).unwrap();
     assert_eq!(slot_pkt.slot, 37);
-    assert_eq!(slot_pkt.data, packets::Slot { count: 2, item_id: 1065 });
+    assert_eq!(slot_pkt.data, packets::Slot { count: 2, item_id: 1065, potion: None });
     match next_event(&rx).await {
         PlayEvent::BlockEdit { old_id: 0, new_id: 6867, .. } => {}
         other => panic!("expected plant block edit event, got {other:?}"),
@@ -801,7 +801,7 @@ async fn plant_wheat_seed_grows_and_harvest_drops_wheat_and_seeds() {
         assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
         let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
         assert_eq!(data.entity_id, spawned.entity_id);
-        assert_eq!(data.slot, packets::Slot { count: w.count, item_id: w.item_id });
+        assert_eq!(data.slot, packets::Slot { count: w.count, item_id: w.item_id, potion: None });
     }
     assert_eq!(mutable.get(gx, gy + 1, gz), 0);
     assert_eq!(drops.crop_count(), 0, "dug wheat must leave growth tracking");
@@ -1020,7 +1020,7 @@ async fn placed_cobblestone_stays_and_dig_returns_cobble() {
     assert_eq!(slot_pkt.slot, 37);
     assert_eq!(
         slot_pkt.data,
-        packets::Slot { count: 1, item_id: mc_world::drops::ITEM_COBBLESTONE }
+        packets::Slot { count: 1, item_id: mc_world::drops::ITEM_COBBLESTONE, potion: None }
     );
     match next_event(&rx).await {
         PlayEvent::BlockEdit { old_id: 0, new_id: 14, .. } => {}
@@ -1123,7 +1123,7 @@ async fn placed_oak_planks_consume_and_dig_returns_air() {
     assert_eq!(slot_pkt.slot, 37);
     assert_eq!(
         slot_pkt.data,
-        packets::Slot { count: 3, item_id: mc_world::drops::ITEM_OAK_PLANKS }
+        packets::Slot { count: 3, item_id: mc_world::drops::ITEM_OAK_PLANKS, potion: None }
     );
     match next_event(&rx).await {
         PlayEvent::BlockEdit { old_id: 0, new_id: 15, .. } => {}
@@ -1306,7 +1306,7 @@ async fn plant_oak_sapling_grows_into_small_oak_and_trunk_drops_log() {
     assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
     let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
     assert_eq!(data.entity_id, spawned.entity_id);
-    assert_eq!(data.slot, packets::Slot { count: 1, item_id: 163 });
+    assert_eq!(data.slot, packets::Slot { count: 1, item_id: 163, potion: None });
     assert_eq!(mutable.get(sx, sy, sz), 0);
 
     drop(s);
@@ -1963,7 +1963,7 @@ async fn p27_leaves_decay_after_trunk_removed() {
                 let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
                 assert_eq!(
                     data.slot,
-                    packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_LOG },
+                    packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_LOG, potion: None },
                     "dug trunk must drop its log"
                 );
                 saw_data = true;
@@ -2103,12 +2103,12 @@ async fn throw_with_look_flies_forward_with_velocity() {
             }
             packets::PLAY_SET_ENTITY_DATA_S2C_ID => {
                 let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
-                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 1 });
+                assert_eq!(data.slot, packets::Slot { count: 1, item_id: 1, potion: None });
                 saw_data = true;
             }
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-                assert_eq!(c.slots[36], packets::Slot { count: 63, item_id: 1 });
+                assert_eq!(c.slots[36], packets::Slot { count: 63, item_id: 1, potion: None });
                 assert_eq!(c.carried, packets::Slot::empty());
                 saw_content = true;
             }

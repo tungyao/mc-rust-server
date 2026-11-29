@@ -72,7 +72,7 @@ pub(crate) async fn send_spawn<S: AsyncRead + AsyncWrite + Unpin>(
     let mut body = Vec::new();
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id },
+        slot: packets::Slot { count, item_id, potion: None },
     }
     .encode_body(&mut body);
     write_packet_any(stream, packets::PLAY_SET_ENTITY_DATA_S2C_ID, &body, opts.threshold).await?;
@@ -94,7 +94,7 @@ pub(crate) async fn send_data<S: AsyncRead + AsyncWrite + Unpin>(
     let mut body = Vec::new();
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id },
+        slot: packets::Slot { count, item_id, potion: None },
     }
     .encode_body(&mut body);
     write_packet_any(stream, packets::PLAY_SET_ENTITY_DATA_S2C_ID, &body, opts.threshold).await
@@ -236,7 +236,7 @@ pub(crate) fn broadcast_entity_to_viewers(
     let mut dbody = Vec::new();
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id },
+        slot: packets::Slot { count, item_id, potion: None },
     }
     .encode_body(&mut dbody);
     for viewer in viewers {
@@ -779,7 +779,7 @@ mod tests {
         let (content, _) = packets::SetContainerContent::decode_body(&body).unwrap();
         assert_eq!(content.window_id, packets::PLAYER_INVENTORY_WINDOW_ID);
         assert_eq!(content.slots.len(), packets::PLAYER_INVENTORY_SLOT_COUNT);
-        assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1 });
+        assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1, potion: None });
         assert_eq!(content.carried, packets::Slot::empty());
         // 加 cobble 后重组包：新包体含新增物，且 state_id 单调递增。
         let cobble = mc_world::drops::ITEM_COBBLESTONE;

@@ -120,9 +120,12 @@ pub struct SmithSession {
 }
 
 /// P69 酿造会话：右键酿造台后按连接登记；3 瓶 + 试剂 + 燃料。
-/// 瓶内药水类型是 potion_contents 组分（Slot 无 component 口径），按槽跟踪
-/// （新放入记 water 默认，见 HANDOFF §5.58）；进度由全服唯一 ticker 推进。
-/// **MVP**：只存内存会话（不写存档），断线即丢。
+/// 瓶内药水类型是 potion_contents 组分（B返工起随 Slot 发包，
+/// `mc_protocol::packets::Slot::potion` = vanilla `minecraft:potion` holder id，
+/// 映射见 `mc_world::brewing::{potion_holder_id,potion_index_from_holder}`），
+/// 服务端仍按槽跟踪（新放入记 water 默认，见 HANDOFF §5.62）；进度由全服唯一
+/// ticker 推进。
+/// **MVP**：只存内存会话（不写存档），断线经 session_persist 落盘恢复。
 #[derive(Debug, Clone)]
 pub struct BrewSession {
     pub x: i32,
@@ -132,7 +135,11 @@ pub struct BrewSession {
     pub bottles: [Option<(i32, i32, usize)>; 3],
     pub reagent: Option<(i32, i32)>,
     pub fuel: Option<(i32, i32)>,
-    /// 剩余 ticks（0=空闲；data0），总量（data2）。
+    /// 光标上瓶子的类型 sidecar（取瓶/换瓶保类型用；背包槽无组分存储，
+    /// 进背包即丢，见 HANDOFF §5.62）：`(物品, potion 下标)`，光标物品不符即清。
+    pub cursor_potion: Option<(i32, usize)>,
+    /// 剩余 ticks（0=空闲/待启动；暂停时保持冻结值，来料续跑，见 tick_brewing），
+    /// 总量（data2）。
     pub remaining: i32,
     pub total: i32,
     /// 燃料剩余用量（data1）与总量（data3，1 烈焰粉=20）。
@@ -662,7 +669,8 @@ impl DropState {
     /// 锁顺序恒为 brew → inventory → hub 克隆，连接侧同序，绝不反序。
     /// 口径（jar `BrewingStandBlockEntity.serverTick` 真值）：
     /// 400 ticks/轮；1 烈焰粉 = 20 次酿造（每次耗 1 用量 + 1 试剂）；
-    /// 瓶子原位转化（数量保留）；中途断料/断燃料则进度清零重来。
+    /// 瓶子原位转化（数量保留）；B返工起中途断料/断燃料时进度暂停不归零
+    /// （`remaining` 冻结，来料续跑；旧归零口径见 HANDOFF §5.58）。
     pub(crate) fn tick_brewing(&self) {
         use mc_world::brewing as B;
         let blaze = mc_registry::item_id("minecraft:blaze_powder").unwrap_or(0) as i32;
@@ -725,8 +733,9 @@ impl DropState {
                         slots_dirty = true;
                     }
                 } else if s.remaining > 0 {
-                    // 断料/断燃料/无命中：进度清零（MVP 口径，见 HANDOFF §5.58）。
-                    s.remaining = 0;
+                    // B返工：断料/断燃料/无命中时暂停不归零（remaining 冻结，来料续跑；
+                    // P70 persist 的 remaining/total 口径不变，见 HANDOFF §5.62）。
+                    // 注意：暂停期间数据无变化，不会产生脏推送（见下面的 last_data 比较）。
                 }
                 let now = [s.remaining, s.fuel_uses, s.total, s.fuel_total];
                 if slots_dirty || now != s.last_data {

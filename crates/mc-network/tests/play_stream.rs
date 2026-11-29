@@ -465,7 +465,7 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
     let (content, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
     assert_eq!(content.window_id, 0);
     assert_eq!(content.slots.len(), 46);
-    assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1 });
+    assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1, potion: None });
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
     let (fx, fy, fz) = (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5);
@@ -499,7 +499,7 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
     assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
     let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
     assert_eq!(data.entity_id, drop_id);
-    assert_eq!(data.slot, packets::Slot { count: 1, item_id: 55 }, "grass must drop dirt");
+    assert_eq!(data.slot, packets::Slot { count: 1, item_id: 55, potion: None }, "grass must drop dirt");
     match next_event(&rx).await {
         PlayEvent::BlockEdit { old_id: 9, new_id: 0, .. } => {}
         other => panic!("expected block edit event, got {other:?}"),
@@ -527,7 +527,7 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
                 assert_eq!(c.slots.len(), 46);
-                let dirt: i32 = c.slots.iter().filter(|s| **s == packets::Slot { count: 1, item_id: 55 }).count() as i32;
+                let dirt: i32 = c.slots.iter().filter(|s| **s == packets::Slot { count: 1, item_id: 55, potion: None }).count() as i32;
                 assert_eq!(dirt, 1, "picked dirt must appear exactly once, got {c:?}");
                 saw_content = true;
             }
@@ -576,7 +576,7 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
     assert_eq!(id, packets::PLAY_SET_CONTAINER_SLOT_S2C_ID, "place must sync the held slot");
     let (slot_pkt, _) = packets::SetContainerSlot::decode_body(&payload).unwrap();
     assert_eq!(slot_pkt.slot, 36);
-    assert_eq!(slot_pkt.data, packets::Slot { count: 63, item_id: 1 });
+    assert_eq!(slot_pkt.data, packets::Slot { count: 63, item_id: 1, potion: None });
     match next_event(&rx).await {
         PlayEvent::BlockEdit { old_id: 0, new_id: 1, .. } => {}
         other => panic!("expected block edit event, got {other:?}"),
@@ -627,7 +627,7 @@ async fn dig_ore_spawns_xp_orb_pickup_syncs_and_survives_reconnect() {
     let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
     let (content, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-    assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1 });
+    assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1, potion: None });
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
     let (fx, fy, fz) = (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5);
@@ -873,7 +873,7 @@ async fn drop_pickup_works_on_busy_connection() {
             }
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-                assert!(c.slots.iter().any(|sl| *sl == packets::Slot { count: 1, item_id: 55 }));
+                assert!(c.slots.iter().any(|sl| *sl == packets::Slot { count: 1, item_id: 55, potion: None }));
                 saw_content = true;
             }
             other => panic!("unexpected packet {other:#04x} on busy connection"),
@@ -1022,7 +1022,7 @@ async fn drag_then_place_uses_held_block() {
         let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
         if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
             let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-            if c.slots.get(37) == Some(&packets::Slot { count: 1, item_id: 55 }) {
+            if c.slots.get(37) == Some(&packets::Slot { count: 1, item_id: 55, potion: None }) {
                 saw_dirt_content = true;
                 break;
             }
@@ -1040,10 +1040,10 @@ async fn drag_then_place_uses_held_block() {
         assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, "click must full-sync");
         let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
         if slot == 37 {
-            assert_eq!(c.carried, packets::Slot { count: 1, item_id: 55 }, "pickup must lift to cursor");
+            assert_eq!(c.carried, packets::Slot { count: 1, item_id: 55, potion: None }, "pickup must lift to cursor");
             assert_eq!(c.slots[37], packets::Slot::empty());
         } else {
-            assert_eq!(c.slots[40], packets::Slot { count: 1, item_id: 55 }, "drop must land in 40");
+            assert_eq!(c.slots[40], packets::Slot { count: 1, item_id: 55, potion: None }, "drop must land in 40");
             assert_eq!(c.carried, packets::Slot::empty());
         }
     }

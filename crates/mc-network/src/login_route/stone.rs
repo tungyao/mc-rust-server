@@ -34,12 +34,12 @@ pub fn build_stone_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
         ds.with_inventory(conn, |inv| (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state()))?;
     let mut window_slots = vec![packets::Slot::empty(); 38];
     window_slots[stonecutting::INPUT_SLOT as usize] = match session.input {
-        Some((id, count)) => packets::Slot { item_id: id, count },
+        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
         None => packets::Slot::empty(),
     };
     window_slots[stonecutting::RESULT_SLOT as usize] =
         match selected_result(session.input, session.selected) {
-            Some((id, count)) => packets::Slot { item_id: id, count },
+            Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
             None => packets::Slot::empty(),
         };
     for w in stonecutting::INV_BEGIN..=stonecutting::INV_END {

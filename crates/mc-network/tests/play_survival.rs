@@ -89,7 +89,7 @@ async fn craft_oak_planks_then_sticks_in_2x2_grid() {
     let mut s = login_and_join(addr, "Crafter", 2).await;
 
     let c = read_content(&mut s).await;
-    assert_eq!(c.slots[9], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_LOG });
+    assert_eq!(c.slots[9], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_LOG, potion: None });
 
     // 原木 9 → 合成格 1 → 点结果槽 → 4 木板进光标。
     send_click(&mut s, 1, 9, 0, 0).await;
@@ -97,10 +97,10 @@ async fn craft_oak_planks_then_sticks_in_2x2_grid() {
     assert_eq!(c.carried.item_id, mc_world::drops::ITEM_OAK_LOG);
     send_click(&mut s, 2, 1, 0, 0).await;
     let c = read_content(&mut s).await;
-    assert_eq!(c.slots[1], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_LOG });
+    assert_eq!(c.slots[1], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_LOG, potion: None });
     send_click(&mut s, 3, 0, 0, 0).await;
     let c = read_content(&mut s).await;
-    assert_eq!(c.carried, packets::Slot { count: 4, item_id: mc_world::drops::ITEM_OAK_PLANKS });
+    assert_eq!(c.carried, packets::Slot { count: 4, item_id: mc_world::drops::ITEM_OAK_PLANKS, potion: None });
     assert_eq!(c.slots[1], packets::Slot::empty(), "inputs must be consumed");
 
     // 把 4 木板放回主包，再每次右键放 1 个到格 1/3（左列竖摆）→ 2 木板 → 4 木棍。
@@ -113,14 +113,14 @@ async fn craft_oak_planks_then_sticks_in_2x2_grid() {
     let _ = read_content(&mut s).await;
     send_click(&mut s, 7, 3, 1, 0).await;
     let c = read_content(&mut s).await;
-    assert_eq!(c.slots[1], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_PLANKS });
-    assert_eq!(c.slots[3], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_PLANKS });
+    assert_eq!(c.slots[1], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_PLANKS, potion: None });
+    assert_eq!(c.slots[3], packets::Slot { count: 1, item_id: mc_world::drops::ITEM_OAK_PLANKS, potion: None });
     // 光标还剩 2 木板（与结果不同物）：先放回主包，再点结果槽取木棍。
     send_click(&mut s, 8, 9, 0, 0).await;
     let _ = read_content(&mut s).await;
     send_click(&mut s, 9, 0, 0, 0).await;
     let c = read_content(&mut s).await;
-    assert_eq!(c.carried, packets::Slot { count: 4, item_id: mc_world::drops::ITEM_STICK });
+    assert_eq!(c.carried, packets::Slot { count: 4, item_id: mc_world::drops::ITEM_STICK, potion: None });
     assert_eq!(c.slots[1], packets::Slot::empty());
     assert_eq!(c.slots[3], packets::Slot::empty());
     drop(s);

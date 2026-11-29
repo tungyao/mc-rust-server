@@ -160,11 +160,11 @@ async fn gui_enabled_place_open_screen_content_and_authoritative_clicks() {
     let c = read_content_window(&mut s, window).await;
     assert_eq!(
         c.slots[1],
-        packets::Slot { item_id: mc_world::drops::ITEM_OAK_PLANKS, count: 1 }
+        packets::Slot { item_id: mc_world::drops::ITEM_OAK_PLANKS, count: 1, potion: None }
     );
     assert_eq!(
         c.slots[4],
-        packets::Slot { item_id: mc_world::drops::ITEM_OAK_PLANKS, count: 1 }
+        packets::Slot { item_id: mc_world::drops::ITEM_OAK_PLANKS, count: 1, potion: None }
     );
     send_click(&mut s, window, 5, 0, 0, packets::CLICK_PICKUP).await;
     let c = read_content_window(&mut s, window).await;
@@ -232,8 +232,8 @@ async fn workbench_drag_paint_distributes_over_socket() {
     send_click(&mut s, window, 5, 0, 2, qc).await;
     let c = read_content_window(&mut s, window).await;
     assert_eq!(c.carried, packets::Slot::empty(), "cursor must be empty after even split");
-    assert_eq!(c.slots[1], packets::Slot { item_id: planks, count: 5 });
-    assert_eq!(c.slots[2], packets::Slot { item_id: planks, count: 5 });
+    assert_eq!(c.slots[1], packets::Slot { item_id: planks, count: 5, potion: None });
+    assert_eq!(c.slots[2], packets::Slot { item_id: planks, count: 5, potion: None });
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

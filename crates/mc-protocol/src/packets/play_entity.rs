@@ -136,21 +136,39 @@ fn write_uuid(v: u128, out: &mut Vec<u8>) {
 }
 
 // ---------------------------------------------------------------------------
-// Slot（背包/实体元数据）：只支持空与无 component 的普通物品。
-// 线格式：count VarInt；count=0 时结束；否则 item_id VarInt + add数 VarInt +
-// remove数 VarInt（普通物品均为 0）。带 component 的物品解码时报错，避免错位整条流。
+// Slot（背包/实体元数据）：空，或无 component 的普通物品，或带
+// potion_contents 组分的药水瓶（B返工真值路线）。
+// 线格式（jar 26.3 `ItemStack$1` + `DataComponentPatch$3` + `PotionContents`
+// STREAM_CODEC 反编译真值，见 HANDOFF §5.62）：count VarInt；count<=0 时结束；
+// 否则 item_id VarInt + add数 VarInt + remove数 VarInt；add 条目逐个为
+// 组分类型 VarInt + 载荷（无长度前缀，组分 codec 自定界）。
+// potion_contents（`DataComponents` clinit 注册顺序第 53 个，网络 id 53）：
+// 载荷 = potion是否在位 u8 + 在位时 holder VarInt（`minecraft:potion` 注册表
+// `PotionIds` 顺序：water=0 … infested=45）+ customColor是否在位 u8（本服永 0）
+// + customEffects 个数 VarInt（本服永 0）+ customName是否在位 u8（本服永 0）。
+// 解码：(0,0) 为无组分旧包（兼容）；(1,0)+53+本服形状载荷为新包；其它非零组合
+// 仍报错（载荷非自定界，跳不过，报错不断流错位，沿用旧口径）。
+// `potion` 字段语义：`minecraft:potion` holder id（非本服 POTIONS 下标，
+// 映射见 `mc_world::brewing::{potion_holder_id,potion_index_from_holder}`）。
 // ---------------------------------------------------------------------------
 
-/// 普通物品栈（无 data component）。
+/// potion_contents 组分的线格式类型号（jar 真值：
+/// `DataComponents.<clinit>` 注册顺序 CUSTOM_DATA=0 … POTION_CONTENTS=53，
+/// `DataComponentType.STREAM_CODEC` 即该注册表 VarInt id，见 HANDOFF §5.62）。
+pub const POTION_CONTENTS_COMPONENT: i32 = 53;
+
+/// 普通物品栈；药水瓶可带 `potion` 类型（`None` = 无组分）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Slot {
     pub count: i32,
     pub item_id: i32,
+    /// `minecraft:potion` holder id（`Some` 时按 potion_contents 组分发包）。
+    pub potion: Option<u32>,
 }
 
 impl Slot {
     pub fn empty() -> Self {
-        Self { count: 0, item_id: 0 }
+        Self { count: 0, item_id: 0, potion: None }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -163,8 +181,23 @@ impl Slot {
             return;
         }
         write_varint(self.item_id, out);
-        write_varint(0, out);
-        write_varint(0, out);
+        match self.potion {
+            None => {
+                write_varint(0, out);
+                write_varint(0, out);
+            }
+            Some(holder) => {
+                // add=1/remove=0 + 组分 53 + 载荷（本服只发朴素类型）。
+                write_varint(1, out);
+                write_varint(0, out);
+                write_varint(POTION_CONTENTS_COMPONENT, out);
+                out.push(1); // potion 在位
+                write_varint(holder as i32, out);
+                out.push(0); // 无 customColor
+                write_varint(0, out); // customEffects 空
+                out.push(0); // 无 customName
+            }
+        }
     }
 
     pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
@@ -180,10 +213,41 @@ impl Slot {
         off += n;
         let (remove, n) = read_varint(&buf[off..])?;
         off += n;
-        if add != 0 || remove != 0 {
-            return Err(ProtocolError::UnexpectedEof);
+        if add == 0 && remove == 0 {
+            return Ok((Self { count, item_id, potion: None }, off));
         }
-        Ok((Self { count, item_id }, off))
+        if add == 1 && remove == 0 {
+            let (comp, n) = read_varint(&buf[off..])?;
+            off += n;
+            if comp != POTION_CONTENTS_COMPONENT {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            // 只接受本服发送的朴素形状（见 encode_body），其它直接报错。
+            if buf.len() < off + 1 || buf[off] != 1 {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            off += 1;
+            let (holder, n) = read_varint(&buf[off..])?;
+            off += n;
+            if holder < 0 {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            if buf.len() < off + 1 || buf[off] != 0 {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            off += 1;
+            let (neff, n) = read_varint(&buf[off..])?;
+            off += n;
+            if neff != 0 {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            if buf.len() < off + 1 || buf[off] != 0 {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            off += 1;
+            return Ok((Self { count, item_id, potion: Some(holder as u32) }, off));
+        }
+        Err(ProtocolError::UnexpectedEof)
     }
 }
 
@@ -1461,13 +1525,20 @@ mod tests {
         assert_eq!(b, vec![0]);
         assert_eq!(Slot::decode_body(&b).unwrap().0, e);
 
-        let s = Slot { count: 3, item_id: 55 };
+        let s = Slot { count: 3, item_id: 55, potion: None };
         let mut b = Vec::new();
         s.encode_body(&mut b);
         let (got, used) = Slot::decode_body(&b).unwrap();
         assert_eq!(used, b.len());
         assert_eq!(got, s);
-        // 带 component 的拒绝（避免错位流）。
+        // 旧包（add=0/remove=0）解码为无组分。
+        let mut old = Vec::new();
+        write_varint(1, &mut old);
+        write_varint(55, &mut old);
+        write_varint(0, &mut old);
+        write_varint(0, &mut old);
+        assert_eq!(Slot::decode_body(&old).unwrap().0, Slot { count: 1, item_id: 55, potion: None });
+        // 未知组分仍拒绝（避免错位流）。
         let mut bad = Vec::new();
         write_varint(1, &mut bad);
         write_varint(55, &mut bad);
@@ -1475,6 +1546,64 @@ mod tests {
         write_varint(0, &mut bad);
         assert!(Slot::decode_body(&bad).is_err());
         assert!(Slot::decode_body(&[]).is_err());
+    }
+
+    #[test]
+    fn slot_potion_contents_truth_bytes() {
+        // B返工真值（jar 26.3，见 HANDOFF §5.62）：组分 id 53，
+        // 载荷 = 01 holder 00 00 00；holder 为 `minecraft:potion` 注册表 id
+        //（water=0/mundane=1/thick=2/awkward=3/strength=34）。
+        // 水瓶（item 1271）：count 01 | item 1271 | add 01 rem 00 | comp 53 | 01 00 00 00 00。
+        let s = Slot { count: 1, item_id: 1271, potion: Some(0) };
+        let mut b = Vec::new();
+        s.encode_body(&mut b);
+        assert_eq!(b, vec![1, 247, 9, 1, 0, 53, 1, 0, 0, 0, 0]);
+        let (got, used) = Slot::decode_body(&b).unwrap();
+        assert_eq!(used, b.len());
+        assert_eq!(got, s);
+        // 粗制药水（holder 3）：载荷 01 03 00 00 00。
+        let t = Slot { count: 1, item_id: 1271, potion: Some(3) };
+        let mut tb = Vec::new();
+        t.encode_body(&mut tb);
+        assert_eq!(tb, vec![1, 247, 9, 1, 0, 53, 1, 3, 0, 0, 0]);
+        assert_eq!(Slot::decode_body(&tb).unwrap().0, t);
+        // 力量（holder 34，喷溅瓶 item 1442）：载荷 01 22 00 00 00。
+        let u = Slot { count: 1, item_id: 1442, potion: Some(34) };
+        let mut ub = Vec::new();
+        u.encode_body(&mut ub);
+        assert_eq!(ub, vec![1, 162, 11, 1, 0, 53, 1, 34, 0, 0, 0]);
+        assert_eq!(Slot::decode_body(&ub).unwrap().0, u);
+        // 玻璃瓶（item 1270）无组分：旧形状逐字节不变。
+        let g = Slot { count: 1, item_id: 1270, potion: None };
+        let mut gb = Vec::new();
+        g.encode_body(&mut gb);
+        assert_eq!(gb, vec![1, 246, 9, 0, 0]);
+        // add=2 / remove!=0 / 非朴素载荷一律拒绝。
+        let mut bad_add = Vec::new();
+        write_varint(1, &mut bad_add);
+        write_varint(1442, &mut bad_add);
+        write_varint(2, &mut bad_add);
+        write_varint(0, &mut bad_add);
+        write_varint(POTION_CONTENTS_COMPONENT, &mut bad_add);
+        write_varint(27, &mut bad_add);
+        assert!(Slot::decode_body(&bad_add).is_err());
+        let mut bad_rm = Vec::new();
+        write_varint(1, &mut bad_rm);
+        write_varint(1271, &mut bad_rm);
+        write_varint(1, &mut bad_rm);
+        write_varint(1, &mut bad_rm);
+        write_varint(POTION_CONTENTS_COMPONENT, &mut bad_rm);
+        write_varint(0, &mut bad_rm);
+        assert!(Slot::decode_body(&bad_rm).is_err());
+        // 自造旧常量 777 已死：按 777 解码必须失败（香草真值优先）。
+        let mut fake = Vec::new();
+        write_varint(1, &mut fake);
+        write_varint(1271, &mut fake);
+        write_varint(1, &mut fake);
+        write_varint(0, &mut fake);
+        write_varint(777, &mut fake);
+        write_varint(0, &mut fake);
+        assert!(Slot::decode_body(&fake).is_err());
     }
 
     #[test]
@@ -1537,7 +1666,7 @@ mod tests {
 
     #[test]
     fn entity_data_metadata_roundtrip() {
-        let v = ItemEntityData { entity_id: 1001, slot: Slot { count: 1, item_id: 55 } };
+        let v = ItemEntityData { entity_id: 1001, slot: Slot { count: 1, item_id: 55, potion: None } };
         let mut body = Vec::new();
         v.encode_body(&mut body);
         let (got, used) = ItemEntityData::decode_body(&body).unwrap();
@@ -1635,8 +1764,8 @@ mod tests {
     #[test]
     fn container_content_and_slot_roundtrip() {
         let mut slots = vec![Slot::empty(); PLAYER_INVENTORY_SLOT_COUNT];
-        slots[36] = Slot { count: 64, item_id: 1 };
-        slots[9] = Slot { count: 3, item_id: 55 };
+        slots[36] = Slot { count: 64, item_id: 1, potion: None };
+        slots[9] = Slot { count: 3, item_id: 55, potion: None };
         let v =
             SetContainerContent { window_id: 0, state_id: 5, slots: slots.clone(), carried: Slot::empty() };
         let mut body = Vec::new();
@@ -1651,7 +1780,7 @@ mod tests {
         let (id, _) = decode_packet_id(&pkt[n..]).unwrap();
         assert_eq!(id, PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
-        let s = SetContainerSlot { window_id: 0, state_id: 6, slot: 36, data: Slot { count: 63, item_id: 1 } };
+        let s = SetContainerSlot { window_id: 0, state_id: 6, slot: 36, data: Slot { count: 63, item_id: 1, potion: None } };
         let mut b2 = Vec::new();
         s.encode_body(&mut b2);
         let (got2, used2) = SetContainerSlot::decode_body(&b2).unwrap();

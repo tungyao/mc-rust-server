@@ -326,12 +326,14 @@ impl PlayerInventory {
             Some(recipe) => mc_protocol::packets::Slot {
                 item_id: recipe.result.0,
                 count: recipe.result.1,
+                potion: None,
             },
             // P69：结果槽显示同样回落特殊分支（与 craft_result 一致）。
             None => match crate::special::match_special(&grid) {
                 Some(hit) => mc_protocol::packets::Slot {
                     item_id: hit.output.0,
                     count: hit.output.1,
+                    potion: None,
                 },
                 None => mc_protocol::packets::Slot::empty(),
             },
@@ -972,7 +974,7 @@ impl PlayerInventory {
         self.slots
             .iter()
             .map(|s| match s {
-                Some((id, c)) => mc_protocol::packets::Slot { count: *c, item_id: *id },
+                Some((id, c)) => mc_protocol::packets::Slot { count: *c, item_id: *id, potion: None },
                 None => mc_protocol::packets::Slot::empty(),
             })
             .collect()
@@ -980,7 +982,7 @@ impl PlayerInventory {
 
     pub fn protocol_slot(&self, idx: usize) -> mc_protocol::packets::Slot {
         match self.get(idx) {
-            Some((id, c)) => mc_protocol::packets::Slot { count: c, item_id: id },
+            Some((id, c)) => mc_protocol::packets::Slot { count: c, item_id: id, potion: None },
             None => mc_protocol::packets::Slot::empty(),
         }
     }
@@ -988,7 +990,7 @@ impl PlayerInventory {
     /// 鼠标手持同步槽（Content carried 用）。
     pub fn cursor_slot(&self) -> mc_protocol::packets::Slot {
         match self.cursor {
-            Some((id, c)) => mc_protocol::packets::Slot { count: c, item_id: id },
+            Some((id, c)) => mc_protocol::packets::Slot { count: c, item_id: id, potion: None },
             None => mc_protocol::packets::Slot::empty(),
         }
     }
@@ -1693,7 +1695,7 @@ mod tests {
         inv.slots[2] = Some((sword, 1));
         // Result slot shows the special output.
         let slot = inv.craft_result_protocol_slot();
-        assert_eq!(slot, mc_protocol::packets::Slot { item_id: sword, count: 1 });
+        assert_eq!(slot, mc_protocol::packets::Slot { item_id: sword, count: 1, potion: None });
         // Take: grid clears, cursor holds the product.
         assert_eq!(inv.craft_result(0), Some((sword, 1)));
         assert_eq!(inv.get(1), None);

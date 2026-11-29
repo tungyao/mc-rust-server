@@ -236,7 +236,7 @@ impl DropState {
             let mut data_body = Vec::new();
             packets::ItemEntityData {
                 entity_id: id,
-                slot: packets::Slot { count, item_id },
+                slot: packets::Slot { count, item_id, potion: None },
             }
             .encode_body(&mut data_body);
             if let Some(hub) = hub.as_ref() {

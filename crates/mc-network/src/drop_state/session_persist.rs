@@ -279,7 +279,8 @@ fn decode_brew(b: &[u8]) -> Option<BrewSession> {
             } else {
                 mc_world::brewing::default_potion()
             };
-            *slot = Some((id, count, pot));
+            // 瓶槽上限 1；旧档（MVP 可堆叠）读到多瓶时钳为 1，不断会话。
+            *slot = Some((id, count.min(mc_world::brewing::BOTTLE_SLOT_MAX), pot));
         }
     }
     let (reagent, fuel) = (r.slot()?, r.slot()?);
@@ -291,6 +292,8 @@ fn decode_brew(b: &[u8]) -> Option<BrewSession> {
         bottles,
         reagent,
         fuel,
+        // 光标 sidecar 不落盘（光标断线即收回背包）：恢复后无残留。
+        cursor_potion: None,
         remaining: remaining.max(0),
         total: total.max(1),
         fuel_uses: fuel_uses.max(0),
@@ -828,6 +831,7 @@ impl DropState {
                     bottles: [None, None, None],
                     reagent: None,
                     fuel: None,
+                    cursor_potion: None,
                     remaining: 0,
                     total: mc_world::brewing::BREW_TICKS,
                     fuel_uses: 0,
@@ -1065,10 +1069,11 @@ mod tests {
         let water = mc_world::brewing::default_potion();
         let s = BrewSession {
             x: 1, y: 2, z: 3,
-            bottles: [Some((100, 2, water)), None, Some((101, 1, water))],
+            bottles: [Some((100, 1, water)), None, Some((101, 1, water))],
             reagent: Some((200, 3)), fuel: Some((201, 1)),
             remaining: 399, total: 400, fuel_uses: 19, fuel_total: 20,
             last_data: [0, 0, 0, 0],
+            cursor_potion: None,
         };
         let d = decode_brew(&encode_brew(&s, 9)).unwrap();
         assert_eq!(d.bottles, s.bottles);
@@ -1080,7 +1085,12 @@ mod tests {
         v[32] = 0xFF;
         v[33] = 0xFF;
         let d2 = decode_brew(&v).unwrap();
-        assert_eq!(d2.bottles[0], Some((100, 2, water)));
+        assert_eq!(d2.bottles[0], Some((100, 1, water)));
+        // 旧档多瓶（MVP 可堆叠）读回钳为 1，不断会话。
+        let mut old = s.clone();
+        old.bottles[0] = Some((100, 5, water));
+        let d3 = decode_brew(&encode_brew(&old, 9)).unwrap();
+        assert_eq!(d3.bottles[0], Some((100, 1, water)));
     }
 
     #[test]

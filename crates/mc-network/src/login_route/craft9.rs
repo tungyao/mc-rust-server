@@ -723,15 +723,15 @@ pub fn build_craft9_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
     // 权威算出并同步给客户端（原来恒发空，真实客户端看不到可点的结果）。
     // P69：vanilla 未命中时回落特殊分支（与 click_result 一致）。
     window_slots[CRAFT9_RESULT_SLOT as usize] = match crafting::match_recipe_9(session.grid) {
-        Some(recipe) => packets::Slot { item_id: recipe.result.0, count: recipe.result.1 },
+        Some(recipe) => packets::Slot { item_id: recipe.result.0, count: recipe.result.1, potion: None },
         None => match mc_world::special::match_special(&session.grid) {
-            Some(hit) => packets::Slot { item_id: hit.output.0, count: hit.output.1 },
+            Some(hit) => packets::Slot { item_id: hit.output.0, count: hit.output.1, potion: None },
             None => packets::Slot::empty(),
         },
     };
     for (i, stack) in session.grid.into_iter().enumerate() {
         window_slots[1 + i] = match stack {
-            Some((item_id, count)) => packets::Slot { item_id, count },
+            Some((item_id, count)) => packets::Slot { item_id, count, potion: None },
             None => packets::Slot::empty(),
         };
     }
@@ -758,13 +758,13 @@ pub fn build_result_slot_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
         .craft9_session(conn)
         .and_then(|session| crafting::match_recipe_9(session.grid))
     {
-        Some(recipe) => packets::Slot { item_id: recipe.result.0, count: recipe.result.1 },
+        Some(recipe) => packets::Slot { item_id: recipe.result.0, count: recipe.result.1, potion: None },
         // P69：结果槽单槽包同样回落特殊分支。
         None => match ds
             .craft9_session(conn)
             .and_then(|session| mc_world::special::match_special(&session.grid))
         {
-            Some(hit) => packets::Slot { item_id: hit.output.0, count: hit.output.1 },
+            Some(hit) => packets::Slot { item_id: hit.output.0, count: hit.output.1, potion: None },
             None => packets::Slot::empty(),
         },
     };
@@ -867,12 +867,12 @@ mod tests {
         assert_eq!(c.slots[1], packets::Slot::empty());
         assert_eq!(
             c.slots[10],
-            packets::Slot { item_id: mc_world::drops::ITEM_WHEAT, count: 7 },
+            packets::Slot { item_id: mc_world::drops::ITEM_WHEAT, count: 7, potion: None },
             "window slot 10 = inventory slot 9"
         );
         assert_eq!(
             c.slots[45],
-            packets::Slot { item_id: mc_world::drops::ITEM_STICK, count: 3 },
+            packets::Slot { item_id: mc_world::drops::ITEM_STICK, count: 3, potion: None },
             "window slot 45 = inventory slot 44 (hotbar)"
         );
         assert_eq!(ds.craft9_session(11).unwrap().x, 4);
@@ -1094,7 +1094,7 @@ mod tests {
         // 结果槽显示修好的 1 把（特殊分支）。
         let body = build_craft9_content_body(&ds, 31).expect("content");
         let (c, _) = packets::SetContainerContent::decode_body(&body).unwrap();
-        assert_eq!(c.slots[0], packets::Slot { item_id: sword, count: 1 });
+        assert_eq!(c.slots[0], packets::Slot { item_id: sword, count: 1, potion: None });
         // 取走：格清空，光标拿货（vanilla 形状不受影响：单剑不出结果已由 special 单测覆盖）。
         let click = packets::ContainerClick {
             container_id: CRAFT9_WINDOW_ID,

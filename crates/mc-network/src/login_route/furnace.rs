@@ -52,15 +52,15 @@ pub fn build_furnace_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> 
         ds.with_inventory(conn, |inv| (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state()))?;
     let mut window_slots = vec![packets::Slot::empty(); 39];
     window_slots[F::INPUT_SLOT as usize] = match session.input {
-        Some((id, count)) => packets::Slot { item_id: id, count },
+        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
         None => packets::Slot::empty(),
     };
     window_slots[F::FUEL_SLOT as usize] = match session.fuel {
-        Some((id, count)) => packets::Slot { item_id: id, count },
+        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
         None => packets::Slot::empty(),
     };
     window_slots[F::RESULT_SLOT as usize] = match session.result {
-        Some((id, count)) => packets::Slot { item_id: id, count },
+        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
         None => packets::Slot::empty(),
     };
     for w in F::INV_BEGIN..=F::INV_END {

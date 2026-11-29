@@ -81,8 +81,8 @@ async fn craft_torch_full_sync_and_inputs_consumed() {
     let mut s = login_and_join(addr, "TorchCrafter", 2).await;
 
     let c = read_content(&mut s).await;
-    assert_eq!(c.slots[9], packets::Slot { count: 2, item_id: coal });
-    assert_eq!(c.slots[10], packets::Slot { count: 5, item_id: stick });
+    assert_eq!(c.slots[9], packets::Slot { count: 2, item_id: coal, potion: None });
+    assert_eq!(c.slots[10], packets::Slot { count: 5, item_id: stick, potion: None });
 
     // 左列：煤放槽 1，棍放槽 3。
     send_click(&mut s, 1, 9, 0, 0).await;
@@ -93,15 +93,15 @@ async fn craft_torch_full_sync_and_inputs_consumed() {
     let _ = read_content(&mut s).await;
     send_click(&mut s, 4, 3, 0, 0).await;
     let c = read_content(&mut s).await;
-    assert_eq!(c.slots[1], packets::Slot { count: 2, item_id: coal });
-    assert_eq!(c.slots[3], packets::Slot { count: 5, item_id: stick });
+    assert_eq!(c.slots[1], packets::Slot { count: 2, item_id: coal, potion: None });
+    assert_eq!(c.slots[3], packets::Slot { count: 5, item_id: stick, potion: None });
 
     // 点结果槽：4 火把进光标，每格原料扣 1，全量同步回客户端。
     send_click(&mut s, 5, 0, 0, 0).await;
     let c = read_content(&mut s).await;
-    assert_eq!(c.carried, packets::Slot { count: r.result.1, item_id: r.result.0 });
-    assert_eq!(c.slots[1], packets::Slot { count: 1, item_id: coal }, "torch takes 1 coal");
-    assert_eq!(c.slots[3], packets::Slot { count: 4, item_id: stick }, "torch takes 1 stick");
+    assert_eq!(c.carried, packets::Slot { count: r.result.1, item_id: r.result.0, potion: None });
+    assert_eq!(c.slots[1], packets::Slot { count: 1, item_id: coal, potion: None }, "torch takes 1 coal");
+    assert_eq!(c.slots[3], packets::Slot { count: 4, item_id: stick, potion: None }, "torch takes 1 stick");
     assert_eq!(c.slots[9], packets::Slot::empty());
     assert_eq!(c.slots[10], packets::Slot::empty());
     drop(s);
@@ -140,7 +140,7 @@ async fn craft_book_full_sync_and_inputs_consumed() {
     // 点结果槽：书进光标，4 格全空。
     send_click(&mut s, 30, 0, 0, 0).await;
     let c = read_content(&mut s).await;
-    assert_eq!(c.carried, packets::Slot { count: 1, item_id: r.result.0 });
+    assert_eq!(c.carried, packets::Slot { count: 1, item_id: r.result.0, potion: None });
     assert_eq!(c.slots[1], packets::Slot::empty(), "book inputs consumed");
     assert_eq!(c.slots[2], packets::Slot::empty());
     assert_eq!(c.slots[3], packets::Slot::empty());

@@ -1464,6 +1464,88 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
   既有玩法口径（工作台 shape-aware），C 批 special 只是与之对齐，未改 vanilla 分支。
   ②map_clone 按件数（1+空图件数）整叠扣，jar 按槽计数（残留，玩法等价）。
   ③repair 非耐久物（2 泥土）亦合、banner 双空白亦复制——无组件下的放宽，文档化。
+### 5.62 P74 B返工酿造可见性真值版（potion_contents真id53+真载荷+真holder，brewing暂停续跑 PASS live）
+
+- 背景：被打回的B批用自造组分常量 `POTION_CONTENTS_COMPONENT=777` + 自造载荷
+  （POTIONS表下标直写），原版26.3客户端一解析即断线（§5.61原话），违反香草真值优先。
+  返工禁直接cherry-pick b-rework分支（`Slot`思路可参考，实现全部在main重写）。
+- 真值研究（jar `%APPDATA%/.minecraft/versions/26.3/26.3.jar`，sha256 4508d006…，
+  未混淆，javap直读；结论全部可复现）：
+  ①注册表回放拿不到id：`data/manifest.json` 的Configuration Registry Data只有32个
+  注册表（biome/chat_type/trim/…/block_state_provider），**没有
+  `minecraft:data_component_type`**，组分id只能取jar静态注册顺序。
+  ②组分id=53：`DataComponents` 122个 `DataComponentType` 字段，
+  `<clinit>`按声明顺序 `register("custom_data")…register("potion_contents")…`，
+  putstatic顺序与ldc注册名顺序一致，`potion_contents`是第53个（0-based；
+  `DataComponentType.STREAM_CODEC=ByteBufCodecs.registry(DATA_COMPONENT_TYPE)`即
+  VarInt注册表id，`DataComponentPatch$3`逐条 `type VarInt + 无长度前缀载荷`）。
+  ③Slot线格式（`ItemStack$1`+`DataComponentPatch$3`）：count VarInt（≤0结束）；
+  否则item VarInt + add VarInt + remove VarInt（普通物品0,0，旧包逐字节不变）；
+  add条目=组分id VarInt + 组分codec直写（自定界，无长度前缀）。
+  ④potion_contents载荷（`PotionContents.STREAM_CODEC`四元composite，
+  InvokeDynamic #17=`ByteBufCodecs.optional`已核对）：potion是否在位u8+在位时
+  holder VarInt（`Potion.STREAM_CODEC=holderRegistry(POTION)`）+ customColor是否在位u8
+  （本服永0；为1时后跟INT 4字节）+ customEffects个数VarInt（本服永0）+
+  customName是否在位u8（本服永0）。朴素瓶=`01 H 00 00 00`。
+  ⑤holder顺序≠POTIONS顺序：`PotionIds` clinit顺序 water=0/mundane=1/thick=2/
+  awkward=3/night_vision=4/long_night_vision=5/invisibility=6/…/luck=39/…/
+  wind_charged=42/weaving=43/oozing=44/infested=45（46个，bootstrap注册序一致）；
+  本服POTIONS字母序45项（缺luck，因jar配方无luck引用），holder换算经
+  `POTION_HOLDER_IDS`（gen_brewing.py内嵌`VANILLA_POTION_ORDER`生成，--check一致；
+  awkward→3/strength→34/water→0/infested→45，luck→None）。
+  ⑥物品id沿用items.json（Pumpkin提取表，瓶子glass1270/potion1271/splash1442/
+  lingering1445，真机收发不掉线已证；`Items`类声明顺序≠注册顺序，
+  铜系等443项不在Items字段内，故不从声明顺序反推id）。
+  ⑦燃料/玻璃瓶（`data/777/full/items.json` components全表核查）：1658物品中仅
+  `blaze_powder`带`minecraft:brewing_fuel`（按id收粉与组件口径等价）；
+  `potion_contents`默认值仅potion/splash_potion/lingering_potion/tipped_arrow四种，
+  玻璃瓶无（`carries_potion_contents`只含三种药水瓶，箭不在酿造口径内）。
+  ⑧瓶槽上限1（`BrewingStandMenu$PotionSlot.getMaxStackSize`字节码`iconst_1`）。
+- 实现（真组分路）：`Slot.potion: Option<u32>`语义为vanilla holder id（非POTIONS下标；
+  无组分瓶=None）；编码add=1/remove=0+53+朴素载荷，普通槽逐字节不变；
+  解码接受(0,0)旧包与本服形状新包，非朴素载荷/未知组分/777旧常量一律报错
+  （载荷非自定界，跳不过，报错不断流错位，沿用旧口径）。
+  服务端：瓶槽内容+光标（sidecar同物时）带组分；瓶槽上限1（SHIFT一次只进1瓶，
+  余数留包；合并no-op）；取瓶记sidecar、放回/交换同物恢复（类型跟瓶走，两侧互换；
+  光标栈>1交换拒绝，防超限）；背包无组分存储，进包即丢（残留①）；
+  tick断料/断燃料暂停不归零（remaining冻结，来料续跑；暂停期无脏推送）；
+  旧档读回钳1不断会话；luck等无映射holder解码→None（残留③）。
+  `Slot`加字段~90处构造点用编译器收口（正则`\bSlot\{`批量补`potion: None`，
+  逐个复核，`SetContainerSlot`零误伤；inventory两处尾逗号手修）。
+- bot+MCP断言：包层面`slot_potion_contents_truth_bytes`逐字节钉死
+  （水瓶`01 F7 09 01 00 35 01 00 00 00 00`=id53+holder0；awkward holder3；
+  strength holder34；玻璃瓶无组分旧形状；add=2/remove≠0/非朴素载荷/777常量全拒绝）；
+  `potion_holder_ids_match_jar_registry_order`钉死映射；
+  live brewing断言三瓶holders 0→3→34 + 中断料6s无prop0=0暂停 + 取放保类型
+  （`build_brewing_content_body`单测亦断言carried holder=3）。
+- 真机（新二进制，debug服先查后转正；干净world+MCP默认名为主，个别用新名隔离）：
+  `PASS brewing: place/open/fuel/pause/2x brew wart 7->6/blaze 1->0 holders 0->3->34 all live`、
+  `PASS stone: place/open/feed/select/take all live (in 64->3…/62x1)`与
+  `(in 4->3, out 62x1)`（两次：starter64与give4两版）、
+  `PASS furnace … xp 0->1->2`、`PASS smithing …`、
+  `PASS special: 2x2 repair 2 swords -> 1`、
+  `PASS session_persist: stone x64 exact + furnace iron conserved + resumed smelt`
+  （重跑过，见排查实录）；自检25565通+配方1185。
+  `cargo test --workspace --exclude mc-server`全绿（154+86+211+各集成套件；
+  p27并行抖动单跑复核过；mc-server.exe被live服锁住故exclude，另编全workspace通过）。
+- 排查实录：①MCP stone连续FAIL“选单不变62”——旧world残留`stone|<uuid>|同坐标`
+  会话（selected=1）被重开同坐标酿造台复用（`open_stone`同格保留），属persist设计
+  行为非本批bug；清档后一次过（452→62）。②BwStone新名三次FAIL“cursor必须空”——
+  输出经`process::exit(1)`不刷stdout致前文"still waiting"丢失，误导向错误分支；
+  debug服审计行证实服务端点击应用+同步全部正确（37取→36与starter64交换→38合并），
+  真因是bot侧读包竞态（give unicast延迟穿插click回包，见残留⑤），同服同码BwStone4
+  一次过。③session_persist给料5连400——`find_conn_by_name`在online轮询与hub注册
+  间隙竞态（预先存在），bot靠restore继续跑，重跑即过（C批同款flaky重试）。
+  ④首跑world未清空致stone input=64——新人starter（槽36 stone×64）被bot当give料喂入，
+  服务端行为正确；属harness给料识别范畴，不改。
+- 残留风险：①背包/掉落物/光标离窗无组分存储（进包丢类型；掉落瓶/投掷瓶按普通槽发包，
+  类型丢；光标sidecar断线收回背包即丢）；②光标瓶栈>1时与瓶槽交换拒绝（先右键放1）；
+  ③luck（holder39）等配方外类型解码→None再发包即变无组分（生存内无来源，仅创造模式可及）；
+  ④若jar新增BREWING_FUEL物品，`fuel_accepts`需同步放行；⑤live harness读包竞态
+  （give unicast可穿插click回包致bot读到stale包误判/跳步；join-keeps-last-content与
+  scenario等待循环叠加；`--selftest-play` give靠online轮询，hub注册间隙可400，
+  bot靠restore继续，重跑即过）；⑥world/*.log、`mc-test-client-2/`、`__pycache__/`、
+  `target/`、`world/`快照不提交（git状态已核）。
 ### 5.60 P71 A批正确性收尾（燃料补全+瘦身+窗号定性，stone/furnace/五回归 PASS live）
 
 - 范围（HANDOFF §5.57–§5.59 残留挑能独立验收的做，未全做）：①燃料表补全

@@ -108,7 +108,7 @@ async fn window0_shift_result_crafts_into_inventory_with_no_new_packets() {
     assert_eq!(c.slots[3].item_id, planks);
     assert_eq!(
         c.slots[mc_world::crafting::RESULT_SLOT],
-        packets::Slot { item_id: recipe("stick").result.0, count: 4 },
+        packets::Slot { item_id: recipe("stick").result.0, count: 4, potion: None },
         "server computes the result slot for the client (jar slotChangedCraftingGrid)"
     );
 
@@ -119,7 +119,7 @@ async fn window0_shift_result_crafts_into_inventory_with_no_new_packets() {
     assert_eq!(c.slots[3], packets::Slot::empty(), "inputs consumed");
     assert_eq!(
         c.slots[36],
-        packets::Slot { item_id: recipe("stick").result.0, count: 4 },
+        packets::Slot { item_id: recipe("stick").result.0, count: 4, potion: None },
         "result stowed to hotbar"
     );
     assert!(!ids.contains(&packets::PLAY_SET_CONTAINER_SLOT_S2C_ID));
@@ -148,7 +148,7 @@ async fn window0_grid_shift_moves_stack_into_backpack() {
     send_click(&mut s, 0, 3, 1, 0, packets::CLICK_QUICK_MOVE).await;
     let c = read_content_window(&mut s, 0).await.0;
     assert_eq!(c.slots[1], packets::Slot::empty());
-    assert_eq!(c.slots[36], packets::Slot { item_id: log, count: 3 });
+    assert_eq!(c.slots[36], packets::Slot { item_id: log, count: 3, potion: None });
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -228,7 +228,7 @@ async fn gui_workbench_shift_fills_grid_and_shares_recipe_table() {
     let c = read_content_window(&mut s, window).await.0;
     assert_eq!(
         c.slots[1],
-        packets::Slot { item_id: planks, count: 5 },
+        packets::Slot { item_id: planks, count: 5, potion: None },
         "SHIFT must fill the 3×3 grid before moving within the inventory"
     );
     assert_eq!(c.slots[12], packets::Slot::empty());
@@ -244,7 +244,7 @@ async fn gui_workbench_shift_fills_grid_and_shares_recipe_table() {
     let c = read_content_window(&mut s, window).await.0;
     assert_eq!(
         c.slots[mc_world::crafting::CRAFT9_RESULT_SLOT as usize],
-        packets::Slot { item_id: recipe("stick").result.0, count: 4 },
+        packets::Slot { item_id: recipe("stick").result.0, count: 4, potion: None },
         "3×3 result slot is authoritative on the server, not client-predicted"
     );
     // 结果槽：左列 5+1 木板 → 4 木棍，各扣 1。
@@ -253,7 +253,7 @@ async fn gui_workbench_shift_fills_grid_and_shares_recipe_table() {
     assert_eq!(c.carried.item_id, recipe("stick").result.0);
     assert_eq!(
         c.slots[1],
-        packets::Slot { item_id: planks, count: 4 },
+        packets::Slot { item_id: planks, count: 4, potion: None },
         "grid consumed authoritatively"
     );
     assert_eq!(c.slots[4], packets::Slot::empty());

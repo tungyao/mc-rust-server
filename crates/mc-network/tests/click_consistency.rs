@@ -96,7 +96,7 @@ fn model_pickup(slots: &mut [Option<(i32, i32)>; 46], cursor: &mut Option<(i32, 
 
 fn to_slot(s: &Option<(i32, i32)>) -> packets::Slot {
     match s {
-        Some((id, c)) => packets::Slot { item_id: *id, count: *c },
+        Some((id, c)) => packets::Slot { item_id: *id, count: *c, potion: None },
         None => packets::Slot::empty(),
     }
 }
@@ -270,7 +270,7 @@ async fn window0_outside_click_drops_cursor() {
         .await
         .unwrap();
     let c = read_content(&mut s).await;
-    assert_eq!(c.carried, packets::Slot { item_id: dirt, count: 9 });
+    assert_eq!(c.carried, packets::Slot { item_id: dirt, count: 9, potion: None });
     // 窗口外左键扔整栈 → 光标清空。
     let mut b = Vec::new();
     write_varint(0, &mut b);

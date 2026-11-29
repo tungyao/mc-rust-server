@@ -62,7 +62,7 @@ async fn plant_and_assert(
             }
             packets::PLAY_SET_CONTAINER_SLOT_S2C_ID => {
                 let (slot, _) = packets::SetContainerSlot::decode_body(&payload).unwrap();
-                assert_eq!(slot.data, packets::Slot { count: left, item_id: seed_item });
+                assert_eq!(slot.data, packets::Slot { count: left, item_id: seed_item, potion: None });
                 saw_slot = true;
             }
             packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID | packets::PLAY_KEEPALIVE_S2C_ID => {}
@@ -131,7 +131,7 @@ async fn dig_and_collect(
         assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
         let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
         assert_eq!(data.entity_id, spawned.entity_id);
-        assert_eq!(data.slot, packets::Slot { count: w.count, item_id: w.item_id });
+        assert_eq!(data.slot, packets::Slot { count: w.count, item_id: w.item_id, potion: None });
     }
     match next_event(rx).await {
         PlayEvent::BlockEdit { new_id: 0, .. } => {}
@@ -331,7 +331,7 @@ async fn p33_digging_soil_pops_potato_and_drops_it() {
         assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
         let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
         assert_eq!(data.entity_id, spawned.entity_id);
-        assert_eq!(data.slot, packets::Slot { count: w.count, item_id: w.item_id });
+        assert_eq!(data.slot, packets::Slot { count: w.count, item_id: w.item_id, potion: None });
     }
     // 两次 BlockEdit（土 + 作物）。
     for _ in 0..2 {
