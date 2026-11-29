@@ -274,7 +274,9 @@ def _selftest() -> None:
 
 
 def _selftest_play(scenario: str) -> None:
-    print(_live_play_impl(scenario, f"McpSelf{scenario[:4].title()}", ""))
+    # campfire 与 campfire_race 前缀相同，bot 名必须区分，否则前者残留会污染后者背包断言。
+    suffix = {"campfire_race": "Race"}.get(scenario, scenario[:4].title())
+    print(_live_play_impl(scenario, f"McpSelf{suffix}", ""))
 
 
 if __name__ == "__main__":
