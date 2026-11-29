@@ -559,23 +559,58 @@ pub fn window_menu(kind: FurnaceKind) -> (i32, i32) {
 
 /// 燃料表：物品 -> 可烧 ticks（1 物品 = time/200 个产物… fuel_ticks/time 件）。
 /// 口径：原版 wiki 真值（lava 20000 / coal_block 16000 / kelp_block 4000 / blaze_rod 2400 /
-/// coal&charcoal 1600 / log&planks 300 / stick 100 / bamboo 50）。
+/// coal&charcoal 1600 / log&planks&wood&stem&hyphae 300 / dried_kelp 200 /
+/// sapling&stick&bowl 100 / bamboo 50）。
 /// jar 侧燃料是 `DataComponents.COOKING_FUEL` 组件（`AbstractFurnaceBlockEntity.getBurnDuration`
-/// 读组件），无写死 int 常量可提，故用 wiki 真值并在此注明；只收录常用子集。
+/// 读组件），无写死 int 常量可提，故用 wiki 真值并在此注明；木种按名字后缀通配
+/// （全原木/木板/菌柄/菌丝体 300，树苗 100），残留见 HANDOFF §5.60（门/台阶/楼梯等未收）。
 pub fn fuel_ticks(item: i32) -> Option<i32> {
-    Some(match item {
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:lava_bucket") as i32 => 20000,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:coal_block") as i32 => 16000,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:dried_kelp_block") as i32 => 4000,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:blaze_rod") as i32 => 2400,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:coal") as i32 => 1600,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:charcoal") as i32 => 1600,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:oak_log") as i32 => 300,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:oak_planks") as i32 => 300,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:bamboo") as i32 => 50,
-        x if x == registry_id(mc_registry::ITEMS, "minecraft:stick") as i32 => 100,
-        _ => return None,
-    })
+    // 显式高价值燃料（名字精确匹配）。
+    if item == registry_id(mc_registry::ITEMS, "minecraft:lava_bucket") as i32 {
+        return Some(20000);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:coal_block") as i32 {
+        return Some(16000);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:dried_kelp_block") as i32 {
+        return Some(4000);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:blaze_rod") as i32 {
+        return Some(2400);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:coal") as i32 {
+        return Some(1600);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:charcoal") as i32 {
+        return Some(1600);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:bamboo") as i32 {
+        return Some(50);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:stick") as i32 {
+        return Some(100);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:dried_kelp") as i32 {
+        return Some(200);
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:bowl") as i32 {
+        return Some(100);
+    }
+    // 木种通配：后缀即口径（剥皮原木仍以 _log/_wood 结尾，覆盖全变种）。
+    if let Some(name) = mc_registry::item_name(item as u32) {
+        if name.ends_with("_log")
+            || name.ends_with("_wood")
+            || name.ends_with("_stem")
+            || name.ends_with("_hyphae")
+            || name.ends_with("_planks")
+        {
+            return Some(300);
+        }
+        if name.ends_with("_sapling") {
+            return Some(100);
+        }
+    }
+    None
 }
 
 /// 高炉/烟熏炉有效烧制时间（半速 100 tick 口径：配方 time 按 SPEED_FAST 折算）。
@@ -627,6 +662,24 @@ mod tests {
         assert_eq!(fuel_ticks(stick), Some(100));
         let stone = mc_registry::item_id("minecraft:stone").unwrap() as i32;
         assert_eq!(fuel_ticks(stone), None);
+        // A批：全木种通配 + 干海带/碗/树苗。
+        for (name, want) in [
+            ("minecraft:oak_log", 300),
+            ("minecraft:birch_log", 300),
+            ("minecraft:acacia_wood", 300),
+            ("minecraft:crimson_stem", 300),
+            ("minecraft:warped_hyphae", 300),
+            ("minecraft:spruce_planks", 300),
+            ("minecraft:dark_oak_sapling", 100),
+            ("minecraft:dried_kelp", 200),
+            ("minecraft:bowl", 100),
+            ("minecraft:dried_kelp_block", 4000),
+            ("minecraft:blaze_rod", 2400),
+            ("minecraft:lava_bucket", 20000),
+        ] {
+            let id = mc_registry::item_id(name).unwrap() as i32;
+            assert_eq!(fuel_ticks(id), Some(want), "fuel {name}");
+        }
     }
 }
 

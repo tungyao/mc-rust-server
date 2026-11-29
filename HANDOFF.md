@@ -1415,6 +1415,33 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
   （452→62）→取货输入-1，全 PASS live；smoke/drag/fall 回归全 PASS。
 - 排查实录：join 慢（Health 晚到 ~13s）时投喂中途到货被旧 Content 吞掉——`join()` 改保留
   最新包，场景先查 join 包；smoke 改相对断言（持久化背包重跑非满 64）。
+### 5.60 P71 A批正确性收尾（燃料补全+瘦身+窗号定性，stone/furnace/五回归 PASS live）
+
+- 范围（HANDOFF §5.57–§5.59 残留挑能独立验收的做，未全做）：①燃料表补全
+  （`furnace.rs::fuel_ticks` 全木种通配 `_log/_wood/_stem/_hyphae/_planks→300`、
+  `_sapling→100`、`dried_kelp→200`、`bowl→100`，原高价值项不变；12 组单测断言）；
+  ②`drop_state.rs` 2180→1826 行（会话 open/with + P54 craft 落盘纯搬进
+  `session_persist.rs` 840→1243 行，双双回 2000 软预算内，行为不变）；
+  ③campfire_race 非零窗定性（bot `read_content_win` 跳过窗号 eprintln +
+  ticker `debug!` 窗号日志，跳过逻辑保留）；④换窗旧盘 debug 日志
+  （回旧坐标重开即见）。codec/特殊形状一律未碰。
+- 未改只文档化：煤矿石等同名矿仍“可放置但仍掉矿”（`drops_for_block` 矿石明示臂优先，
+  通用同名口径只管放置；vanilla 无精准采集挖矿即掉矿物，口径一致，单测锁定中）；
+  红石粉→线等名字对不上仍只 ack（`blockitems` 拒绝表外无通用别名，改动面大，留后批）。
+- 排查实录：①campfire_race 首跑 FAIL（裸 `read_content_win(win0,30s)` 超时，
+  排空循环后无点击就不下发新 0x12；P70 同款写法，纯 timing flaky）——重跑即
+  `PASS campfire_race: shared fire, single winner`（B 取走牛肉）；②本轮新增窗号日志
+  全程未抓到非零窗 0x12（两次 race 的 `skip non-target` 零输出，ticker debug 亦只见
+  win3/7 在各自会话下发），P70 残留④降级为偶发观察项；③`cargo test --workspace`
+  全绿（`--exclude mc-server`，exe 被 live 服锁住；此前 `tail`/`head`/`wc` 在
+  powershell 下不可用，改 `cargo` 直跑 + python 小脚本）。
+- 真机（新二进制 PID 7288）：`PASS stone`（64→63/出62）、`PASS furnace`
+  （3 轮烧 + 取 + xp 0→1→2）、`PASS session_persist`（stone x64 + furnace 铁守恒 +
+  resumed smelt）、`PASS campfire`（got id=1260）、`PASS campfire_race`（single winner）、
+  smithing/brewing/special 全 PASS；自检 25565 通 + 配方 1185。
+- 残留风险：①燃料门/台阶/楼梯/木工具等未收（wiki 另有 150/100 等档，待下轮按名补）；
+  ②campfire_race 裸读 win0 的 timing flake 仍在（改 `refresh_bag` 点按可根治，未做）；
+  ③多人同开一方块炉子仍各玩各（刻意隔离）；④断线 GUI 需重右键（只恢复内存不补包）。
 ### 5.57 P68 炉子全家（smelting73+blasting25+smoking9+campfire9，furnace PASS live）
 
 - 数据：`scripts/gen_furnace.py` 从 jar 直提四类（文件数 73/25/9/9，单测按配方名去重断言），

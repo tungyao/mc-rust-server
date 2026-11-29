@@ -13,8 +13,8 @@
 //! 锁序沿用 P68/P69：会话锁 → inventory → hub 克隆；redb IO 永远在放掉全部
 //! 内存锁之后做（P38 锁纪律）。ticker 只推进内存态，完成/变更时直写 redb。
 
-use super::{BrewSession, CampfireSession, DropState, FurnaceSession, SmithSession, StoneSession};
-use mc_world::store as S;
+use super::{BrewSession, CampfireSession, Craft9Session, DragState, DropState, FurnaceSession, SmithSession, StoneSession};
+use mc_world::store::{self as S, CraftSnapshot, craft_container_key};
 use tracing::{debug, warn};
 
 // ---------------------------------------------------------------------------
@@ -426,6 +426,9 @@ impl DropState {
         let val = encode_stone(&session, now_unix());
         if let Err(e) = store.save_raw_block_entity(&key, &val) {
             warn!("stone persist failed ({e})");
+        } else {
+            // A批：换窗/断线落旧盘可追踪（旧坐标有物，回旧坐标重开即见，见 HANDOFF §5.60）。
+            debug!("stone session saved conn={conn_id} owner={owner} pos=({},{},{})", session.x, session.y, session.z);
         }
     }
 
@@ -452,6 +455,9 @@ impl DropState {
         let val = encode_furnace(&session, now_unix());
         if let Err(e) = store.save_raw_block_entity(&key, &val) {
             warn!("furnace persist failed ({e})");
+        } else {
+            // A批：换窗/断线落旧盘可追踪（旧坐标有物，回旧坐标重开即见，见 HANDOFF §5.60）。
+            debug!("furnace session saved conn={conn_id} owner={owner} pos=({},{},{})", session.x, session.y, session.z);
         }
     }
 
@@ -633,6 +639,364 @@ impl DropState {
         for pos in poses {
             self.persist_campfire_pos(*pos);
         }
+    }
+    // --- A批：从 drop_state.rs 纯搬过来的会话 open/with + P54 craft 落盘（行为不变） ---
+
+    /// P47：放置工作台后开一个 3×3 会话（同格重复开保留已放原料；跨格重开清空）。
+    pub fn open_craft9(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let mut sessions = self.craft9.lock().unwrap_or_else(|p| p.into_inner());
+        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
+        if !same {
+            sessions.insert(
+                conn_id,
+                Craft9Session { x, y, z, grid: [None; mc_world::crafting::GRID9_SIZE] },
+            );
+        }
+    }
+
+    /// P67：放置/右键切石机后开会话（同格重复开保留输入与选择；跨格重开先落旧盘）。
+    pub fn open_stone(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let same = self
+            .stone
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z) == (x, y, z))
+            .unwrap_or(false);
+        if same {
+            return;
+        }
+        // P70 换窗：旧会话先落盘（不断线丢失口径），再建新会话。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_stone_session(conn_id, &owner);
+        }
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            conn_id,
+            StoneSession { x, y, z, input: None, selected: 0 },
+        );
+    }
+
+    /// P67：关闭切石机会话（输入格内物品由调用方先退回背包；此处只删会话）。
+    pub fn close_stone(&self, conn_id: u64) {
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+    }
+
+    /// P67：切石机会话快照。
+    pub fn stone_session(&self, conn_id: u64) -> Option<StoneSession> {
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P67：在会话锁内执行闭包（锁顺序：先 stone、再 inventory）。
+    pub fn with_stone<R>(&self, conn_id: u64, f: impl FnOnce(&mut StoneSession) -> R) -> Option<R> {
+        self.stone.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P68：右键炉子/高炉/烟熏炉后开会话（同格重复开保留进度；换格/换种先落旧盘）。
+    pub fn open_furnace(&self, conn_id: u64, x: i32, y: i32, z: i32, kind: mc_world::furnace::FurnaceKind) {
+        let same = self
+            .furnace
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z, s.kind) == (x, y, z, kind))
+            .unwrap_or(false);
+        if same {
+            return;
+        }
+        // P70 换窗：旧会话先落盘（不断线丢失口径），再建新会话。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_furnace_session(conn_id, &owner);
+        }
+        self.furnace.lock().unwrap_or_else(|p| p.into_inner()).insert(
+                conn_id,
+                FurnaceSession {
+                    x,
+                    y,
+                    z,
+                    kind,
+                    input: None,
+                    fuel: None,
+                    result: None,
+                    progress: 0,
+                    total: mc_world::furnace::effective_time(kind, 200),
+                    lit_left: 0,
+                    lit_total: 0,
+                    xp_due: 0.0,
+                    last_data: [0, 0, 0, 0],
+                },
+            );
+    }
+
+    /// P68：炉子会话快照。
+    pub fn furnace_session(&self, conn_id: u64) -> Option<FurnaceSession> {
+        self.furnace.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P68：在会话锁内执行闭包（锁顺序：先 furnace、再 inventory，绝不反序）。
+    pub fn with_furnace<R>(&self, conn_id: u64, f: impl FnOnce(&mut FurnaceSession) -> R) -> Option<R> {
+        self.furnace.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P70：右键营火后登记观看关系；共享格按 pos 全服唯一（无 owner）。
+    /// 内存缺失时从 redb 认领（重启/重进恢复）；同格重复开保留 4 格。
+    pub fn open_campfire(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let pos = (x, y, z);
+        let created = {
+            let mut watch = self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner());
+            watch.insert(conn_id, pos);
+            let mut shared = self.campfire.lock().unwrap_or_else(|p| p.into_inner());
+            if shared.contains_key(&pos) {
+                false
+            } else {
+                shared.insert(pos, CampfireSession { x, y, z, slots: [None, None, None, None], xp_due: 0.0 });
+                true
+            }
+        };
+        // 新建条目才需要认领（锁外 IO；已有非空条目不覆盖，见 load 内口径）。
+        if created {
+            self.load_campfire_pos(pos);
+        }
+    }
+
+    /// P70：营火共享格快照（按观看关系定位；未登记返回 None）。
+    pub fn campfire_session(&self, conn_id: u64) -> Option<CampfireSession> {
+        let pos = self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()?;
+        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get(&pos).cloned()
+    }
+
+    /// P70：在营火共享格锁内执行闭包（锁顺序：先 campfire、再 inventory）。
+    /// 取食竞态在此原子完成：同一格同时只能被一个闭包拿走。
+    pub fn with_campfire<R>(&self, conn_id: u64, f: impl FnOnce(&mut CampfireSession) -> R) -> Option<R> {
+        let pos = self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()?;
+        self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&pos).map(f)
+    }
+
+    /// P69：右键锻造台后开会话（同格重复开保留三槽；跨格重开先落旧盘）。
+    pub fn open_smith(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let same = self
+            .smith
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z) == (x, y, z))
+            .unwrap_or(false);
+        if same {
+            return;
+        }
+        // P70 换窗：旧会话先落盘（不断线丢失口径），再建新会话。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_smith_session(conn_id, &owner);
+        }
+        self.smith.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            conn_id,
+            SmithSession { x, y, z, template: None, base: None, addition: None },
+        );
+    }
+
+    /// P69：锻造会话快照。
+    pub fn smith_session(&self, conn_id: u64) -> Option<SmithSession> {
+        self.smith.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P69：在锻造会话锁内执行闭包（锁顺序：先 smith、再 inventory，绝不反序）。
+    pub fn with_smith<R>(&self, conn_id: u64, f: impl FnOnce(&mut SmithSession) -> R) -> Option<R> {
+        self.smith.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P69：右键酿造台后开会话（同格重复开保留 3 瓶 + 试剂 + 燃料 + 进度；换格先落旧盘）。
+    pub fn open_brew(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let same = self
+            .brew
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z) == (x, y, z))
+            .unwrap_or(false);
+        if same {
+            return;
+        }
+        // P70 换窗：旧会话先落盘（不断线丢失口径），再建新会话。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_brew_session(conn_id, &owner);
+        }
+        self.brew.lock().unwrap_or_else(|p| p.into_inner()).insert(
+                conn_id,
+                BrewSession {
+                    x,
+                    y,
+                    z,
+                    bottles: [None, None, None],
+                    reagent: None,
+                    fuel: None,
+                    remaining: 0,
+                    total: mc_world::brewing::BREW_TICKS,
+                    fuel_uses: 0,
+                    fuel_total: mc_world::brewing::FUEL_USES_PER_POWDER,
+                    last_data: [0, 0, 0, 0],
+                },
+            );
+    }
+
+    /// P69：酿造会话快照。
+    pub fn brew_session(&self, conn_id: u64) -> Option<BrewSession> {
+        self.brew.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P69：在酿造会话锁内执行闭包（锁顺序：先 brew、再 inventory，绝不反序）。
+    pub fn with_brew<R>(&self, conn_id: u64, f: impl FnOnce(&mut BrewSession) -> R) -> Option<R> {
+        self.brew.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P47：离开/关闭会话（背包原样保留，光标由 `stow_cursor` 在断线时收回）。
+    pub fn close_craft9(&self, conn_id: u64) {
+        self.craft9.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+    }
+
+    /// P47：会话快照（后台/测试可见）。
+    pub fn craft9_session(&self, conn_id: u64) -> Option<Craft9Session> {
+        self.craft9.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P47：在会话锁内执行闭包（调用方负责背包锁顺序：先 craft9、再 inventory，绝不反序）。
+    pub fn with_craft9<R>(
+        &self,
+        conn_id: u64,
+        f: impl FnOnce(&mut Craft9Session) -> R,
+    ) -> Option<R> {
+        self.craft9
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(&conn_id)
+            .map(f)
+    }
+
+    /// P60 拖拽起拖：记录窗口 + 左右键，清空已划过槽（同一连接重起即覆盖）。
+    pub fn drag_begin(&self, conn_id: u64, window: i32, left: bool) {
+        self.drag.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            conn_id,
+            DragState { window, left, slots: Vec::new() },
+        );
+    }
+
+    /// P60 拖拽加槽：窗口须与起拖一致；重复划过同一格只记一次。无进行态返回 false。
+    pub fn drag_add(&self, conn_id: u64, window: i32, slot: i16) -> bool {
+        match self.drag.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id) {
+            Some(d) if d.window == window => {
+                if !d.slots.contains(&slot) {
+                    d.slots.push(slot);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// P60 拖拽落子：取出并清除进行态（无则返回 None，调用方 no-op）。
+    pub fn drag_take(&self, conn_id: u64) -> Option<DragState> {
+        self.drag.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id)
+    }
+
+    /// P60：任何非拖拽点击/断线清掉进行态（vanilla 重置口径）。
+    pub fn drag_clear(&self, conn_id: u64) {
+        self.drag.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+    }
+
+    /// P47：全部工作台会话（后台诊断）。
+    pub fn craft9_sessions(&self) -> Vec<Craft9Session> {
+        self.craft9.lock().unwrap_or_else(|p| p.into_inner()).values().cloned().collect()
+    }
+
+    // --- P54 A8：工作台会话纯服务端落盘（不发 0x06、不改包流） ---
+
+    fn craft_owner(&self, conn_id: u64, user_tag: &str) -> String {
+        self.lock_uuids().get(&conn_id).cloned().unwrap_or_else(|| user_tag.to_string())
+    }
+
+    /// Join 时按稳定 UUID 恢复上次断开的会话（仅内存，不补发任何包，Join 八段逐字节不变）。
+    pub fn restore_craft9(&self, conn_id: u64) {
+        if !self.craft_session_persist() {
+            return;
+        }
+        let Some(store) = &self.store else { return };
+        let owner = self.craft_owner(conn_id, "");
+        if owner.is_empty() {
+            return;
+        }
+        for snap in store.craft_snapshots().unwrap_or_default() {
+            if snap.owner == owner {
+                let mut grid = [None; mc_world::crafting::GRID9_SIZE];
+                grid.copy_from_slice(&snap.grid[1..=mc_world::crafting::GRID9_SIZE]);
+                self.craft9.lock().unwrap_or_else(|p| p.into_inner()).insert(
+                    conn_id,
+                    Craft9Session { x: snap.pos.0, y: snap.pos.1, z: snap.pos.2, grid },
+                );
+                debug!("craft9 session restored conn_id={conn_id} owner={owner}");
+                return;
+            }
+        }
+    }
+
+    /// 断开时写盘（调用点在 `unload_inventory`，uuid/背包锁已释放后再碰 redb）。
+    pub(crate) fn persist_craft9(&self, conn_id: u64, user_tag: &str) {
+        if !self.craft_session_persist() {
+            return;
+        }
+        let Some(store) = &self.store else { return };
+        let Some(session) = self.craft9_session(conn_id) else { return };
+        let owner = self.craft_owner(conn_id, user_tag);
+        if owner.is_empty() {
+            return;
+        }
+        let last_saved = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        // window 槽 0 是结果槽（服务端只按配方计算、不落盘），1..=9 才是合成格。
+        let mut grid = [None; 10];
+        grid[1..=mc_world::crafting::GRID9_SIZE].copy_from_slice(&session.grid);
+        let snap = CraftSnapshot {
+            owner,
+            pos: (session.x, session.y, session.z),
+            last_saved,
+            grid,
+        };
+        if let Err(e) = store.save_craft_snapshot(&snap) {
+            warn!("craft9 persist failed conn_id={conn_id} ({e})");
+        }
+    }
+
+    /// 后台 `/api/craft9`：`(是否已落盘, owner, last_saved_unix)`。
+    pub fn craft9_persisted_info(&self, owner: &str) -> (bool, String, u64) {
+        let Some(store) = &self.store else { return (false, owner.to_string(), 0) };
+        for snap in store.craft_snapshots().unwrap_or_default() {
+            if snap.owner == owner {
+                return (true, snap.owner, snap.last_saved);
+            }
+        }
+        (false, owner.to_string(), 0)
+    }
+
+    /// 后台「清空会话」：同时清内存与落盘快照。
+    pub fn clear_craft9(&self, conn_id: u64, owner: &str) -> bool {
+        self.craft9.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        let Some(store) = &self.store else { return false };
+        let mut removed = false;
+        match store.craft_snapshots() {
+            Ok(snaps) => {
+                for snap in snaps {
+                    if snap.owner == owner {
+                        let key = craft_container_key(&snap.owner, snap.pos);
+                        match store.delete_craft_snapshot(&key) {
+                            Ok(true) => removed = true,
+                            Ok(false) => {}
+                            Err(e) => warn!("craft9 delete failed ({e})"),
+                        }
+                    }
+                }
+            }
+            Err(e) => warn!("craft9 list failed ({e})"),
+        }
+        removed
     }
 }
 

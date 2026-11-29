@@ -372,6 +372,7 @@ async fn scenario_drag(s: &mut TcpStream, name: &str, join_content: &packets::Se
 }
 
 /// 读到指定窗口的全量包（其它窗口的跳过；心跳自动回）。
+/// A批定性：跳过的非目标窗会 eprintln 窗号（campfire_race 期间抓非零窗 0x12 来源）。
 async fn read_content_win(s: &mut TcpStream, win: i32, secs: u64) -> packets::SetContainerContent {
     let t0 = std::time::Instant::now();
     while t0.elapsed() < Duration::from_secs(secs) {
@@ -381,6 +382,7 @@ async fn read_content_win(s: &mut TcpStream, win: i32, secs: u64) -> packets::Se
             if c.window_id == win {
                 return c;
             }
+            eprintln!("- read_content_win: skip non-target win={} (want {win}) state={}", c.window_id, c.state_id);
         }
     }
     panic!("no content packet for window {win}");
