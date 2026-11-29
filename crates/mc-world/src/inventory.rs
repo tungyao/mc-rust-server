@@ -210,9 +210,13 @@ impl PlayerInventory {
     /// P56 / 26.3 jar `InventoryMenu.quickMoveStack(player, 0)` +
     /// `AbstractContainerMenu.doClick` QUICK_MOVE 循环：SHIFT 点结果槽时把已算出的结果
     /// 整份搬进背包（jar: `moveItemStackTo(stack, 9, 45, true)`），`ResultSlot.onTake`
-    /// 逐格扣原料，客户端再重算结果并重复搬运。这里按同一口径循环“匹配→扣料→入包”，
-    /// 但与工作台窗口 1 不同：**背包 2×2 不主动从背包补料**（jar 的 SHIFT 只搬结果，
-    /// 没有把背包物品塞回合成格的逻辑）；放不下整份结果时直接停止，绝不吞原料。
+    /// 逐格扣原料，客户端再重算结果并重复搬运。这里按同一口径循环“匹配→扣料→入包”。
+    /// P73：vanilla 用尽后特殊分支同样多轮 + 背包补料（与工作台 SHIFT 同口径，
+    /// 锁定首个特殊命中，详见函数体）；放不下整份结果时直接停止，绝不吞原料。
+    /// P73：特殊分支多轮 + 背包补料（与工作台 SHIFT 同口径）：锁定首个特殊命中
+    /// （`name` + 产物），循环“匹配（同名）→扣料→入包→背包补空格”；补料谓词走
+    /// `special::special_refill_accept`（定形类按槽位角色，无序类按类任意料）。
+    /// 放不下整份结果时直接停止，绝不吞原料；料留在格子里（与工作台一致）。
     /// 返回本次连续合成次数。
     pub fn craft_result_quick_move(&mut self) -> usize {
         let mut crafted = 0;
@@ -221,24 +225,38 @@ impl PlayerInventory {
             for (i, slot) in grid.iter_mut().enumerate() {
                 *slot = self.slots[1 + i];
             }
-            // P69：vanilla 循环耗尽后，特殊分支单轮收尾（无背包补料，只做格内余量）。
+            // P73：vanilla 循环耗尽后，特殊分支多轮收尾（含背包补料）。
             let Some(recipe) = crate::crafting::match_recipe(grid) else {
-                let Some(hit) = crate::special::match_special(&grid) else { break };
-                let (id, count) = hit.output;
-                if self.free_slots_for(id, count) < count {
-                    break;
+                let Some(first) = crate::special::match_special(&grid) else { break };
+                let (lock_name, lock_out) = (first.name, first.output.0);
+                loop {
+                    let mut grid = [None; crate::crafting::GRID_SIZE];
+                    for (i, slot) in grid.iter_mut().enumerate() {
+                        *slot = self.slots[1 + i];
+                    }
+                    let Some(hit) = crate::special::match_special(&grid) else { break };
+                    if hit.name != lock_name {
+                        break;
+                    }
+                    let (id, count) = hit.output;
+                    if self.free_slots_for(id, count) < count {
+                        break;
+                    }
+                    let mut grid = grid;
+                    if !crate::special::consume_special(&mut grid, &hit) {
+                        break;
+                    }
+                    for (i, slot) in grid.into_iter().enumerate() {
+                        self.slots[1 + i] = slot;
+                    }
+                    // 先补料后入库：本轮产物不参与补料（否则同物配方会把刚修好的
+                    // 剑又拉回格子，产物应进包；补料只用轮前背包余料）。
+                    self.refill_special_grid(lock_name, lock_out);
+                    assert_eq!(self.add_item(id, count), 0, "capacity pre-checked");
+                    self.slots[crate::crafting::RESULT_SLOT] = None;
+                    crafted += 1;
                 }
-                let mut grid = grid;
-                if !crate::special::consume_special(&mut grid, &hit) {
-                    break;
-                }
-                for (i, slot) in grid.into_iter().enumerate() {
-                    self.slots[1 + i] = slot;
-                }
-                assert_eq!(self.add_item(id, count), 0, "capacity pre-checked");
-                self.slots[crate::crafting::RESULT_SLOT] = None;
-                crafted += 1;
-                continue;
+                break;
             };
             let (id, count) = recipe.result;
             if self.free_slots_for(id, count) < count {
@@ -255,6 +273,45 @@ impl PlayerInventory {
             crafted += 1;
         }
         crafted
+    }
+
+    /// P73：特殊 SHIFT 背包补料。空格按槽位谓词从背包（`MAIN_START..=45`）逐槽搬料，
+    /// 每补一槽就重判锁定配方、命中即停（避免多余料破坏件数敏感配方，如 repair
+    /// 第三槽会失配）；repair 锁定每槽只搬 1 件（jar `canCombine` 要求两槽恰 1 件，
+    /// 整叠搬入会破坏配对），其余类按槽最多 9 件（与工作台 `take_from_inventory`
+    /// 同口径）。返回是否补了 ≥1 格；料留在格子里（与工作台一致）。
+    fn refill_special_grid(&mut self, lock_name: &'static str, lock_out: i32) -> bool {
+        // repair 的件数敏感：多 1 件即失配，宁可逐件补。
+        let per_slot = if lock_name == "repair_item" { 1 } else { 9 };
+        let mut filled = false;
+        for idx in 0..crate::crafting::GRID_SIZE {
+            if self.slots[1 + idx].is_some() {
+                continue;
+            }
+            let mut take = None;
+            for t in MAIN_START..=45 {
+                if let Some((id, c)) = self.slots[t] {
+                    if crate::special::special_refill_accept(lock_name, lock_out, idx, id) {
+                        take = Some((t, id, c));
+                        break;
+                    }
+                }
+            }
+            let Some((t, id, c)) = take else { continue };
+            let mv = c.min(per_slot);
+            self.slots[t] = if c > mv { Some((id, c - mv)) } else { None };
+            self.slots[1 + idx] = Some((id, mv));
+            filled = true;
+            // 够配即停。
+            let mut grid = [None; crate::crafting::GRID_SIZE];
+            for (i, slot) in grid.iter_mut().enumerate() {
+                *slot = self.slots[1 + i];
+            }
+            if crate::special::match_special(&grid).is_some_and(|h| h.name == lock_name) {
+                break;
+            }
+        }
+        filled
     }
 
     /// P56 / 26.3 jar `InventoryMenu.slotsChanged` → `CraftingMenu.slotChangedCraftingGrid`：
@@ -1642,12 +1699,33 @@ mod tests {
         assert_eq!(inv.get(1), None);
         assert_eq!(inv.get(2), None);
         assert_eq!(inv.cursor(), Some((sword, 1)));
-        // SHIFT: two more swords go straight to the bag.
-        inv.set_cursor(None);
+    }
+    /// P73: 特殊 SHIFT 有背包补料的多轮合成（格 2 剑 + 包 2 剑 → 修 2 把，
+    /// 与工作台 SHIFT 同口径；旧口径只做格内余量单轮）。
+    /// jar `RepairItemRecipe.canCombine` 要求每槽恰 1 件，故 repair 补料按槽 1 件
+    /// （其余特殊类沿工作台口径按槽 ≤9 件）；产物合并优先（`add_item`）不影响配对。
+    #[test]
+    fn p73_special_shift_refills_from_bag() {
+        let sword = mc_registry::item_id("minecraft:iron_sword").unwrap() as i32;
+        let mut inv = PlayerInventory::new();
         inv.slots[1] = Some((sword, 1));
         inv.slots[2] = Some((sword, 1));
-        assert_eq!(inv.craft_result_quick_move(), 1);
-        assert_eq!(inv.get(1), None);
-        assert!(inv.to_protocol_slots().iter().any(|s| s.item_id == sword && s.count == 1));
+        inv.slots[9] = Some((sword, 1));
+        inv.slots[10] = Some((sword, 1));
+        // 4 剑全配对：格内 1 对 + 背包 1 对 → 2 轮；产物后入库不参与补料，
+        // 剩 2（格 s1 1 把 + 包 s36 1 把），守恒。
+        assert_eq!(inv.craft_result_quick_move(), 2);
+        // 背包两原剑耗尽（按槽序先耗 s9 再耗 s10）。
+        assert_eq!(inv.get(9), None);
+        assert_eq!(inv.get(10), None);
+        // 守恒：4 剑进 → 2 轮各 -1 → 剩 2。
+        let total: i32 = (1..=4)
+            .chain(9..=45)
+            .filter_map(|s| inv.get(s))
+            .filter(|(id, _)| *id == sword)
+            .map(|(_, c)| c)
+            .sum();
+        assert_eq!(total, 2);
+        assert_eq!(inv.cursor(), None, "SHIFT never touches the cursor");
     }
 }

@@ -273,16 +273,19 @@ def _selftest() -> None:
     print(live_recipes()[:300])
 
 
-def _selftest_play(scenario: str) -> None:
+def _selftest_play(scenario: str, give: str = "") -> None:
     # campfire 与 campfire_race 前缀相同，bot 名必须区分，否则前者残留会污染后者背包断言。
     suffix = {"campfire_race": "Race"}.get(scenario, scenario[:4].title())
-    print(_live_play_impl(scenario, f"McpSelf{suffix}", ""))
+    print(_live_play_impl(scenario, f"McpSelf{suffix}", give))
 
 
 if __name__ == "__main__":
     import sys
     if "--selftest-play" in sys.argv:
-        _selftest_play(sys.argv[sys.argv.index("--selftest-play") + 1])
+        i = sys.argv.index("--selftest-play")
+        scenario = sys.argv[i + 1]
+        give = sys.argv[sys.argv.index("--give") + 1] if "--give" in sys.argv else ""
+        _selftest_play(scenario, give)
     elif "--selftest" in sys.argv:
         _selftest()
     else:

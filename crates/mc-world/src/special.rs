@@ -246,11 +246,25 @@ pub const BOOK: (i32, i32, i32) = (ITEM_WRITTEN_BOOK, TAG_BOOK_CLONING_TARGET, I
 // === GEN-TABLES-END ===
 
 
-/// P69 手写区（非生成）：特殊匹配器 + 消耗口径。
+/// P73 手写区（非生成）：特殊匹配器 + 消耗口径。
 ///
-/// 全部多重集匹配（位置无关 MVP）：`grid` 为任意行序网格（2x2/3x3 通用，
-/// 调用方传切片，`None` 为空格）。命中返回产物 + 逐格扣数；无命中返回 None
-/// （调用方回落 vanilla，绝不吞料）。
+/// 口径（26.3 jar 反编译，见 HANDOFF §5.61）：
+/// - 定形（shaped-like，需 3x3 精确位置，2x2 背包格永远不命中）：
+///   imbue（中央滞留瓶 + 环箭 8，`ImbueRecipe.matches` 要求 width=height=3 且
+///   中央为 source）、decorated（菱形 back=(1,0)/left=(0,1)/right=(2,1)/
+///   front=(1,2)，`DecoratedPotRecipe.matches` 按 `(x,y)` 取格）、mapext
+///   （纸 `###/#x#/`###，中央成图，`MapExtendingRecipe.pattern`）。
+/// - 无序（shapeless-like，多重集，2x2/3x3 通用，线性 `getItem(I)` 遍历）：
+///   transmute（含 map_cloning）/dye/banner/rocket/star/fade/shield/book/repair。
+/// - 格计数（jar 按非空格计数，不按件数）：rocket 纸槽恰 1/火药槽 1..3/星槽任意；
+///   star 火药槽恰 1/染料槽≥1/形状·径迹·闪烁槽各≤1；book 成书槽恰 1 + 空书槽≥1
+///   （产物数=空书槽数，源书不消耗）；repair 两槽同物且每槽恰 1 件。
+/// 命中返回产物 + 逐格扣数（每槽扣 1 件，原版逐槽 shrink 口径；map_cloning 例外，
+/// 整叠扣、产物=1+空图件数）；无命中返回 None（调用方回落 vanilla，绝不吞料）。
+/// MVP 残留（Slot 无 component codec，见 §5.58/§5.61）：耐久/附魔合并、旗图案/
+/// 旗图案/盾徽转移、地图缩放等级、药水/烟火 NBT、成书代数范围均不跟踪，只做合二为一/
+/// 原样返图；repair 不校验可修理组件（同物双 1 件即合，2 泥土亦合，文档化放宽）；
+/// banner 不校验空白/图案面（同色双旗即复制）；dye 不校验 DYE 组件。
 
 /// 特殊命中：产物 + 逐格扣数（(格下标, 扣数)）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -380,36 +394,27 @@ fn match_dye(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
     None
 }
 
-fn match_imbue(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
+fn match_imbue(grid: &[Option<(i32, i32)>]) -> Option<SpecialHit> {
+    // jar ImbueRecipe.matches（定形 3x3）：width=height=3、9 格全非空，
+    // 中央 (1,1)=idx4 为 source（滞留瓶），其余 8 格为 material（箭）。
+    if grid.len() != 9 {
+        return None;
+    }
     let (mat, src, out, count) = IMBUE;
-    let mut arrows = 0;
-    let mut pot = None;
-    for (idx, id, c) in occ {
-        if *id == mat {
-            arrows += *c;
-        } else if pot.is_none() && *id == src && *c >= 1 {
-            pot = Some(*idx);
-        } else {
+    let mut takes = Vec::with_capacity(9);
+    for (idx, slot) in grid.iter().enumerate() {
+        let Some((id, c)) = slot else { return None };
+        if *c < 1 {
             return None;
         }
-    }
-    let pi = pot?;
-    if arrows < 8 {
-        return None;
-    }
-    // 箭扣 8（按格序），瓶扣 1。
-    let mut left = 8;
-    let mut takes = vec![(pi, 1)];
-    for (idx, id, c) in occ {
-        if *id != mat || left <= 0 {
-            continue;
+        if idx == 4 {
+            if *id != src {
+                return None;
+            }
+        } else if *id != mat {
+            return None;
         }
-        let take = (*c).min(left);
-        takes.push((*idx, take));
-        left -= take;
-    }
-    if left > 0 {
-        return None;
+        takes.push((idx, 1));
     }
     Some(SpecialHit { output: (out, count), takes, name: "tipped_arrow" })
 }
@@ -429,66 +434,86 @@ fn match_banner(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
     None
 }
 
-fn match_decorated(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
-    if occ.len() != 4 {
+fn match_decorated(grid: &[Option<(i32, i32)>]) -> Option<SpecialHit> {
+    // jar DecoratedPotRecipe.matches（定形 3x3 菱形）：width=height=3 且恰 4 料，
+    // back=(1,0)=idx1、left=(0,1)=idx3、right=(2,1)=idx5、front=(1,2)=idx7。
+    if grid.len() != 9 {
         return None;
     }
-    for (idx, id, c) in occ {
-        let _ = idx;
-        if *c < 1 || !DECORATED.iter().any(|need| accepts(*need, *id)) {
-            return None;
+    const NEED_IDX: [usize; 4] = [1, 3, 5, 7];
+    let mut takes = Vec::with_capacity(4);
+    for (idx, slot) in grid.iter().enumerate() {
+        match slot {
+            Some((id, c)) => {
+                if !NEED_IDX.contains(&idx) {
+                    return None;
+                }
+                if *c < 1 || !DECORATED.iter().any(|need| accepts(*need, *id)) {
+                    return None;
+                }
+                takes.push((idx, 1));
+            }
+            None => {
+                if NEED_IDX.contains(&idx) {
+                    return None;
+                }
+            }
         }
     }
     let decorated_pot = ITEM_DECORATED_POT;
     Some(SpecialHit {
         output: (decorated_pot, 1),
-        takes: occ.iter().map(|(i, _, _)| (*i, 1)).collect(),
+        takes,
         name: "decorated_pot",
     })
 }
 
 fn match_rocket(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
+    // jar FireworkRocketRecipe.matches（无序）：纸槽恰 1、火药槽 1..3（按槽计数，
+    // 非件数），其余槽须为星；每槽扣 1（原版逐槽 shrink 口径）。
     let (fuel, shell, star_item, out, count) = ROCKET;
-    let mut papers = 0;
+    let mut shells = 0;
     let mut powders = 0;
-    let mut stars = 0;
-    for (_, id, c) in occ {
+    for (_, id, _) in occ {
         if *id == shell {
-            papers += *c;
+            shells += 1;
         } else if *id == fuel {
-            powders += *c;
-        } else if *id == star_item {
-            stars += *c;
-        } else {
+            powders += 1;
+        } else if *id != star_item {
             return None;
         }
     }
-    if papers < 1 || powders < 1 || powders > 3 {
+    if shells != 1 || powders < 1 || powders > 3 {
         return None;
     }
-    let _ = stars;
     let takes: Vec<(usize, i32)> = occ.iter().map(|(i, _, _)| (*i, 1)).collect();
     Some(SpecialHit { output: (out, count), takes, name: "firework_rocket" })
 }
 
 fn match_star(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
-    let mut powders = 0;
+    // jar FireworkStarRecipe.matches（无序，按槽计数）：火药槽恰 1、染料槽≥1、
+    // 形状/径迹/闪烁槽各≤1；其余一律不命中。每槽扣 1。
+    let mut fuels = 0;
     let mut dyes = 0;
-    let mut ok = true;
-    for (_, id, c) in occ {
+    let mut shapes = 0;
+    let mut trails = 0;
+    let mut twinkles = 0;
+    for (_, id, _) in occ {
         if *id == STAR_FUEL {
-            powders += *c;
+            fuels += 1;
         } else if accepts(STAR_DYE, *id) {
-            dyes += *c;
-        } else if STAR_SHAPES.contains(id) || *id == STAR_TRAIL || *id == STAR_TWINKLE {
-            if *c < 1 {
-                ok = false;
-            }
+            dyes += 1;
+        } else if STAR_SHAPES.iter().any(|need| accepts(*need, *id)) {
+            shapes += 1;
+        } else if *id == STAR_TRAIL {
+            trails += 1;
+        } else if *id == STAR_TWINKLE {
+            twinkles += 1;
         } else {
-            ok = false;
+            return None;
         }
     }
-    if !ok || powders != 1 || dyes < 1 {
+    if fuels != 1 || dyes < 1 || shapes > 1 || trails > 1 || twinkles > 1 {
         return None;
     }
     let takes: Vec<(usize, i32)> = occ.iter().map(|(i, _, _)| (*i, 1)).collect();
@@ -519,29 +544,30 @@ fn match_fade(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
     }
 }
 
-fn match_mapext(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
-    if occ.len() != 2 {
+fn match_mapext(grid: &[Option<(i32, i32)>]) -> Option<SpecialHit> {
+    // jar MapExtendingRecipe（定形 3x3）：pattern `###/#x#/`###，中央成图、
+    // 其余 8 格纸，9 格全非空。原版产物=同图缩放+1（MAP_POST_PROCESSING.SCALE，
+    // 无 NBT 跟踪，按原样返图，残留见 §5.61）。
+    if grid.len() != 9 {
         return None;
     }
     let (map_need, paper) = MAPEXT;
-    let map_item = ITEM_MAP;
-    let mut take_m = None;
-    let mut take_p = None;
-    for (idx, id, c) in occ {
-        if take_m.is_none() && accepts(map_need, *id) && *c >= 1 {
-            take_m = Some(*idx);
-        } else if take_p.is_none() && *id == paper && *c >= 1 {
-            take_p = Some(*idx);
-        } else {
+    let mut center = None;
+    let mut takes = Vec::with_capacity(9);
+    for (idx, slot) in grid.iter().enumerate() {
+        let Some((id, _)) = slot else { return None };
+        if idx == 4 {
+            if !accepts(map_need, *id) {
+                return None;
+            }
+            center = Some(*id);
+        } else if *id != paper {
             return None;
         }
+        takes.push((idx, 1));
     }
-    match (take_m, take_p) {
-        (Some(mi), Some(pi)) if mi != pi => {
-            Some(SpecialHit { output: (map_item, 1), takes: vec![(mi, 1), (pi, 1)], name: "map_extending" })
-        }
-        _ => None,
-    }
+    let fid = center?;
+    Some(SpecialHit { output: (fid, 1), takes, name: "map_extending" })
 }
 
 fn match_repair(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
@@ -549,8 +575,11 @@ fn match_repair(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
         return None;
     }
     let (a, b) = (occ[0], occ[1]);
-    // 两件同物（各 ≥1）：MVP 无耐久附魔口径，合二为一（见 HANDOFF §5.58）。
-    if a.1 == b.1 && a.2 >= 1 && b.2 >= 1 {
+    // jar RepairItemRecipe.canCombine（无序）：同物、每槽恰 1 件，且双方须带
+    // MAX_DAMAGE + DAMAGE 组件。Slot 无 component 解码，组件项无法校验
+    // （残留 §5.61，宁可放宽不错杀）；只收紧件数口径（原版 count==1）。
+    // 耐久/附魔合并算法同样无 NBT 口径，合二为一（残留）。
+    if a.1 == b.1 && a.2 == 1 && b.2 == 1 {
         // 排除 banner（走复制规则）与 transmute/dye 已命中形状：调用方顺序保证。
         return Some(SpecialHit {
             output: (a.1, 1),
@@ -586,31 +615,35 @@ fn match_shield(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
 }
 
 fn match_book(occ: &[(usize, i32, i32)]) -> Option<SpecialHit> {
-    if occ.len() != 2 {
-        return None;
-    }
+    // jar BookCloningRecipe.matches（无序）：成书槽恰 1（须带 WRITTEN_BOOK_CONTENT
+    // 且代数在允许范围，无 NBT 跟踪，残留）+ 空书槽≥1；其余不允许。
+    // jar assemble：产物数=空书槽数（`createWithOriginalComponents(result, book,
+    // 空书槽数-1)` 即 result.count + 槽数 - 1 = 槽数）；源书不消耗（原版抄写口径）。
     let (src, mat_need, out) = BOOK;
-    let mut take_w = None;
-    let mut take_s = None;
-    for (idx, id, c) in occ {
-        if take_w.is_none() && accepts(mat_need, *id) && *c >= 1 {
-            take_w = Some(*idx);
-        } else if take_s.is_none() && *id == src && *c >= 1 {
-            take_s = Some(*idx);
+    let mut written = 0;
+    let mut blanks = 0;
+    for (_, id, _) in occ {
+        if *id == src {
+            written += 1;
+        } else if accepts(mat_need, *id) {
+            blanks += 1;
         } else {
             return None;
         }
     }
-    // 源书不消耗（原版抄写口径），只扣空书。
-    match (take_w, take_s) {
-        (Some(wi), Some(_)) => {
-            Some(SpecialHit { output: (out, 1), takes: vec![(wi, 1)], name: "book_cloning" })
-        }
-        _ => None,
+    if written != 1 || blanks < 1 {
+        return None;
     }
+    let takes: Vec<(usize, i32)> = occ
+        .iter()
+        .filter(|(_, id, _)| accepts(mat_need, *id))
+        .map(|(i, _, _)| (*i, 1))
+        .collect();
+    Some(SpecialHit { output: (out, blanks), takes, name: "book_cloning" })
 }
 
-/// 特殊合成总入口（vanilla 未命中时的回落分支；2x2/3x3 通用多重集口径）。
+/// 特殊合成总入口（vanilla 未命中时的回落分支；定形类要求 3x3 切片，
+/// 无序类 2x2/3x3 通用，见本文件 P73 口径说明）。
 /// 顺序： imbue/decorated/rocket/star/fade/mapext/map_clone/transmute/dye/
 /// banner/shield/book/repair（repair 最末，避免吞掉同物双件的其它规则）。
 pub fn match_special(grid: &[Option<(i32, i32)>]) -> Option<SpecialHit> {
@@ -618,18 +651,71 @@ pub fn match_special(grid: &[Option<(i32, i32)>]) -> Option<SpecialHit> {
     if occ.is_empty() {
         return None;
     }
-    match_imbue(&occ)
-        .or_else(|| match_decorated(&occ))
+    match_imbue(grid)
+        .or_else(|| match_decorated(grid))
         .or_else(|| match_rocket(&occ))
         .or_else(|| match_star(&occ))
         .or_else(|| match_fade(&occ))
-        .or_else(|| match_mapext(&occ))
+        .or_else(|| match_mapext(grid))
         .or_else(|| match_transmute(&occ))
         .or_else(|| match_dye(&occ))
         .or_else(|| match_banner(&occ))
         .or_else(|| match_shield(&occ))
         .or_else(|| match_book(&occ))
         .or_else(|| match_repair(&occ))
+}
+
+/// P73：特殊 SHIFT 补料谓词。锁定命中（`name` + 产物 `out_id`）后，空格按位接受：
+/// 定形类按槽位角色接受（imbue 中央滞留瓶/环箭；decorated 仅菱形四槽；
+/// mapext 中央成图/环纸）；无序类接受该类任意料（重匹配兜底结构校验）。
+/// book 只补空书（源书不消耗，不补第二本成书）。
+pub fn special_refill_accept(name: &str, out_id: i32, idx: usize, id: i32) -> bool {
+    match name {
+        "tipped_arrow" => {
+            if idx == 4 {
+                id == IMBUE.1
+            } else {
+                id == IMBUE.0
+            }
+        }
+        "decorated_pot" => {
+            matches!(idx, 1 | 3 | 5 | 7) && DECORATED.iter().any(|need| accepts(*need, id))
+        }
+        "map_extending" => {
+            if idx == 4 {
+                id == out_id
+            } else {
+                id == MAPEXT.1
+            }
+        }
+        "map_cloning" => accepts(MAP_CLONE.0, id) || id == MAP_CLONE.1,
+        "banner_duplicate" => id == out_id,
+        "repair_item" => id == out_id,
+        "firework_rocket" => {
+            let (fuel, shell, star_item, _, _) = ROCKET;
+            id == fuel || id == shell || id == star_item
+        }
+        "firework_star" => {
+            id == STAR_FUEL
+                || accepts(STAR_DYE, id)
+                || STAR_SHAPES.iter().any(|need| accepts(*need, id))
+                || id == STAR_TRAIL
+                || id == STAR_TWINKLE
+        }
+        "firework_star_fade" => id == FADE.0 || accepts(FADE.1, id),
+        "shield_decoration" => id == SHIELD.0 || accepts(SHIELD.1, id),
+        "book_cloning" => accepts(BOOK.1, id),
+        _ => {
+            // transmute32/dye6：按配方名回查生成行。
+            if let Some((t_in, t_mat, _, _, _)) = TRANSMUTE.iter().find(|r| r.4 == name) {
+                accepts(*t_in, id) || accepts(*t_mat, id)
+            } else if let Some((tgt, _, _)) = DYE_TARGETS.iter().find(|r| r.2 == name) {
+                id == *tgt || accepts(DYE_TAG, id)
+            } else {
+                false
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -645,6 +731,13 @@ mod tests {
         }
         g
     }
+    fn grid9(cells: &[(usize, Option<(i32, i32)>)]) -> Vec<Option<(i32, i32)>> {
+        let mut g = vec![None; 9];
+        for (i, c) in cells {
+            g[*i] = *c;
+        }
+        g
+    }
     #[test]
     fn special_covers_jar_truth() {
         assert_eq!(TRANSMUTE.len(), 32, "P69 transmute（除 map_cloning）行数");
@@ -652,45 +745,214 @@ mod tests {
         assert_eq!(BANNER_COLORS.len(), 16, "P69 banner 颜色数");
         assert_eq!(MAP_CLONE.2, 1);
         assert_eq!(MAP_CLONE.3, 8);
-        // bundle 染色：黑 bundle + 黑染料 -> 黑 bundle。
-        let g = grid4(&[Some((id("minecraft:black_bundle"), 1)), Some((id("minecraft:black_dye"), 1))]);
+        // bundle 染色：黑 bundle + 黑染料 -> 黑 bundle（无序，换位仍命中）。
+        let g = grid4(&[Some((id("minecraft:black_dye"), 1)), Some((id("minecraft:black_bundle"), 1))]);
         let hit = match_special(&g).expect("black bundle transmute");
         assert_eq!(hit.output, (id("minecraft:black_bundle"), 1));
         // 皮革靴 + 红染料 -> 皮革靴。
         let g = grid4(&[Some((id("minecraft:leather_boots"), 1)), Some((id("minecraft:red_dye"), 1))]);
         let hit = match_special(&g).expect("leather dye");
         assert_eq!(hit.output, (id("minecraft:leather_boots"), 1));
-        // 箭 8 + 滞留瓶 -> 毒箭 8。
-        let g = vec![
-            Some((id("minecraft:arrow"), 4)),
-            Some((id("minecraft:arrow"), 4)),
-            Some((id("minecraft:lingering_potion"), 1)),
-            None, None, None, None, None, None,
-        ];
-        let hit = match_special(&g).expect("imbue");
-        assert_eq!(hit.output, (id("minecraft:tipped_arrow"), 8));
-        // 盾 + 白旗 -> 盾。
-        let g = grid4(&[Some((id("minecraft:shield"), 1)), Some((id("minecraft:white_banner"), 1))]);
+        // 盾 + 白旗 -> 盾（无序，换位仍命中）。
+        let g = grid4(&[Some((id("minecraft:white_banner"), 1)), Some((id("minecraft:shield"), 1))]);
         let hit = match_special(&g).expect("shield deco");
         assert_eq!(hit.output, (id("minecraft:shield"), 1));
-        // 两把同剑 -> 修一件。
+        // 两把同剑（每把 1 件）-> 修一件。
         let g = grid4(&[Some((id("minecraft:iron_sword"), 1)), Some((id("minecraft:iron_sword"), 1))]);
         let hit = match_special(&g).expect("repair");
         assert_eq!(hit.output, (id("minecraft:iron_sword"), 1));
-        // 同色双旗 -> 双旗（复制）。
+        // 同色双旗 -> 双旗（复制，无序）。
         let g = grid4(&[Some((id("minecraft:red_banner"), 1)), Some((id("minecraft:red_banner"), 1))]);
         let hit = match_special(&g).expect("banner dup");
         assert_eq!(hit.output, (id("minecraft:red_banner"), 2));
-        // 火箭：纸 + 火药 -> 火箭×3。
-        let g = grid4(&[Some((id("minecraft:paper"), 1)), Some((id("minecraft:gunpowder"), 1))]);
+        // 火箭：纸 + 火药 -> 火箭×3（无序）。
+        let g = grid4(&[Some((id("minecraft:gunpowder"), 1)), Some((id("minecraft:paper"), 1))]);
         let hit = match_special(&g).expect("rocket");
         assert_eq!(hit.output, (id("minecraft:firework_rocket"), 3));
-        // 地图扩展：成图 + 纸 -> 图。
-        let g = grid4(&[Some((id("minecraft:filled_map"), 1)), Some((id("minecraft:paper"), 1))]);
-        let hit = match_special(&g).expect("map extend");
-        assert_eq!(hit.output, (id("minecraft:map"), 1));
         // vanilla 形状不受影响：单木板无特殊命中。
         let g = grid4(&[Some((id("minecraft:oak_planks"), 1))]);
         assert!(match_special(&g).is_none());
+        // 空格无命中。
+        let g: Vec<Option<(i32, i32)>> = vec![None; 9];
+        assert!(match_special(&g).is_none());
+    }
+    #[test]
+    fn special_imbue_is_shaped() {
+        let arrow = id("minecraft:arrow");
+        let pot = id("minecraft:lingering_potion");
+        // 定形：中央滞留瓶 + 环箭 8 -> 毒箭 8。
+        let mut cells = vec![];
+        for i in 0..9 {
+            cells.push((i, Some((if i == 4 { pot } else { arrow }, 1))));
+        }
+        let g = grid9(&cells);
+        let hit = match_special(&g).expect("imbue shaped");
+        assert_eq!(hit.output, (id("minecraft:tipped_arrow"), 8));
+        assert_eq!(hit.takes.len(), 9);
+        // 错序反例：滞留瓶放角落 -> 无命中。
+        let mut cells = vec![];
+        for i in 0..9 {
+            cells.push((i, Some((if i == 0 { pot } else { arrow }, 1))));
+        }
+        assert!(match_special(&grid9(&cells)).is_none(), "potion must be center");
+        // 2x2 背包格永远不命中（原版要工作台）。
+        let g = grid4(&[
+            Some((arrow, 4)),
+            Some((arrow, 4)),
+            Some((pot, 1)),
+            None,
+        ]);
+        assert!(match_special(&g).is_none(), "imbue needs 3x3");
+    }
+    #[test]
+    fn special_decorated_is_shaped_diamond() {
+        let brick = id("minecraft:brick");
+        // 定形菱形 back=1/left=3/right=5/front=7。
+        let g = grid9(&[
+            (1, Some((brick, 1))),
+            (3, Some((brick, 1))),
+            (5, Some((brick, 1))),
+            (7, Some((brick, 1))),
+        ]);
+        let hit = match_special(&g).expect("decorated diamond");
+        assert_eq!(hit.output, (id("minecraft:decorated_pot"), 1));
+        // 错序反例：四角放料 -> 无命中。
+        let g = grid9(&[
+            (0, Some((brick, 1))),
+            (2, Some((brick, 1))),
+            (6, Some((brick, 1))),
+            (8, Some((brick, 1))),
+        ]);
+        assert!(match_special(&g).is_none(), "sherds must be diamond");
+        // 2x2 四料 -> 无命中。
+        let g = grid4(&[
+            Some((brick, 1)),
+            Some((brick, 1)),
+            Some((brick, 1)),
+            Some((brick, 1)),
+        ]);
+        assert!(match_special(&g).is_none(), "decorated needs 3x3");
+    }
+    #[test]
+    fn special_mapext_is_shaped_and_returns_same_map() {
+        let filled = id("minecraft:filled_map");
+        let paper = id("minecraft:paper");
+        let mut cells = vec![];
+        for i in 0..9 {
+            cells.push((i, Some((if i == 4 { filled } else { paper }, 1))));
+        }
+        let g = grid9(&cells);
+        let hit = match_special(&g).expect("map extending shaped");
+        // 原样返图（缩放等级无 NBT 口径，残留）。
+        assert_eq!(hit.output, (filled, 1));
+        assert_eq!(hit.takes.len(), 9);
+        // 错序反例：中央放纸 -> 无命中。
+        let mut cells = vec![];
+        for i in 0..9 {
+            cells.push((i, Some((if i == 4 { paper } else { filled }, 1))));
+        }
+        assert!(match_special(&grid9(&cells)).is_none(), "map must be center");
+        // 2x2 成图 + 纸 -> 无命中（原版要工作台）。
+        let g = grid4(&[Some((filled, 1)), Some((paper, 1))]);
+        assert!(match_special(&g).is_none(), "mapext needs 3x3");
+    }
+    #[test]
+    fn special_rocket_counts_slots() {
+        let paper = id("minecraft:paper");
+        let powder = id("minecraft:gunpowder");
+        let star = id("minecraft:firework_star");
+        // 纸 + 2 火药槽 + 星 -> 命中。
+        let g = grid4(&[Some((paper, 1)), Some((powder, 2)), Some((powder, 1))]);
+        let hit = match_special(&g).expect("rocket 2 powder slots");
+        assert_eq!(hit.output, (id("minecraft:firework_rocket"), 3));
+        // 双纸槽 -> 无命中（jar 纸恰 1 槽）。
+        let g = grid4(&[Some((paper, 1)), Some((paper, 1)), Some((powder, 1))]);
+        assert!(match_special(&g).is_none(), "exactly one paper slot");
+        // 4 火药槽 -> 无命中（jar 火药槽 ≤3）。
+        let g = grid9(&[
+            (0, Some((paper, 1))),
+            (1, Some((powder, 1))),
+            (2, Some((powder, 1))),
+            (3, Some((powder, 1))),
+            (4, Some((powder, 1))),
+        ]);
+        assert!(match_special(&g).is_none(), "at most 3 powder slots");
+        // 星可选：纸 + 火药 + 星 -> 命中。
+        let g = grid4(&[Some((paper, 1)), Some((powder, 1)), Some((star, 1))]);
+        assert!(match_special(&g).is_some(), "star is optional extra");
+    }
+    #[test]
+    fn special_star_counts_slots() {
+        let fuel = id("minecraft:gunpowder");
+        let dye = id("minecraft:red_dye");
+        let feather = id("minecraft:feather");
+        // 火药 + 染料 + 羽毛 -> 命中。
+        let g = grid4(&[Some((fuel, 1)), Some((dye, 1)), Some((feather, 1))]);
+        let hit = match_special(&g).expect("star");
+        assert_eq!(hit.output, (id("minecraft:firework_star"), 1));
+        // 形状走 tag（骷髅头 skulls tag）-> 命中。
+        let skull = id("minecraft:skeleton_skull");
+        let g = grid4(&[Some((fuel, 1)), Some((dye, 1)), Some((skull, 1))]);
+        assert!(match_special(&g).is_some(), "skull shape via tag");
+        // 双火药槽 -> 无命中。
+        let g = grid4(&[Some((fuel, 1)), Some((fuel, 1)), Some((dye, 1))]);
+        assert!(match_special(&g).is_none(), "exactly one fuel slot");
+        // 无染料 -> 无命中。
+        let g = grid4(&[Some((fuel, 1)), Some((feather, 1))]);
+        assert!(match_special(&g).is_none(), "dye required");
+        // 双形状 -> 无命中。
+        let g = grid9(&[
+            (0, Some((fuel, 1))),
+            (1, Some((dye, 1))),
+            (2, Some((feather, 1))),
+            (3, Some((id("minecraft:fire_charge"), 1))),
+        ]);
+        assert!(match_special(&g).is_none(), "at most one shape");
+    }
+    #[test]
+    fn special_fade_book_repair_transfer() {
+        // 渐变：星 + 染料（无序）。
+        let g = grid4(&[
+            Some((id("minecraft:green_dye"), 1)),
+            Some((id("minecraft:firework_star"), 1)),
+        ]);
+        let hit = match_special(&g).expect("fade");
+        assert_eq!(hit.output, (id("minecraft:firework_star"), 1));
+        // 双染料 -> 无命中。
+        let g = grid4(&[
+            Some((id("minecraft:green_dye"), 1)),
+            Some((id("minecraft:red_dye"), 1)),
+        ]);
+        assert!(match_special(&g).is_none());
+        // 书：1 成书 + 2 空书 -> 2 成书，只扣空书。
+        let g = grid4(&[
+            Some((id("minecraft:written_book"), 1)),
+            Some((id("minecraft:writable_book"), 1)),
+            Some((id("minecraft:writable_book"), 3)),
+        ]);
+        let hit = match_special(&g).expect("book cloning x2");
+        assert_eq!(hit.output, (id("minecraft:written_book"), 2));
+        assert_eq!(hit.takes.len(), 2);
+        // 双成书 -> repair 命中（合二为一；原版书无耐久不命中，此处为 Slot 无组件
+        // 口径下的文档化放宽，见文件头残留说明）。
+        let g = grid4(&[
+            Some((id("minecraft:written_book"), 1)),
+            Some((id("minecraft:written_book"), 1)),
+        ]);
+        let hit = match_special(&g).expect("double written falls to repair");
+        assert_eq!(hit.name, "repair_item");
+        // 修理：2 件叠 + 1 件 -> 无命中（jar 每槽恰 1 件）。
+        let g = grid4(&[
+            Some((id("minecraft:iron_sword"), 2)),
+            Some((id("minecraft:iron_sword"), 1)),
+        ]);
+        assert!(match_special(&g).is_none(), "repair needs count==1 each");
+        // 地图复制：1 成图 + 3 空图（整叠）-> 4 成图。
+        let g = grid4(&[
+            Some((id("minecraft:filled_map"), 1)),
+            Some((id("minecraft:map"), 3)),
+        ]);
+        let hit = match_special(&g).expect("map cloning");
+        assert_eq!(hit.output, (id("minecraft:filled_map"), 4));
     }
 }

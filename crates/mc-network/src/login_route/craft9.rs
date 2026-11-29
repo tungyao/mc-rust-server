@@ -92,7 +92,7 @@ fn refill_one_from_inventory(ds: &DropState, conn: u64, session: &mut Craft9Sess
         }
         if let Some(stack) = take_from_inventory(ds, conn, |id| {
             crafting::RECIPES.iter().any(|r| crafting::recipe_accepts_ingredient(r, id))
-        }) {
+        }, 9) {
             session.grid[idx] = Some(stack);
             return true;
         }
@@ -121,7 +121,7 @@ fn refill_for_recipe(
                 continue;
             }
             if let Some(stack) =
-                take_from_inventory(ds, conn, |id| crafting::need_accepts(need, id))
+                take_from_inventory(ds, conn, |id| crafting::need_accepts(need, id), 9)
             {
                 session.grid[idx] = Some(stack);
                 filled = true;
@@ -139,7 +139,7 @@ fn refill_for_recipe(
         };
         if let Some(stack) = take_from_inventory(ds, conn, |id| {
             crafting::recipe_accepts_ingredient(recipe, id)
-        }) {
+        }, 9) {
             session.grid[idx] = Some(stack);
             true
         } else {
@@ -148,11 +148,12 @@ fn refill_for_recipe(
     }
 }
 
-/// 从背包按槽序取一叠（`accept` 过滤，单格最多 9 个），返回取出的栈。
+/// 从背包按槽序取一叠（`accept` 过滤，单格最多 `max_take` 个），返回取出的栈。
 fn take_from_inventory(
     ds: &DropState,
     conn: u64,
     accept: impl Fn(i32) -> bool,
+    max_take: i32,
 ) -> Option<(i32, i32)> {
     ds.with_inventory(conn, |inv| {
         for slot in mc_world::inventory::MAIN_START..=45 {
@@ -162,7 +163,7 @@ fn take_from_inventory(
             if !accept(id) {
                 continue;
             }
-            let take = count.min(9);
+            let take = count.min(max_take);
             inv.set_slot(
                 slot as usize,
                 if count > take { Some((id, count - take)) } else { None },
@@ -468,8 +469,14 @@ fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &
         let locked = match crafting::match_recipe_9(session.grid) {
             Some(r) => Some(r),
             None => {
-                // P69：vanilla 无匹配时先试特殊分支（格内余量单轮连做，无背包补料）。
+                // P73：vanilla 无匹配时试特殊分支（锁定首个命中，多轮 + 背包补料，
+                // 与 crafting SHIFT 同口径；补料谓词走 special_refill_accept）。
                 if mc_world::special::match_special(&session.grid).is_some() {
+                    let first = mc_world::special::match_special(&session.grid)
+                        .expect("just matched");
+                    let (lock_name, lock_out) = (first.name, first.output.0);
+                    // repair 件数敏感（两槽恰 1 件），每槽只补 1 件；其余按槽 ≤9 件。
+                    let per_slot = if lock_name == "repair_item" { 1 } else { 9 };
                     let mut rounds = 0;
                     loop {
                         rounds += 1;
@@ -482,6 +489,9 @@ fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &
                         else {
                             break;
                         };
+                        if hit.name != lock_name {
+                            break;
+                        }
                         let (id, count) = hit.output;
                         let fits = ds
                             .with_inventory(conn, |inv| inv.free_slots_for(id, count))
@@ -495,6 +505,30 @@ fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &
                             break;
                         }
                         session.grid = g;
+                        // 先补料后入库：本轮产物不参与补料（否则同物配方会把刚修好
+                        // 的剑又拉回格子，产物应进包；补料只用轮前背包余料）。
+                        // 逐槽补、命中锁定配方即停（与 2x2 背包同口径）。
+                        for idx in 0..mc_world::crafting::GRID9_SIZE {
+                            if session.grid[idx].is_some() {
+                                continue;
+                            }
+                            let accept = |aid: i32| {
+                                mc_world::special::special_refill_accept(
+                                    lock_name, lock_out, idx, aid,
+                                )
+                            };
+                            let Some(stack) =
+                                take_from_inventory(ds, conn, accept, per_slot)
+                            else {
+                                continue;
+                            };
+                            session.grid[idx] = Some(stack);
+                            if mc_world::special::match_special(&session.grid)
+                                .is_some_and(|h| h.name == lock_name)
+                            {
+                                break;
+                            }
+                        }
                         ds.with_inventory(conn, |inv| {
                             assert_eq!(inv.add_item(id, count), 0, "capacity pre-checked");
                         });

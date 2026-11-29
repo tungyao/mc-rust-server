@@ -1415,6 +1415,55 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
   （452→62）→取货输入-1，全 PASS live；smoke/drag/fall 回归全 PASS。
 - 排查实录：join 慢（Health 晚到 ~13s）时投喂中途到货被旧 Content 吞掉——`join()` 改保留
   最新包，场景先查 join 包；smoke 改相对断言（持久化背包重跑非满 64）。
+### 5.61 P73 C批特殊配方原版化（定形收紧+转移语义+SHIFT补料，special 双场景 PASS live）
+
+- 口径（javap 26.3 jar，`%APPDATA%/.minecraft/versions/26.3/26.3.jar`）：
+  定形类 `getItem(II)` 精确位置——`ImbueRecipe` 要求 width=height=3 且中央 (1,1) 为
+  source（环 8 格 material）、`DecoratedPotRecipe` 要求 3x3 恰 4 料且
+  back=(1,0)/left=(0,1)/right=(2,1)/front=(1,2)、`MapExtendingRecipe` 走
+  `ShapedRecipePattern ###/#x#/###`（中央成图）；无序类全线性 `getItem(I)` 遍历——
+  rocket（纸槽恰1/火药槽1..3/星任意）、star（火药槽恰1/染料槽≥1/形状·径迹·闪烁槽
+  各≤1）、fade（星+染料恰2槽）、banner（同色恰2槽）、shield（盾+旗恰2槽）、book
+  （成书恰1槽+空书≥1槽，产物数=空书槽数，源书不消耗）、dye（目标恰1+染料≥1）、
+  transmute32（输入恰1槽+材料恰1槽）、repair（`canCombine` 同物且每槽恰1件）。
+  `match_special` 改传 grid 切片（定形类先判 `grid.len()==9`，2x2 背包格三类永不命中；
+  无序类 2x2/3x3 通用）；`mapext` 产物由空图改为返同图（`fid`，缩放等级无 NBT 口径，
+  按原样返图）；`book` 支持多空书（产物=槽数）；`star` 形状料改 `accepts`（原
+  `STAR_SHAPES.contains(id)` 把 tag 负数 id 当正数比，骷髅头形状永不命中，修）。
+- 转移/NBT（Slot 无 component codec，不动协议）：耐久/附魔合并、旗图案/盾徽转移、
+  地图缩放、药水/烟火 NBT、成书代数、repair 可修理组件（MAX_DAMAGE/DAMAGE）、
+  banner 空白/图案面、shield 无图案盾、dye 的 DYE 组件——全部文档化残留（宁可放宽
+  不错杀：repair 同物双1件即合、banner 同色即复制）。`--check` 口径：
+  `gen_special.py` HAND 与 `special.rs` 手写区同源（改脚本同步，`--check` 一致）。
+- SHIFT（与 crafting SHIFT 同口径）：特殊分支锁定首个命中（`name`），循环
+  “匹配（同名）→扣料→补料→入库”；补料谓词 `special_refill_accept`（定形按槽位角色，
+  无序按类任意料，book 只补空书）；逐槽补、命中锁定配方即停；先补料后入库
+  （本轮产物不参与补料，防同物配方回拉）；repair 按槽 1 件（`canCombine` 件数敏感），
+  其余按槽 ≤9 件（与工作台 `take_from_inventory` 同口径）。2x2（`inventory.rs`）与
+  工作台（`craft9.rs`）同逻辑。单轮 PICKUP 不动。
+- bot+MCP：`live_bot special` 追加盾徽步（自定义 give 含盾+白旗才跑，默认 2 铁剑
+  行为不变）+ `server.py --selftest-play` 加 `--give` 透传；`tools/mc-live-mcp/README.md`
+  runbook 追加新例；默认给料仍 `minecraft:iron_sword,2`。
+- 单测：special 7 组（定形三类各有错序反例，无序类换位仍命中；格计数/多空书/件数收紧），
+  inventory `p73_special_shift_refills_from_bag`（格2+包2→2轮，守恒剩2），
+  craft9 P69 旧单测仍过（空包 SHIFT 产物进包不回拉）。
+- 真机（新二进制）：`PASS special: 2x2 repair 2 swords -> 1`、
+  `PASS special: shield+white_banner -> shield live`；stone（64→63/出62）、furnace
+  （3 轮烧+取+xp 0→1→2）、smithing、brewing、session_persist
+  （stone x64 + furnace 铁守恒 + resumed smelt）回归 PASS；自检 25565 通 + 配方 1185。
+- 排查实录：①初版特殊 SHIFT 先入库后补料——产物（同物）被补料拉回格子，
+  craft9 P69 单测 `total==1` 变 0（产物滞留格内）；改先补料后入库解决，2x2 同理。
+  ②初版补料填满所有空格——repair 第三槽失配只做 1 轮；改逐槽补+命中即停。
+  ③初版补料按槽 9 件——repair 格内出现 2 件叠失配；改 repair 按槽 1 件。
+  ④live shield 步 stash 剑时 `pos_of` 命中结果槽 0（空槽）导致光标非空 FAIL——
+  改只找 9..=45 背包槽。⑤session_persist 连跑两次在取铁矿/refresh 报包状态 FAIL，
+  第三次同名新 bot 即 PASS（包时序 flake，同 P70/P71  documented 类；本批改动在该
+  场景是冷路径——无合成调用）。
+- 残留风险：①jar 真值里 `InventoryMenu/CraftingMenu.quickMoveStack` + doClick 循环
+  均无背包→格补料（多轮只消耗格内余量）；本服 crafting SHIFT 补料是 P47/P56 起的
+  既有玩法口径（工作台 shape-aware），C 批 special 只是与之对齐，未改 vanilla 分支。
+  ②map_clone 按件数（1+空图件数）整叠扣，jar 按槽计数（残留，玩法等价）。
+  ③repair 非耐久物（2 泥土）亦合、banner 双空白亦复制——无组件下的放宽，文档化。
 ### 5.60 P71 A批正确性收尾（燃料补全+瘦身+窗号定性，stone/furnace/五回归 PASS live）
 
 - 范围（HANDOFF §5.57–§5.59 残留挑能独立验收的做，未全做）：①燃料表补全

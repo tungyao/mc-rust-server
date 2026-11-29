@@ -1119,6 +1119,8 @@ async fn scenario_brewing(
 
 /// special: 2x2 背包修理（2 把铁剑 → 1 把）：左键拿整栈 → 右键分放格1/格2 →
 /// 结果槽显示 repaired → 取走格空光标拿货。走 crafting 特殊分支（无 GUI）。
+/// P73：若自定义 give 含盾 + 白旗，追加 shield_decoration（盾放格1/旗放格2 →
+/// 结果盾 → 取走），默认给料（2 铁剑）行为不变。
 async fn scenario_special(
     s: &mut TcpStream,
     name: &str,
@@ -1163,6 +1165,39 @@ async fn scenario_special(
     check!(c.slots[1].item_id == 0 && c.slots[2].item_id == 0, "grid must clear");
     check!(c.carried.item_id == sword && c.carried.count == 1, "cursor must hold 1 sword, carried={:?}", c.carried);
     println!("PASS special: 2x2 repair 2 swords -> 1 all live");
+    // P73：若额外投喂了盾 + 白旗（自定义 give），加测 shield_decoration（无序 2x2）。
+    let shield = mc_registry::item_id("minecraft:shield").unwrap() as i32;
+    let wbanner = mc_registry::item_id("minecraft:white_banner").unwrap() as i32;
+    if pos_of(&c, shield).is_none() || pos_of(&c, wbanner).is_none() {
+        println!("- shield_decoration skipped (no shield/banner give)");
+        return;
+    }
+    // 先把光标上的剑存回包（找背包空格左键放下；state 自增，避免与上一点击重号）。
+    st += 1;
+    let empty = c.slots.iter().enumerate().skip(9).find(|(_, sl)| sl.item_id == 0)
+        .map(|(i, _)| i as i16)
+        .expect("need an empty bag slot to stash sword");
+    send_click(s, 0, st, empty, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == 0, "cursor must be empty after stash, carried={:?}", c.carried);
+    // 盾放格1、白旗放格2（整栈拿起 → 右键各放 1）。
+    let sp = pos_of(&c, shield).unwrap();
+    send_click(s, 0, st, sp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    send_click(s, 0, st, 1, 1, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    let bp = pos_of(&c, wbanner).unwrap();
+    send_click(s, 0, st, bp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    send_click(s, 0, st, 2, 1, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.slots[0].item_id == shield && c.slots[0].count == 1,
+        "result must show decorated shield, got {:?}", c.slots[0]);
+    send_click(s, 0, st, 0, 0, packets::CLICK_PICKUP).await;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.slots[1].item_id == 0 && c.slots[2].item_id == 0, "grid must clear");
+    check!(c.carried.item_id == shield && c.carried.count == 1, "cursor must hold 1 shield, carried={:?}", c.carried);
+    println!("PASS special: shield+white_banner -> shield live");
 }
 
 /// fall: 飞高 35 格 → 落地摔死（Health 0）→ 点重生 → Respawn+区块+满血 → 再移动。
