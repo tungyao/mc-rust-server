@@ -106,6 +106,41 @@ pub struct CampfireSession {
     pub xp_due: f32,
 }
 
+/// P69 锻造会话：右键锻造台后按连接登记；槽 template/base/addition。
+/// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）。
+#[derive(Debug, Clone)]
+pub struct SmithSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub template: Option<(i32, i32)>,
+    pub base: Option<(i32, i32)>,
+    pub addition: Option<(i32, i32)>,
+}
+
+/// P69 酿造会话：右键酿造台后按连接登记；3 瓶 + 试剂 + 燃料。
+/// 瓶内药水类型是 potion_contents 组分（Slot 无 component 口径），按槽跟踪
+/// （新放入记 water 默认，见 HANDOFF §5.58）；进度由全服唯一 ticker 推进。
+/// **MVP**：只存内存会话（不写存档），断线即丢。
+#[derive(Debug, Clone)]
+pub struct BrewSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    /// 3 瓶：`(物品, 数量, potion 下标)`，下标进 [`mc_world::brewing::POTIONS`]。
+    pub bottles: [Option<(i32, i32, usize)>; 3],
+    pub reagent: Option<(i32, i32)>,
+    pub fuel: Option<(i32, i32)>,
+    /// 剩余 ticks（0=空闲；data0），总量（data2）。
+    pub remaining: i32,
+    pub total: i32,
+    /// 燃料剩余用量（data1）与总量（data3，1 烈焰粉=20）。
+    pub fuel_uses: i32,
+    pub fuel_total: i32,
+    /// 上次已同步的 ContainerData 四值（0x13 差量发送用）。
+    pub last_data: [i32; 4],
+}
+
 #[derive(Debug, Clone)]
 pub struct DragState {
     pub window: i32,
@@ -213,6 +248,9 @@ pub struct DropState {
     furnace: Mutex<HashMap<u64, FurnaceSession>>,
     /// P68 营火会话（仅当前连接/进程内；MVP 不写存档）。
     campfire: Mutex<HashMap<u64, CampfireSession>>,
+    /// P69 锻造/酿造会话（仅当前连接/进程内；MVP 不写存档）。
+    smith: Mutex<HashMap<u64, SmithSession>>,
+    brew: Mutex<HashMap<u64, BrewSession>>,
     /// P60 拖拽分堆进行态（QUICK_CRAFT 起拖→加槽→落子；非拖拽点击/断线清零）。
     drag: Mutex<HashMap<u64, DragState>>,
     // --- P53 批次 1：四项独立开关 + 纯服务端状态（全服唯一 ticker 推进） ---
@@ -288,6 +326,8 @@ impl DropState {
             stone: Mutex::new(HashMap::new()),
             furnace: Mutex::new(HashMap::new()),
             campfire: Mutex::new(HashMap::new()),
+            smith: Mutex::new(HashMap::new()),
+            brew: Mutex::new(HashMap::new()),
             drag: Mutex::new(HashMap::new()),
             xp_merge_enabled: AtomicBool::new(false),
             hunger_detail_enabled: AtomicBool::new(false),
@@ -480,6 +520,8 @@ impl DropState {
         self.tick_survival();
         // P68 炉子/营火烧制：同一唯一 ticker 内推进，连接侧绝不碰。
         self.tick_furnaces();
+        // P69 酿造：同一唯一 ticker 内推进，连接侧绝不碰。
+        self.tick_brewing();
     }
 
     /// P68：推进全部炉子会话（燃料消耗 + 进度 + 产物 + 0x12/0x13 差量同步）。
@@ -598,6 +640,106 @@ impl DropState {
                 let vv = (*v).clamp(0, i16::MAX as i32) as i16;
                 let mut db = Vec::new();
                 mc_protocol::packets::SetContainerData { window_id: window, property: i as i16, value: vv }
+                    .encode_body(&mut db);
+                hub.unicast(conn, mc_protocol::packets::PLAY_SET_CONTAINER_DATA_S2C_ID, db);
+            }
+        }
+    }
+
+    /// P69：推进全部酿造会话（燃料 + 进度 + 瓶内转化 + 0x12/0x13 差量同步）。
+    /// 锁顺序恒为 brew → inventory → hub 克隆，连接侧同序，绝不反序。
+    /// 口径（jar `BrewingStandBlockEntity.serverTick` 真值）：
+    /// 400 ticks/轮；1 烈焰粉 = 20 次酿造（每次耗 1 用量 + 1 试剂）；
+    /// 瓶子原位转化（数量保留）；中途断料/断燃料则进度清零重来。
+    pub(crate) fn tick_brewing(&self) {
+        use mc_world::brewing as B;
+        let blaze = mc_registry::item_id("minecraft:blaze_powder").unwrap_or(0) as i32;
+        // --- pass 1：只持 brew 锁推进，记下槽位/数据变化的连接 ---
+        // 槽位变化 -> 下发 0x12 全量；纯数据变化（进度/燃料）-> 只下发 0x13，
+        // 避免全量包与 click 回包错位（bot 按序读包，旧全量会盖住新状态）。
+        let dirty: Vec<(u64, BrewSession, bool)> = {
+            let mut map = self.brew.lock().unwrap_or_else(|p| p.into_inner());
+            let mut out = Vec::new();
+            for (conn, s) in map.iter_mut() {
+                let mut slots_dirty = false;
+                // 燃料：用量耗尽且燃料格有烈焰粉 -> 耗 1 粉，补 20 用量。
+                if s.fuel_uses <= 0 {
+                    if let Some((fid, fc)) = s.fuel {
+                        if fid == blaze {
+                            s.fuel = if fc > 1 { Some((fid, fc - 1)) } else { None };
+                            s.fuel_uses = B::FUEL_USES_PER_POWDER;
+                            s.fuel_total = B::FUEL_USES_PER_POWDER;
+                            slots_dirty = true;
+                        }
+                    }
+                }
+                // 可酿造：试剂在 + 燃料有余 + 至少一瓶命中配方。
+                let mut hits: [Option<(i32, usize)>; 3] = [None, None, None];
+                if let Some((rid, _)) = s.reagent {
+                    if s.fuel_uses > 0 {
+                        for (i, b) in s.bottles.iter().enumerate() {
+                            if let Some((bid, _, pot)) = b {
+                                if let Some((ob, op)) = B::brew_result(*bid, *pot, rid) {
+                                    hits[i] = Some((ob, op));
+                                }
+                            }
+                        }
+                    }
+                }
+                if hits.iter().any(|h| h.is_some()) {
+                    if s.remaining <= 0 {
+                        s.remaining = B::BREW_TICKS;
+                        s.total = B::BREW_TICKS;
+                    }
+                    s.remaining -= 1;
+                    if s.remaining <= 0 {
+                        // 开锅：每瓶原位转化（数量保留），试剂-1，燃料用量-1。
+                        for (i, h) in hits.into_iter().enumerate() {
+                            if let Some((ob, op)) = h {
+                                if let Some((_, c, _)) = s.bottles[i] {
+                                    s.bottles[i] = Some((ob, c, op));
+                                }
+                            }
+                        }
+                        if let Some((_, rc)) = s.reagent {
+                            s.reagent = if rc > 1 {
+                                s.reagent.map(|(id, _)| (id, rc - 1))
+                            } else {
+                                None
+                            };
+                        }
+                        s.fuel_uses -= 1;
+                        s.remaining = 0;
+                        slots_dirty = true;
+                    }
+                } else if s.remaining > 0 {
+                    // 断料/断燃料/无命中：进度清零（MVP 口径，见 HANDOFF §5.58）。
+                    s.remaining = 0;
+                }
+                let now = [s.remaining, s.fuel_uses, s.total, s.fuel_total];
+                if slots_dirty || now != s.last_data {
+                    out.push((*conn, s.clone(), slots_dirty));
+                }
+                s.last_data = now;
+            }
+            out
+        };
+        if dirty.is_empty() {
+            return;
+        }
+        let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let Some(hub) = hub else { return };
+        for (conn, sess, slots_dirty) in dirty {
+            if slots_dirty {
+                let body = crate::login_route::brewing::build_brewing_content_body(self, conn);
+                if let Some(body) = body {
+                    hub.unicast(conn, mc_protocol::packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body);
+                }
+            }
+            for (i, v) in [sess.remaining, sess.fuel_uses, sess.total, sess.fuel_total].iter().enumerate() {
+                let vv = (*v).clamp(0, i16::MAX as i32) as i16;
+                let mut db = Vec::new();
+                mc_protocol::packets::SetContainerData { window_id: mc_world::brewing::WINDOW_ID, property: i as i16, value: vv }
                     .encode_body(&mut db);
                 hub.unicast(conn, mc_protocol::packets::PLAY_SET_CONTAINER_DATA_S2C_ID, db);
             }
@@ -1724,6 +1866,59 @@ impl DropState {
     /// P68：在营火会话锁内执行闭包（锁顺序：先 campfire、再 inventory）。
     pub fn with_campfire<R>(&self, conn_id: u64, f: impl FnOnce(&mut CampfireSession) -> R) -> Option<R> {
         self.campfire.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P69：右键锻造台后开会话（同格重复开保留三槽；跨格重开清空）。
+    pub fn open_smith(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let mut sessions = self.smith.lock().unwrap_or_else(|p| p.into_inner());
+        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
+        if !same {
+            sessions.insert(conn_id, SmithSession { x, y, z, template: None, base: None, addition: None });
+        }
+    }
+
+    /// P69：锻造会话快照。
+    pub fn smith_session(&self, conn_id: u64) -> Option<SmithSession> {
+        self.smith.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P69：在锻造会话锁内执行闭包（锁顺序：先 smith、再 inventory，绝不反序）。
+    pub fn with_smith<R>(&self, conn_id: u64, f: impl FnOnce(&mut SmithSession) -> R) -> Option<R> {
+        self.smith.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P69：右键酿造台后开会话（同格重复开保留 3 瓶 + 试剂 + 燃料 + 进度；换格重开清空）。
+    pub fn open_brew(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let mut sessions = self.brew.lock().unwrap_or_else(|p| p.into_inner());
+        let same = sessions.get(&conn_id).map(|s| (s.x, s.y, s.z) == (x, y, z)).unwrap_or(false);
+        if !same {
+            sessions.insert(
+                conn_id,
+                BrewSession {
+                    x,
+                    y,
+                    z,
+                    bottles: [None, None, None],
+                    reagent: None,
+                    fuel: None,
+                    remaining: 0,
+                    total: mc_world::brewing::BREW_TICKS,
+                    fuel_uses: 0,
+                    fuel_total: mc_world::brewing::FUEL_USES_PER_POWDER,
+                    last_data: [0, 0, 0, 0],
+                },
+            );
+        }
+    }
+
+    /// P69：酿造会话快照。
+    pub fn brew_session(&self, conn_id: u64) -> Option<BrewSession> {
+        self.brew.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P69：在酿造会话锁内执行闭包（锁顺序：先 brew、再 inventory，绝不反序）。
+    pub fn with_brew<R>(&self, conn_id: u64, f: impl FnOnce(&mut BrewSession) -> R) -> Option<R> {
+        self.brew.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
     /// P47：离开/关闭会话（背包原样保留，光标由 `stow_cursor` 在断线时收回）。

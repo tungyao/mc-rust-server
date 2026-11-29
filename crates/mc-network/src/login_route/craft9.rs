@@ -468,6 +468,39 @@ fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &
         let locked = match crafting::match_recipe_9(session.grid) {
             Some(r) => Some(r),
             None => {
+                // P69：vanilla 无匹配时先试特殊分支（格内余量单轮连做，无背包补料）。
+                if mc_world::special::match_special(&session.grid).is_some() {
+                    let mut rounds = 0;
+                    loop {
+                        rounds += 1;
+                        if rounds > 4096 {
+                            break; // 防御性上限（见 vanilla 分支同注释）。
+                        }
+                        let grid = session.grid;
+                        let Some(hit) =
+                            mc_world::special::match_special(&grid)
+                        else {
+                            break;
+                        };
+                        let (id, count) = hit.output;
+                        let fits = ds
+                            .with_inventory(conn, |inv| inv.free_slots_for(id, count))
+                            .unwrap_or(0)
+                            >= count;
+                        if !fits {
+                            break;
+                        }
+                        let mut g = grid;
+                        if !mc_world::special::consume_special(&mut g, &hit) {
+                            break;
+                        }
+                        session.grid = g;
+                        ds.with_inventory(conn, |inv| {
+                            assert_eq!(inv.add_item(id, count), 0, "capacity pre-checked");
+                        });
+                    }
+                    return;
+                }
                 for _ in 0..mc_world::crafting::GRID9_SIZE {
                     if session.grid.iter().all(|s| s.is_some()) {
                         break;
@@ -522,7 +555,26 @@ fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &
     }
     let mut grid = session.grid;
     let outcome = ds.with_inventory(conn, |inv| {
-        let recipe = crafting::match_recipe_9(grid)?;
+        // P69：vanilla 未命中时回落特殊分支（输出/消耗走 SpecialHit）。
+        let Some(recipe) = crafting::match_recipe_9(grid) else {
+            let hit = mc_world::special::match_special(&grid)?;
+            let (id, count) = hit.output;
+            match inv.cursor() {
+                None => inv.set_cursor(Some((id, count))),
+                Some((cid, cc)) if cid == id => {
+                    let take = (mc_world::items::MAX_STACK - cc).min(count);
+                    inv.set_cursor(Some((id, cc + take)));
+                    if count > take {
+                        inv.add_item(id, count - take);
+                    }
+                }
+                _ => return None,
+            }
+            if mc_world::special::consume_special(&mut grid, &hit) {
+                return Some(grid);
+            }
+            return None;
+        };
         let (id, count) = recipe.result;
         match inv.cursor() {
             None => inv.set_cursor(Some((id, count))),
@@ -635,9 +687,13 @@ pub fn build_craft9_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
     let mut window_slots = vec![packets::Slot::empty(); 46];
     // P56 / 26.3 `CraftingMenu.slotChangedCraftingGrid`：结果槽由服务端按 1..=9 合成格
     // 权威算出并同步给客户端（原来恒发空，真实客户端看不到可点的结果）。
+    // P69：vanilla 未命中时回落特殊分支（与 click_result 一致）。
     window_slots[CRAFT9_RESULT_SLOT as usize] = match crafting::match_recipe_9(session.grid) {
         Some(recipe) => packets::Slot { item_id: recipe.result.0, count: recipe.result.1 },
-        None => packets::Slot::empty(),
+        None => match mc_world::special::match_special(&session.grid) {
+            Some(hit) => packets::Slot { item_id: hit.output.0, count: hit.output.1 },
+            None => packets::Slot::empty(),
+        },
     };
     for (i, stack) in session.grid.into_iter().enumerate() {
         window_slots[1 + i] = match stack {
@@ -669,7 +725,14 @@ pub fn build_result_slot_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
         .and_then(|session| crafting::match_recipe_9(session.grid))
     {
         Some(recipe) => packets::Slot { item_id: recipe.result.0, count: recipe.result.1 },
-        None => packets::Slot::empty(),
+        // P69：结果槽单槽包同样回落特殊分支。
+        None => match ds
+            .craft9_session(conn)
+            .and_then(|session| mc_world::special::match_special(&session.grid))
+        {
+            Some(hit) => packets::Slot { item_id: hit.output.0, count: hit.output.1 },
+            None => packets::Slot::empty(),
+        },
     };
     let state = ds.with_inventory(conn, |inv| inv.next_state())?;
     let mut body = Vec::new();
@@ -980,6 +1043,57 @@ mod tests {
         };
         assert!(!apply_click(&ds, 8, &click), "player window must stay 2×2");
         assert!(ds.craft9_session(8).unwrap().grid.iter().all(|s| s.is_none()));
+        let _ = std::fs::remove_dir_all(ds.save_dir());
+    }
+
+    /// P69：工作台 vanilla 未命中时回落特殊分支（2 铁剑 -> 修 1 把）。
+    #[test]
+    fn p69_workbench_special_repair_falls_back() {
+        let ds = state();
+        ds.load_inventory(31, "Special9");
+        let sword = mc_registry::item_id("minecraft:iron_sword").unwrap() as i32;
+        ds.open_craft9(31, 0, 64, 0);
+        ds.with_craft9(31, |s| {
+            s.grid[0] = Some((sword, 1));
+            s.grid[1] = Some((sword, 1));
+        });
+        // 结果槽显示修好的 1 把（特殊分支）。
+        let body = build_craft9_content_body(&ds, 31).expect("content");
+        let (c, _) = packets::SetContainerContent::decode_body(&body).unwrap();
+        assert_eq!(c.slots[0], packets::Slot { item_id: sword, count: 1 });
+        // 取走：格清空，光标拿货（vanilla 形状不受影响：单剑不出结果已由 special 单测覆盖）。
+        let click = packets::ContainerClick {
+            container_id: CRAFT9_WINDOW_ID,
+            state_id: 0,
+            slot: 0,
+            button: 0,
+            click_type: packets::CLICK_PICKUP,
+        };
+        assert!(apply_click(&ds, 31, &click));
+        let s = ds.craft9_session(31).unwrap();
+        assert!(s.grid.iter().all(|g| g.is_none()));
+        let cursor = ds.with_inventory(31, |inv| inv.cursor()).flatten();
+        assert_eq!(cursor, Some((sword, 1)));
+        // SHIFT 连做：再摆 2 把应直接进包（无补料，单轮）。
+        ds.with_craft9(31, |s| {
+            s.grid[0] = Some((sword, 1));
+            s.grid[1] = Some((sword, 1));
+        });
+        ds.with_inventory(31, |inv| inv.set_cursor(None));
+        let shift = packets::ContainerClick {
+            container_id: CRAFT9_WINDOW_ID,
+            state_id: 0,
+            slot: 0,
+            button: 0,
+            click_type: packets::CLICK_QUICK_MOVE,
+        };
+        assert!(apply_click(&ds, 31, &shift));
+        let total = ds
+            .with_inventory(31, |inv| {
+                inv.to_protocol_slots().iter().filter(|x| x.item_id == sword).map(|x| x.count).sum::<i32>()
+            })
+            .unwrap();
+        assert_eq!(total, 1, "shift must stow exactly one repaired sword");
         let _ = std::fs::remove_dir_all(ds.save_dir());
     }
 

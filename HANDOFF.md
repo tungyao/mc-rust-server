@@ -1444,6 +1444,49 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
   ②开窗后读 win0  hanging——开窗不下发 win0，要用已跟踪快照定位（stone 同坑变体）；
   ③喂料后 carried 未空——ticker 在 total 变化时也下发全量，与 click 回包错位，
   改纯数据变化只发 0x13；④首块 0.7 经验 floor=0 不发包是原版正确行为——bot 改攒 2 块再取。
+### 5.58 P69 锻造+酿造+特殊补全+实测（smithing/brewing/special 全 PASS live）
+
+- 数据：`scripts/gen_smithing.py`（transform12/trim18，按配方名去重断言；
+  tag 不展开，运行时按成员归属匹配）/`gen_brewing.py`（brewing279，
+  input 瓶+`potion_contents` 类型 + 试剂 → 输出瓶 + 类型，类型表 `POTIONS` 排序确定性）
+  /`gen_special.py`（transmute33/dye6/imbue1/bannerduplicate16/decorated1/rocket1/star1/
+  fade1/mapext1/repair1/shield1/bookcloning1，文件数逐类断言，tag 不展开）；
+  行数 smithing216/brewing436/special696，均 GEN 标记 + `--check` 一致；
+  `gen_recipes`/`gen_furnace`/`gen_stonecutting` --check 仍一致，crafting 1185/0/0/0 不变。
+- 反编译（javap 26.3 jar，`%APPDATA%/.minecraft/versions/26.3/26.3.jar` sha256 4508d006）：
+  `MenuType.<clinit>` ldc 序确认 brewing_stand=11（P67 备用转正）、smithing=21；
+  `SmithingMenu` TEMPLATE=0/BASE=1/ADDITION=2/RESULT=3；
+  `BrewingStandMenu` 瓶 0/1/2 + 试剂 3 + 燃料 4（SLOT_COUNT=5，背包 5..=40），
+  ContainerData 0=brewTime/1=fuel/2=totalBrew/3=totalFuel；
+  `BrewingStandBlockEntity` BREWING_TIME_SECONDS=20（400 ticks）、DEFAULT_FUEL_USES=20
+  （1 烈焰粉=20 次酿造，燃料槽按 `BREWING_FUEL` 组件口径只收烈焰粉）。
+- 服务端 GUI：窗口 8（smithing/menu21）/窗口 7（brewing/menu11）会话
+  （`login_route/smithing.rs` 335 行/`brewing.rs` 398 行），右键开窗；
+  锻造无配方按钮（结果三槽直算，取货三槽各扣 1，`ItemCombinerMenu.onTake` 收缩口径）；
+  酿造 tick（400/轮，试剂-1 + 燃料用量-1 + 瓶内原位转化）由全服唯一 ticker 推进
+  （`DropState::tick_brewing`，锁序 brew→inventory→hub），槽变发 0x12/纯数据变只发 0x13；
+  特殊类走 crafting 特殊分支（`special.rs` 多重集匹配 + `takes` 逐格扣数），
+  2x2（`inventory.rs` 结果/Shift/显示）与 3x3（`craft9.rs` 结果/SHIFT/显示）均回落，
+  vanilla 未命中才进特殊（零风险，1185 不变），不要 GUI。
+  放置/挖掘走 P63/P64 通用同名口径（`smithing_table`24157/`brewing_stand`11193 已可放可掉）。
+- bot+MCP：`live_bot smithing/brewing/special` + MCP `live_play` 三分支 + 给料默认
+  （台+模板+斧+锭 / 台+2粉+4疣+3瓶 / 2铁剑）+ README runbook 行。
+  smithing（放台→开窗8→三槽进料→取下界斧三槽各-1）、brewing（放台→开窗7→瓶/疣/粉→
+  两轮 400tick 试剂各-1，水→粗制→力量链成立）、special（2 铁剑分放格1/格2→修 1 把）
+  全 PASS live；stone/furnace 回归 PASS live。
+- 已知 MVP 偏差（文档化，非 bug）：①药水类型是 `potion_contents` 组分，
+  Slot 无 component codec（解码遇组分报错，不断线只为闭环瓶子永无组分），
+  类型由服务端按槽跟踪（新瓶默认 water），客户端看瓶子无类型区分；
+  ②瓶子可堆叠（原版上限 1）；③取瓶/换瓶丢类型（槽内保留，取出即失）；
+  ④中途断料进度清零（原版保持）；⑤饰纹/毒箭/火箭等形状要求放宽为多重集；
+  ⑥transmute 修理等无耐久/附魔/NBT/地图缩放/旗图案转移口径（合二为一/原样返图）；
+  ⑦断线丢会话内物品（与 StoneSession 同口径）；⑧燃料槽按物品 id 收烈焰粉
+  （jar 是 `BREWING_FUEL` 组件口径）；⑨特殊 SHIFT 无背包补料（格内余量单轮）。
+- 排查实录：①smithing 首跑 open 后无 win8 回包——bot 在循环内已逐个消费回包，
+  循环后又空读一次（stone 同模式无此多余读）；看服端 debug 日志三连 click 全处理，
+  改复用末轮回包；②brewing 第二轮无粉——只给了 1 粉全进燃料槽，改给 2 粉并从燃料槽取 1 进试剂；
+  ③`cargo test --workspace` 链 mc-server.exe 被 live 服锁住——改 `--exclude mc-server`
+  + 单跑 `--lib`；④p27 并行抖动复现一次，单跑复核过。
 ### 5.55 P66 真进服bot三幕实玩（live_play MCP）
 
 - 新增 crates/mc-network/src/bin/live_bot.rs：真进服 bot（join/移动/放/挖/拖拽/摔死重生），

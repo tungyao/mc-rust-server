@@ -1,11 +1,14 @@
 //! live_bot: 真进服 bot（连 LIVE mc-server.exe，默认 127.0.0.1:25565）。
 //!
-//! 用法: live_bot <smoke|drag|fall|stone|furnace> [--addr 127.0.0.1:25565] [--name McpBot]
+//! 用法: live_bot <smoke|drag|fall|stone|furnace|smithing|brewing> [--addr 127.0.0.1:25565] [--name McpBot]
 //!   smoke: join → 移动 → 放 1 石头（BlockUpdate+ack+槽位-1）→ 挖掉（变空气）
 //!   drag:  快捷合成拖拽（需提前 /api/give 发木板）：拿起 → 划过两格 → 落子均分
 //!   fall:  飞高 35 格再落地摔死 → Health 0 → 点重生 → Respawn+区块+满血 → 再移动
 //!   stone: 切石机（需投喂切石机+石头）：脚下放机 → 右键开窗2 → 放料 → 选第2配方 → 取货扣1
 //!   furnace: 炉子（需投喂炉子+煤+铁矿）：脚下放炉 → 右键开窗3 → 铁矿进0煤进1 → 等烧好 → 取货扣1+经验涨
+//!   smithing: 锻造台（需投喂台+模板+钻石斧+下界锭）：脚下放台 → 开窗8 → 三槽进料 → 取下界斧三槽各扣1
+//!   brewing: 酿造台（需投喂台+烈焰粉+疣+水瓶）：脚下放台 → 开窗7 → 瓶/疣/粉进槽 → 两轮酿造试剂各-1
+//!   special: 2x2 修理（需投喂 2 铁剑）：右键分放格1/格2 → 结果修1把 → 取走格空
 //!
 //! 所有断言失败即 exit 1 并打印 FAIL 行；全过打印 PASS 行。只用公有协议 API，
 //! 与 tests/common.rs 同握手流程（动态等 BatchFinished，不假设视距）。
@@ -764,6 +767,399 @@ async fn scenario_furnace(
     println!("PASS furnace: place/open/fuel/3x smelt/take/xp {xp_seen}->{t_after_1}->{t_after_2} all live");
 }
 
+/// smithing: 投喂锻造台+模板+钻石斧+下界锭 → 脚下放台 → 右键开窗(menu21) →
+/// 三槽进料 → 结果为下界合金斧 → 取货三槽各扣1。
+/// 断言：三槽数 N→N-1、光标拿下界合金斧。
+async fn scenario_smithing(
+    s: &mut TcpStream,
+    name: &str,
+    spawn: (f64, f64, f64),
+    join_content: &packets::SetContainerContent,
+) {
+    let table = mc_world::drops::ITEM_SMITHING_TABLE;
+    let tpl = mc_registry::item_id("minecraft:netherite_upgrade_smithing_template").unwrap() as i32;
+    let axe = mc_registry::item_id("minecraft:diamond_axe").unwrap() as i32;
+    let ingot = mc_registry::item_id("minecraft:netherite_ingot").unwrap() as i32;
+    let naxe = mc_registry::item_id("minecraft:netherite_axe").unwrap() as i32;
+    println!("- [{name}] waiting for smithing_table+template+axe+ingot via POST /api/give ...");
+    let has_all = |c: &packets::SetContainerContent| {
+        c.slots.iter().any(|sl| sl.item_id == table && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == tpl && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == axe && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == ingot && sl.count >= 1)
+    };
+    let t0 = std::time::Instant::now();
+    let mut c0 = if has_all(join_content) { join_content.clone() } else {
+        loop {
+            let c = read_content_win(s, 0, 100).await;
+            if has_all(&c) {
+                break c;
+            }
+            check!(t0.elapsed() < Duration::from_secs(100), "no smithing kit in 100s");
+            println!("- ... still waiting ({:.0}s)", t0.elapsed().as_secs_f32());
+        }
+    };
+    let pos_of = |c: &packets::SetContainerContent, id: i32| {
+        c.slots.iter().position(|sl| sl.item_id == id).map(|i| i as i16)
+    };
+    let mut st: i32 = 1;
+    // 1) 锻造台倒腾到快捷栏 36，选中。
+    let cp = pos_of(&c0, table).unwrap();
+    if cp != 36 {
+        send_click(s, 0, st, cp, 0, packets::CLICK_PICKUP).await; st += 1;
+        c0 = read_content_win(s, 0, 30).await;
+        check!(c0.carried.item_id == table, "pickup table failed, carried={:?}", c0.carried);
+        send_click(s, 0, st, 36, 0, packets::CLICK_PICKUP).await; st += 1;
+        c0 = read_content_win(s, 0, 30).await;
+        if c0.carried.item_id != 0 {
+            send_click(s, 0, st, cp, 0, packets::CLICK_PICKUP).await; st += 1;
+            c0 = read_content_win(s, 0, 30).await;
+        }
+        check!(c0.carried.item_id == 0, "cursor must be empty, carried={:?}", c0.carried);
+    }
+    send_held(s, 0).await;
+    let (fx, fy, fz) = spawn;
+    send_move(s, fx, fy, fz, true).await;
+    let (gx, gy, gz) = (fx as i32, fy as i32, fz as i32);
+    // 2) 先清脚（幂等），再把锻造台放在脚下格。
+    for seq in [500, 501] {
+        let mut body = Vec::new();
+        packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: seq }
+            .encode_body(&mut body);
+        framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+        let t1 = std::time::Instant::now();
+        while t1.elapsed() < Duration::from_secs(8) {
+            let (id, payload) = next_packet(s).await.unwrap();
+            if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+                let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+                if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: fy as i32 - 1, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 1.0f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 502,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+            if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id != 0 {
+                println!("- placed smithing table block id={} at ({},{},{})", bu.block_id, bu.x, bu.y, bu.z);
+                break;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "smithing table never placed");
+    }
+    // 3) 右键锻造台开窗。
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: gy, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 0.5f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 503,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    let mut saw_open = false;
+    let mut w8 = None;
+    while t1.elapsed() < Duration::from_secs(30) {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_OPEN_SCREEN_S2C_ID && !saw_open {
+            let o = packets::OpenScreen::decode_body(&payload).unwrap().0;
+            println!("- open screen win={} menu={} title={}", o.window_id, o.menu_type, o.title);
+            check!(o.window_id == 8 && o.menu_type == 21, "want window 8 menu 21, got {} {}", o.window_id, o.menu_type);
+            saw_open = true;
+        }
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let cc = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if cc.window_id == 8 {
+                w8 = Some(cc);
+                break;
+            }
+        }
+    }
+    check!(saw_open && w8.is_some(), "smithing GUI never opened");
+    // 4) 三槽进料（光标中转；win0 快照用已跟踪的 c0）。
+    let mut c = c0.clone();
+    let mut w = None;
+    for (mat, slot) in [(tpl, 0), (axe, 1), (ingot, 2)] {
+        let p = pos_of(&c, mat).unwrap();
+        send_click(s, 0, st, p, 0, packets::CLICK_PICKUP).await; st += 1;
+        c = read_content_win(s, 0, 30).await;
+        check!(c.carried.item_id == mat, "pickup {mat} failed, carried={:?}", c.carried);
+        send_click(s, 8, st, slot, 0, packets::CLICK_PICKUP).await; st += 1;
+        let got = read_content_win(s, 8, 30).await;
+        check!(got.slots[slot as usize].item_id == mat, "slot {slot} must hold {mat}, got {:?}", got.slots[slot as usize]);
+        w = Some(got);
+    }
+    // win8 放料不碰背包：最后一次回包即最新状态，不再空读。
+    let w = w.unwrap();
+    let (t0n, a0n, i0n) = (w.slots[0].count, w.slots[1].count, w.slots[2].count);
+    println!("- fed: template={:?} base={:?} addition={:?} result={:?}", w.slots[0], w.slots[1], w.slots[2], w.slots[3]);
+    check!(w.slots[3].item_id == naxe, "result must be netherite_axe, got {:?}", w.slots[3]);
+    // 5) 取货 → 三槽各扣 1、光标拿下界合金斧。
+    send_click(s, 8, st, 3, 0, packets::CLICK_PICKUP).await;
+    let w = read_content_win(s, 8, 30).await;
+    println!("- after take: template={:?} base={:?} addition={:?}", w.slots[0], w.slots[1], w.slots[2]);
+    check!(w.slots[0].count == t0n - 1 && w.slots[1].count == a0n - 1 && w.slots[2].count == i0n - 1,
+        "all three inputs must drop by 1");
+    check!(w.carried.item_id == naxe && w.carried.count >= 1,
+        "cursor must hold netherite_axe, carried={:?}", w.carried);
+    println!("PASS smithing: place/open/feed/take all live (in {t0n}/{a0n}/{i0n}->{} /{}/{} out {}x{})",
+        t0n - 1, a0n - 1, i0n - 1, naxe, w.carried.count);
+}
+
+/// 等酿造台试剂槽降到 want 以下（跳过 0x13，其它窗口包跳过）。
+async fn wait_brew_reagent(
+    s: &mut TcpStream,
+    want_below: i32,
+    what: &str,
+) -> packets::SetContainerContent {
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let cc = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if cc.window_id == 7 && cc.slots[3].count < want_below {
+                return cc;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(150), "{what} never finished");
+    }
+}
+
+/// brewing: 投喂酿造台+烈焰粉+地狱疣+水瓶 → 脚下放台 → 右键开窗(menu11) →
+/// 瓶进0/疣进3/粉进4 → 等一轮（试剂-1）→ 试剂换烈焰粉 → 再等一轮（试剂-1）。
+/// 两轮试剂递减证明水→粗制→力量链成立（类型服务端跟踪，见 HANDOFF §5.58）。
+async fn scenario_brewing(
+    s: &mut TcpStream,
+    name: &str,
+    spawn: (f64, f64, f64),
+    join_content: &packets::SetContainerContent,
+) {
+    let stand = mc_world::drops::ITEM_BREWING_STAND;
+    let blaze = mc_world::drops::ITEM_BLAZE_POWDER;
+    let wart = mc_world::drops::ITEM_NETHER_WART;
+    let potion = mc_world::drops::ITEM_POTION;
+    println!("- [{name}] waiting for brewing_stand+blaze+wart+potions via POST /api/give ...");
+    let has_all = |c: &packets::SetContainerContent| {
+        c.slots.iter().any(|sl| sl.item_id == stand && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == blaze && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == wart && sl.count >= 1)
+            && c.slots.iter().any(|sl| sl.item_id == potion && sl.count >= 2)
+    };
+    let t0 = std::time::Instant::now();
+    let mut c0 = if has_all(join_content) { join_content.clone() } else {
+        loop {
+            let c = read_content_win(s, 0, 100).await;
+            if has_all(&c) {
+                break c;
+            }
+            check!(t0.elapsed() < Duration::from_secs(100), "no brewing kit in 100s");
+            println!("- ... still waiting ({:.0}s)", t0.elapsed().as_secs_f32());
+        }
+    };
+    let pos_of = |c: &packets::SetContainerContent, id: i32| {
+        c.slots.iter().position(|sl| sl.item_id == id).map(|i| i as i16)
+    };
+    let mut st: i32 = 1;
+    // 1) 酿造台倒腾到快捷栏 36，选中。
+    let cp = pos_of(&c0, stand).unwrap();
+    if cp != 36 {
+        send_click(s, 0, st, cp, 0, packets::CLICK_PICKUP).await; st += 1;
+        c0 = read_content_win(s, 0, 30).await;
+        check!(c0.carried.item_id == stand, "pickup stand failed, carried={:?}", c0.carried);
+        send_click(s, 0, st, 36, 0, packets::CLICK_PICKUP).await; st += 1;
+        c0 = read_content_win(s, 0, 30).await;
+        if c0.carried.item_id != 0 {
+            send_click(s, 0, st, cp, 0, packets::CLICK_PICKUP).await; st += 1;
+            c0 = read_content_win(s, 0, 30).await;
+        }
+        check!(c0.carried.item_id == 0, "cursor must be empty, carried={:?}", c0.carried);
+    }
+    send_held(s, 0).await;
+    let (fx, fy, fz) = spawn;
+    send_move(s, fx, fy, fz, true).await;
+    let (gx, gy, gz) = (fx as i32, fy as i32, fz as i32);
+    // 2) 先清脚（幂等），再把酿造台放在脚下格。
+    for seq in [500, 501] {
+        let mut body = Vec::new();
+        packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: seq }
+            .encode_body(&mut body);
+        framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+        let t1 = std::time::Instant::now();
+        while t1.elapsed() < Duration::from_secs(8) {
+            let (id, payload) = next_packet(s).await.unwrap();
+            if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+                let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+                if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: fy as i32 - 1, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 1.0f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 502,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+            if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id != 0 {
+                println!("- placed brewing stand block id={} at ({},{},{})", bu.block_id, bu.x, bu.y, bu.z);
+                break;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "brewing stand never placed");
+    }
+    // 3) 右键酿造台开窗。
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: gy, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 0.5f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 503,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    let mut saw_open = false;
+    let mut w7 = None;
+    while t1.elapsed() < Duration::from_secs(30) {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_OPEN_SCREEN_S2C_ID && !saw_open {
+            let o = packets::OpenScreen::decode_body(&payload).unwrap().0;
+            println!("- open screen win={} menu={} title={}", o.window_id, o.menu_type, o.title);
+            check!(o.window_id == 7 && o.menu_type == 11, "want window 7 menu 11, got {} {}", o.window_id, o.menu_type);
+            saw_open = true;
+        }
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let cc = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if cc.window_id == 7 {
+                w7 = Some(cc);
+                break;
+            }
+        }
+    }
+    check!(saw_open && w7.is_some(), "brewing GUI never opened");
+    // 4) 瓶进槽 0（整栈）、疣进槽 3（SHIFT 整栈）、粉进槽 4（SHIFT 整栈）。
+    let mut c = c0.clone();
+    let pp = pos_of(&c, potion).unwrap();
+    send_click(s, 0, st, pp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == potion && c.carried.count >= 2, "pickup potions failed, carried={:?}", c.carried);
+    send_click(s, 7, st, 0, 0, packets::CLICK_PICKUP).await; st += 1;
+    let mut w = read_content_win(s, 7, 30).await;
+    check!(w.carried.item_id == 0, "cursor must be empty after feeding, carried={:?}", w.carried);
+    check!(w.slots[0].item_id == potion, "bottle 0 must hold potions, got {:?}", w.slots[0]);
+    // win7 放料不碰背包，c 里疣/粉位置仍有效。
+    let wp = pos_of(&c, wart).unwrap();
+    send_click(s, 0, st, wp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == wart, "pickup wart failed, carried={:?}", c.carried);
+    send_click(s, 7, st, 3, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 7, 30).await;
+    check!(w.slots[3].item_id == wart, "reagent must hold wart, got {:?}", w.slots[3]);
+    let wart_n = w.slots[3].count;
+    let bp = pos_of(&c, blaze).unwrap();
+    send_click(s, 0, st, bp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == blaze, "pickup blaze failed, carried={:?}", c.carried);
+    send_click(s, 7, st, 4, 0, packets::CLICK_PICKUP).await; st += 1;
+    w = read_content_win(s, 7, 30).await;
+    check!(w.slots[4].item_id == blaze, "fuel must hold blaze powder, got {:?}", w.slots[4]);
+    println!("- fueled: bottles={:?} reagent={:?} fuel={:?}", w.slots[0], w.slots[3], w.slots[4]);
+    // 5) 第一轮：水+疣=粗制（试剂 wart_n→wart_n-1，约 20s）。
+    let w = wait_brew_reagent(s, wart_n, "first brew").await;
+    println!("- brewed#1: bottles={:?} reagent={:?} fuel={:?}", w.slots[0], w.slots[3], w.slots[4]);
+    check!(w.slots[0].item_id == potion, "bottles must stay in place");
+    // 6) 试剂换烈焰粉：粗制+烈焰粉=力量（试剂从槽取出→放回背包，再把粉 SHIFT 进 3）。
+    send_click(s, 7, st, 3, 0, packets::CLICK_PICKUP).await; st += 1;
+    let w = read_content_win(s, 7, 30).await;
+    check!(w.carried.item_id == wart, "take leftover wart failed, carried={:?}", w.carried);
+    let left_n = w.carried.count;
+    // 光标疣放回背包空格（win0 快照 c 里找 9..=45 空格）。
+    let mut c = c.clone();
+    let empty = c.slots.iter().enumerate().find(|(i, sl)| sl.item_id == 0 && (9..=45).contains(i)).map(|(i, _)| i as i16).unwrap();
+    send_click(s, 0, st, empty, 0, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == 0, "cursor must be empty after stowing wart, carried={:?}", c.carried);
+    // 背包里的粉已全进燃料槽（2 进 1 耗剩 1）：从燃料槽取 1 进试剂槽。
+    send_click(s, 7, st, 4, 0, packets::CLICK_PICKUP).await; st += 1;
+    let w = read_content_win(s, 7, 30).await;
+    check!(w.carried.item_id == blaze, "take blaze from fuel failed, carried={:?}", w.carried);
+    send_click(s, 7, st, 3, 0, packets::CLICK_PICKUP).await; st += 1;
+    let w = read_content_win(s, 7, 30).await;
+    check!(w.slots[3].item_id == blaze, "reagent must hold blaze now, got {:?}", w.slots[3]);
+    let blaze_n = w.slots[3].count;
+    // 7) 第二轮：粗制+烈焰粉（试剂 blaze_n→blaze_n-1，瓶子必为 awkward 否则无配方）。
+    let w = wait_brew_reagent(s, blaze_n, "second brew").await;
+    println!("- brewed#2: bottles={:?} reagent={:?} fuel={:?}", w.slots[0], w.slots[3], w.slots[4]);
+    check!(w.slots[3].count == blaze_n - 1, "reagent must drop to {}", blaze_n - 1);
+    println!("PASS brewing: place/open/fuel/2x brew wart {wart_n}->{left_n}/blaze {blaze_n}->{} all live", w.slots[3].count);
+}
+
+/// special: 2x2 背包修理（2 把铁剑 → 1 把）：左键拿整栈 → 右键分放格1/格2 →
+/// 结果槽显示 repaired → 取走格空光标拿货。走 crafting 特殊分支（无 GUI）。
+async fn scenario_special(
+    s: &mut TcpStream,
+    name: &str,
+    join_content: &packets::SetContainerContent,
+) {
+    let sword = mc_registry::item_id("minecraft:iron_sword").unwrap() as i32;
+    println!("- [{name}] waiting for 2 iron_swords via POST /api/give ...");
+    let t0 = std::time::Instant::now();
+    let has_pair = |c: &packets::SetContainerContent| {
+        c.slots.iter().any(|sl| sl.item_id == sword && sl.count >= 2)
+    };
+    let mut c0 = if has_pair(join_content) { join_content.clone() } else {
+        loop {
+            let c = read_content_win(s, 0, 100).await;
+            if has_pair(&c) {
+                break c;
+            }
+            check!(t0.elapsed() < Duration::from_secs(100), "no iron_swords in 100s");
+            println!("- ... still waiting ({:.0}s)", t0.elapsed().as_secs_f32());
+        }
+    };
+    let pos_of = |c: &packets::SetContainerContent, id: i32| {
+        c.slots.iter().position(|sl| sl.item_id == id).map(|i| i as i16)
+    };
+    let mut st: i32 = 1;
+    // 拿起整栈（2 把）→ 右键分放合成格 1、2。
+    let sp = pos_of(&c0, sword).unwrap();
+    send_click(s, 0, st, sp, 0, packets::CLICK_PICKUP).await; st += 1;
+    c0 = read_content_win(s, 0, 30).await;
+    check!(c0.carried.item_id == sword && c0.carried.count == 2, "pickup 2 swords failed, carried={:?}", c0.carried);
+    send_click(s, 0, st, 1, 1, packets::CLICK_PICKUP).await; st += 1;
+    let mut c = read_content_win(s, 0, 30).await;
+    send_click(s, 0, st, 2, 1, packets::CLICK_PICKUP).await; st += 1;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.carried.item_id == 0, "cursor must be empty after split, carried={:?}", c.carried);
+    // 结果槽应显示修好的 1 把（特殊分支回落）。
+    check!(c.slots[0].item_id == sword && c.slots[0].count == 1,
+        "result must show repaired sword, got {:?}", c.slots[0]);
+    // 取走：格 1/2 各扣 1，全空；光标拿货。
+    send_click(s, 0, st, 0, 0, packets::CLICK_PICKUP).await;
+    c = read_content_win(s, 0, 30).await;
+    check!(c.slots[1].item_id == 0 && c.slots[2].item_id == 0, "grid must clear");
+    check!(c.carried.item_id == sword && c.carried.count == 1, "cursor must hold 1 sword, carried={:?}", c.carried);
+    println!("PASS special: 2x2 repair 2 swords -> 1 all live");
+}
+
 /// fall: 飞高 35 格 → 落地摔死（Health 0）→ 点重生 → Respawn+区块+满血 → 再移动。
 async fn scenario_fall(s: &mut TcpStream, spawn: (f64, f64, f64)) {
     let (fx, fy, fz) = spawn;
@@ -846,6 +1242,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "fall" => scenario_fall(&mut s, spawn).await,
         "stone" => scenario_stone(&mut s, &name, spawn, &content).await,
         "furnace" => scenario_furnace(&mut s, &name, spawn, &content).await,
+        "smithing" => scenario_smithing(&mut s, &name, spawn, &content).await,
+        "brewing" => scenario_brewing(&mut s, &name, spawn, &content).await,
+        "special" => scenario_special(&mut s, &name, &content).await,
         _ => {
             println!("FAIL unknown scenario {scenario}");
             std::process::exit(1);

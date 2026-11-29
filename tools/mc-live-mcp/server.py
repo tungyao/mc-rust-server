@@ -178,12 +178,12 @@ def live_recipes() -> str:
 
 BOT = REPO / "target" / "debug" / "live_bot.exe"
 
-SCENARIOS = ("smoke", "drag", "fall", "stone", "furnace")
+SCENARIOS = ("smoke", "drag", "fall", "stone", "furnace", "smithing", "brewing", "special")
 
 
 @mcp.tool()
 def live_play(scenario: str = "smoke", name: str = "McpBot", give: str = "") -> str:
-    """真进服实玩：跑 live_bot 场景（smoke=放/扣/挖，drag=拖拽均分，fall=摔死重生，stone=切石机全链，furnace=炉子烧炼）。
+    """真进服实玩：跑 live_bot 场景（smoke=放/扣/挖，drag=拖拽均分，fall=摔死重生，stone=切石机全链，furnace=炉子烧炼，smithing=锻造三槽，brewing=酿造两轮）。
 
     give: 可选投喂，格式 "item,count"，多组用 ";" 分隔（stone 默认自动投喂切石机+石头）；
     drag/stone 场景自动先经 /api/give 发给 bot
@@ -204,6 +204,12 @@ def _live_play_impl(scenario: str = "smoke", name: str = "McpBot", give: str = "
         give = "minecraft:stonecutter,1;minecraft:stone,4"
     if scenario == "furnace" and not give:
         give = "minecraft:furnace,1;minecraft:coal,2;minecraft:raw_iron,4"
+    if scenario == "smithing" and not give:
+        give = "minecraft:smithing_table,1;minecraft:netherite_upgrade_smithing_template,1;minecraft:diamond_axe,1;minecraft:netherite_ingot,1"
+    if scenario == "brewing" and not give:
+        give = "minecraft:brewing_stand,1;minecraft:blaze_powder,2;minecraft:nether_wart,4;minecraft:potion,3"
+    if scenario == "special" and not give:
+        give = "minecraft:iron_sword,2"
     gave = None
     try:
         import time as _t

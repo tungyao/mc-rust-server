@@ -8,6 +8,8 @@ pub mod block_edit;
 pub mod craft9;
 pub mod stone;
 pub mod furnace;
+pub mod smithing;
+pub mod brewing;
 pub mod crops;
 pub mod drop_sync;
 pub mod login;
@@ -136,6 +138,43 @@ async fn open_furnace_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(true)
 }
 
+/// P69：右键锻造台 -> 打开窗口 8（menu=21），同序 0x3c + 0x12。
+async fn open_smithing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> io::Result<bool> {
+    let Some(packets_to_send) = smithing::open_smithing_gui(ds, opts.conn_id, x, y, z, mc_protocol::packets::SMITHING_MENU_TYPE_ID)
+    else {
+        return Ok(false);
+    };
+    for pkt in packets_to_send {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(true)
+}
+
+/// P69：右键酿造台 -> 打开窗口 7（menu=11），同序 0x3c + 0x12。
+async fn open_brewing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> io::Result<bool> {
+    let Some(packets_to_send) = brewing::open_brewing_gui(ds, opts.conn_id, x, y, z, mc_protocol::packets::BREWING_STAND_MENU_TYPE_ID)
+    else {
+        return Ok(false);
+    };
+    for pkt in packets_to_send {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(true)
+}
 /// P68：右键营火 -> 放料/取餐（无 GUI）；成功后发窗口 0 全量（+ 取餐经验 0x69）。
 async fn interact_campfire_for<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
@@ -724,6 +763,24 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         Ok(false) => {}
                                         Err(e) => {
                                             debug!("play uuid={} campfire interact failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                } else if bid == mc_world::drops::SMITHING_TABLE_BLOCK_ID {
+                                    match open_smithing_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} smithing gui open failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                } else if bid == mc_world::drops::BREWING_STAND_BLOCK_ID {
+                                    match open_brewing_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} brewing gui open failed ({e}), closing", profile.uuid);
                                             break;
                                         }
                                     }
@@ -1589,6 +1646,57 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         .await
                                         {
                                             debug!("play uuid={} stone sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    ds.save_inventory(opts.conn_id, &conn_user);
+                                }
+                            }
+                            continue;
+                        }
+                        // P69：酿造台窗口 7 / 锻造台窗口 8 走独立会话。
+                        if click.container_id == mc_world::brewing::WINDOW_ID {
+                            if let Some(ds) = &opts.drops {
+                                debug!(
+                                    "play uuid={} brew click win={} slot={} button={} type={} state={}",
+                                    profile.uuid, click.container_id, click.slot, click.button, click.click_type, click.state_id
+                                );
+                                if brewing::apply_click(ds, opts.conn_id, &click) {
+                                    if let Some(body) = brewing::build_brewing_content_body(ds, opts.conn_id) {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} brew sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    ds.save_inventory(opts.conn_id, &conn_user);
+                                }
+                            }
+                            continue;
+                        }
+                        if click.container_id == mc_world::smithing::WINDOW_ID {
+                            if let Some(ds) = &opts.drops {
+                                debug!(
+                                    "play uuid={} smith click win={} slot={} button={} type={} state={}",
+                                    profile.uuid, click.container_id, click.slot, click.button, click.click_type, click.state_id
+                                );
+                                if smithing::apply_click(ds, opts.conn_id, &click) {
+                                    if let Some(body) = smithing::build_smithing_content_body(ds, opts.conn_id) {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} smith sync failed ({e}), closing", profile.uuid);
                                             break;
                                         }
                                     }

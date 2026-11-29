@@ -143,7 +143,10 @@ impl PlayerInventory {
         for (i, slot) in grid.iter_mut().enumerate() {
             *slot = self.slots[1 + i];
         }
-        let recipe = crate::crafting::match_recipe(grid)?;
+        // P69：vanilla 未命中时回落特殊分支（transmute/dye/repair 等，不走 GUI）。
+        let Some(recipe) = crate::crafting::match_recipe(grid) else {
+            return self.craft_result_special(button);
+        };
         let (id, count) = recipe.result;
         // 光标为空直接拿；同物未满则合并、装不下的部分进背包；异物则拒绝（不吞光标物品）。
         match self.cursor {
@@ -168,6 +171,42 @@ impl PlayerInventory {
         Some((id, count))
     }
 
+    /// P69：2×2 特殊合成回落（vanilla 未命中时走 `special::match_special`）。
+    /// 光标语义与 [`Self::craft_result`] 一致，消耗走 `consume_special`（逐格扣数）。
+    fn craft_result_special(&mut self, button: i8) -> Option<(i32, i32)> {
+        if button != 0 && button != 1 {
+            return None;
+        }
+        let grid = [
+            self.slots[1],
+            self.slots[2],
+            self.slots[3],
+            self.slots[4],
+        ];
+        let hit = crate::special::match_special(&grid)?;
+        let (id, count) = hit.output;
+        match self.cursor {
+            None => self.cursor = Some((id, count)),
+            Some((cid, cc)) if cid == id => {
+                let take = (crate::items::MAX_STACK - cc).min(count);
+                self.cursor = Some((id, cc + take));
+                let left = count - take;
+                if left > 0 {
+                    self.add_item(id, left);
+                }
+            }
+            _ => return None,
+        }
+        let mut grid = grid;
+        if crate::special::consume_special(&mut grid, &hit) {
+            for (i, slot) in grid.into_iter().enumerate() {
+                self.slots[1 + i] = slot;
+            }
+        }
+        self.slots[crate::crafting::RESULT_SLOT] = None;
+        Some((id, count))
+    }
+
     /// P56 / 26.3 jar `InventoryMenu.quickMoveStack(player, 0)` +
     /// `AbstractContainerMenu.doClick` QUICK_MOVE 循环：SHIFT 点结果槽时把已算出的结果
     /// 整份搬进背包（jar: `moveItemStackTo(stack, 9, 45, true)`），`ResultSlot.onTake`
@@ -182,7 +221,25 @@ impl PlayerInventory {
             for (i, slot) in grid.iter_mut().enumerate() {
                 *slot = self.slots[1 + i];
             }
-            let Some(recipe) = crate::crafting::match_recipe(grid) else { break };
+            // P69：vanilla 循环耗尽后，特殊分支单轮收尾（无背包补料，只做格内余量）。
+            let Some(recipe) = crate::crafting::match_recipe(grid) else {
+                let Some(hit) = crate::special::match_special(&grid) else { break };
+                let (id, count) = hit.output;
+                if self.free_slots_for(id, count) < count {
+                    break;
+                }
+                let mut grid = grid;
+                if !crate::special::consume_special(&mut grid, &hit) {
+                    break;
+                }
+                for (i, slot) in grid.into_iter().enumerate() {
+                    self.slots[1 + i] = slot;
+                }
+                assert_eq!(self.add_item(id, count), 0, "capacity pre-checked");
+                self.slots[crate::crafting::RESULT_SLOT] = None;
+                crafted += 1;
+                continue;
+            };
             let (id, count) = recipe.result;
             if self.free_slots_for(id, count) < count {
                 break;
@@ -213,7 +270,14 @@ impl PlayerInventory {
                 item_id: recipe.result.0,
                 count: recipe.result.1,
             },
-            None => mc_protocol::packets::Slot::empty(),
+            // P69：结果槽显示同样回落特殊分支（与 craft_result 一致）。
+            None => match crate::special::match_special(&grid) {
+                Some(hit) => mc_protocol::packets::Slot {
+                    item_id: hit.output.0,
+                    count: hit.output.1,
+                },
+                None => mc_protocol::packets::Slot::empty(),
+            },
         }
     }
 
@@ -1561,5 +1625,29 @@ mod tests {
         inv.slots[6] = Some((8, 3));
         assert_eq!(inv.throw_from_slot(6, 0), Some((8, 1)));
         assert_eq!(inv.get(6), Some((8, 2)));
+    }
+
+    /// P69: 2x2 backpack falls back to the special branch when vanilla misses.
+    #[test]
+    fn p69_inventory_special_repair_falls_back() {
+        let sword = mc_registry::item_id("minecraft:iron_sword").unwrap() as i32;
+        let mut inv = PlayerInventory::new();
+        inv.slots[1] = Some((sword, 1));
+        inv.slots[2] = Some((sword, 1));
+        // Result slot shows the special output.
+        let slot = inv.craft_result_protocol_slot();
+        assert_eq!(slot, mc_protocol::packets::Slot { item_id: sword, count: 1 });
+        // Take: grid clears, cursor holds the product.
+        assert_eq!(inv.craft_result(0), Some((sword, 1)));
+        assert_eq!(inv.get(1), None);
+        assert_eq!(inv.get(2), None);
+        assert_eq!(inv.cursor(), Some((sword, 1)));
+        // SHIFT: two more swords go straight to the bag.
+        inv.set_cursor(None);
+        inv.slots[1] = Some((sword, 1));
+        inv.slots[2] = Some((sword, 1));
+        assert_eq!(inv.craft_result_quick_move(), 1);
+        assert_eq!(inv.get(1), None);
+        assert!(inv.to_protocol_slots().iter().any(|s| s.item_id == sword && s.count == 1));
     }
 }

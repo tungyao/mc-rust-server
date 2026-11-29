@@ -81,6 +81,24 @@ pub const ITEM_CAMPFIRE: i32 =
     crate::registry_id(mc_registry::ITEMS, "minecraft:campfire") as i32;
 pub const CAMPFIRE_BLOCK_ID: u16 =
     crate::registry_id(mc_registry::BLOCKS, "minecraft:campfire") as u16;
+/// P69 锻造台/酿造台：物品/方块 ID 均来自生成表；通用同名口径已可放可掉
+/// （见 blockitems），右键开窗（smithing 8/menu21、brewing 7/menu11）走新路径。
+pub const ITEM_SMITHING_TABLE: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:smithing_table") as i32;
+pub const SMITHING_TABLE_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:smithing_table") as u16;
+pub const ITEM_BREWING_STAND: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:brewing_stand") as i32;
+pub const BREWING_STAND_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:brewing_stand") as u16;
+/// P69 酿造相关物品（bot 投喂 + 会话燃料/试剂判定，ID 随 codegen 漂移）。
+pub const ITEM_POTION: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:potion") as i32;
+pub const ITEM_SPLASH_POTION: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:splash_potion") as i32;
+pub const ITEM_LINGERING_POTION: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:lingering_potion") as i32;
+pub const ITEM_BLAZE_POWDER: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:blaze_powder") as i32;
 /// P27 苹果：`data/777/items.json` 的 `apple.id=1007`（仅树叶 decay 小概率掉落；
 /// 无饥饿/进食系统，吃苹果不做，见 HANDOFF §5）。
 pub const ITEM_APPLE: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:apple") as i32;

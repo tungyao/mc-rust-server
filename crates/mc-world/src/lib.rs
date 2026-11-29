@@ -4,6 +4,9 @@ pub mod blockitems; // P64：通用方块物品口径（同名即方块物品）
 pub mod crafting;
 pub mod stonecutting; // P67：切石机 351 配方（jar 直提，单物品输入）
 pub mod furnace; // P68：炉子全家（smelting/blasting/smoking/campfire，tag 展开）
+pub mod smithing; // P69：锻造（transform 12 + trim 18，tag 不展开运行时匹配）
+pub mod brewing; // P69：酿造 279（含 potion_contents 组分，服务端按槽跟踪类型）
+pub mod special; // P69：特殊合成（transmute/dye/imbue/banner/…，多重集 MVP 口径）
 pub mod crops;
 pub mod drops;
 pub mod fluid;
