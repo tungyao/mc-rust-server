@@ -1,0 +1,247 @@
+//! drop_state/state: `DropState` struct 定义与基础构造/访问器（只兼容 26.3/777）。
+//!
+//! 字段可见性沿用 P90 `pub(super)` 做法：`items`/`orbs` 保持 `pub`
+//!（`drop_sync` 连接侧直接锁），其余字段 `pub(super)`（仅 `drop_state`
+//! 子树内可见）；外部一律经既有 `pub` 方法访问，外部 API 零变更。
+
+use super::sessions::{
+    BrewSession, CampfireSession, Craft9Session, CropEntry, DragState, FurnaceSession, PlantEntry,
+    SmithSession, StoneSession,
+};
+use crate::broadcast::BroadcastHub;
+use crate::chunk_cache::ChunkCache;
+use crate::timer_spec::Restored;
+use mc_world::store::{TimerRecord, WorldStore};
+use mc_world::survival::Activity;
+use mc_world::tools::ToolEnchant;
+use mc_world::world_time::WorldTimeState;
+use mc_world::{ItemEntities, PlayerInventory, SurvivalState, XpOrbEntities};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering},
+    Arc, Mutex,
+};
+use tracing::warn;
+
+/// 全服掉落物物理节拍（ms）：只由 [`DropState::start_global_tick`] 的一个 ticker 驱动。
+pub const DROP_TICK_MS: u64 = 50;
+
+/// 掉落物 entity_id 起始（避开 LoginPlay entity_id=1）。
+pub const FIRST_DROP_ENTITY_ID: i32 = 1000;
+/// 拾取动画 collector（本服 LoginPlay entity_id 恒为 1）。
+pub const PLAYER_ENTITY_ID: i32 = 1;
+/// 新背包开局石头数量（ hotbar 槽 36），保证“放置扣 1”可验证；后续按生存模式替换。
+pub const STARTER_STONE_COUNT: i32 = mc_world::inventory::STARTER_COUNT;
+/// P40 饥饿节拍：生产 400 ticks = 20s 扣一格（饱和优先）；测试经 `set_hunger_ticks` 调小。
+pub const DEFAULT_HUNGER_TICKS: u64 = 400;
+/// P40 饥饿扣血节拍：生产 200 ticks = 10s 扣 1 点；测试可经 `set_starvation_ticks` 调小。
+pub const DEFAULT_STARVATION_TICKS: u64 = 200;
+
+/// net 线程共享的掉落/背包状态（`Arc` 进 `PlayOptions`）。
+///
+/// 物理权威（下落/age/despawn/支撑重算）只由 [`Self::start_global_tick`] 启动的
+/// **单个** ticker 驱动，与本文件的连接态无关；每个连接只做拾取/视距同步。
+#[derive(Debug)]
+pub struct DropState {
+    pub items: Mutex<ItemEntities>,
+    /// P31 经验球独立实体池（entity_id 与物品共用 `alloc_id`，不会冲突）。
+    /// 物理只由 [`Self::physics_tick`] 推进，连接侧绝不 tick（P18.1 R1）。
+    pub orbs: Mutex<XpOrbEntities>,
+    pub(super) inventories: Mutex<HashMap<u64, PlayerInventory>>,
+    /// P40 per-conn 生存状态（health/food/saturation）；与背包同锁外独立，
+    /// 只在全服唯一 ticker 内推进（连接侧只发包/应用伤害结果）。
+    pub(super) survival: Mutex<HashMap<u64, SurvivalState>>,
+    /// P40 饥饿/饿死节拍（全局 tick 计数；测试可调小加速）。
+    pub(super) hunger_ticks: AtomicU64,
+    pub(super) starvation_ticks: AtomicU64,
+    pub(super) known: Mutex<HashMap<u64, HashSet<i32>>>,
+    pub(super) next_id: AtomicI32,
+    /// 物理 tick 次数（只统计 `ItemEntities::tick()`，与在线连接数无关；测试可观测）。
+    pub(super) tick_count: AtomicU64,
+    /// P22 作物：(x,y,z) → 条目；种下时登记，挖掉时摘除，生长由全局 ticker 推进。
+    pub(super) crops: Mutex<HashMap<(i32, i32, i32), CropEntry>>,
+    /// P22 每阶段 tick 数（生产 1200；测试可经 `set_stage_ticks` 调小）。
+    pub(super) stage_ticks: AtomicU64,
+    /// P26 树苗：(x,y,z) → 种下 tick；到期长成小橡树，挖苗/挖土取消（仿 `uproot_crop`）。
+    /// 另起同构结构而不复用 `crops`（理由见 `tick_saplings`）：作物是多阶段 age 推进，
+    /// 树苗是单次到期替换为多格树，计时（固定 7200）与落子（57 格广播）语义完全不同，
+    /// 共用一个 map 会把阶段/间隔耦合在一起，重启认领与摘除条件也不同（树苗多查土壤）。
+    pub(super) saplings: Mutex<HashMap<(i32, i32, i32), u64>>,
+    /// P26 树苗生长 tick 数（生产 `SAPLING_GROW_TICKS` = 7200 ≈ 6min；测试调小）。
+    pub(super) sapling_ticks: AtomicU64,
+    /// P37：新植物（新 age 作物/新树苗/竖向/侧面/瓜果梗）跟踪。
+    /// 与旧 `crops`/`saplings` 分表，避免改变 P22/P26/P33 的计数与摘除语义。
+    pub(super) plants: Mutex<HashMap<(i32, i32, i32), PlantEntry>>,
+    /// P37：新植物每阶段 tick 的生产值（`WHEAT_TICKS_PER_STAGE`），测试可整体调小。
+    pub(super) plant_ticks: AtomicU64,
+    /// P27 失支撑树叶：pos → 登记时的全局 tick；到期且半径内无原木即 decay。
+    /// 登记只由原木被挖触发（`schedule_leaf_decay_around`），自然树天然有支撑，
+    /// 无需全世界扫描（见 HANDOFF §5）。
+    pub(super) pending_leaves: Mutex<HashMap<(i32, i32, i32), u64>>,
+    /// P27 树叶 decay 延迟 tick 数（生产 `LEAF_DECAY_TICKS` = 100 ≈ 5s；测试调小）。
+    pub(super) leaf_decay_ticks: AtomicU64,
+    /// P22 生长广播用 hub（`serve` 在 world+drops+hub 齐备时注入；None 则生长只落子不广播）。
+    pub(super) hub: Mutex<Option<Arc<BroadcastHub>>>,
+    /// P22 生长缓存失效用（同上；None 则跳过失效，下次编辑时自然重编）。
+    pub(super) cache: Mutex<Option<Arc<ChunkCache>>>,
+    /// 全服 ticker 是否已启动（每份 DropState 至多一个）。
+    pub(super) tick_started: AtomicBool,
+    /// 当前代 ticker 的停止标志；每次 `start_global_tick` 装一个全新的 Arc。
+    /// `stop` 只置旧代标志，`restart` 装新标志，旧线程即使还在 sleep 也不会误读新标志。
+    pub(super) stop_flag: Mutex<Option<Arc<AtomicBool>>>,
+    pub(super) save_dir: PathBuf,
+    pub(super) seed: i64,
+    /// P36.2：redb 模式共享存储（`new()` 仍为 None，旧路径逐字节不变）。
+    pub(super) store: Option<Arc<WorldStore>>,
+    /// P39：构造时从 redb `timers` 一次读入、尚未被 `adopt_existing_*` 认领的记录。
+    /// 树叶观察在构造时直接进 `pending_leaves`；其余三类由 `serve` 的认领入口消耗。
+    pub(super) restored_timers: Mutex<Vec<TimerRecord>>,
+    /// conn_id → 用户名（redb 的 players 表兼容镜像键；load/unload 时维护）。
+    pub(super) player_tags: Mutex<HashMap<u64, String>>,
+    /// P51：conn_id → 稳定 UUID 字符串（存档主键；旧入口未绑定时退化成用户名键）。
+    pub(super) player_uuids: Mutex<HashMap<u64, String>>,
+    /// P47 工具附魔开关（时运/精准采集）：服务端权威的连接态，默认无附魔；
+    /// 不解析 Slot data component（需注册表驱动解码，猜字节会错位 TCP 流），
+    /// 由管理面板 `/api/tool-enchant` 设置，挖掘判定经 `drops_for_block_with_tool` 读取。
+    pub(super) tool_enchants: Mutex<HashMap<u64, ToolEnchant>>,
+    /// P47 工作台 3×3 会话（仅当前连接/进程内；无 block entity 存档 MVP）。
+    pub(super) craft9: Mutex<HashMap<u64, Craft9Session>>,
+    /// P67 切石机会话（P70 起断线落盘 + 重进恢复，见 session_persist）。
+    pub(super) stone: Mutex<HashMap<u64, StoneSession>>,
+    /// P68 炉子会话（P70 起断线落盘 + 重进恢复，进度/经验一并落盘）。
+    pub(super) furnace: Mutex<HashMap<u64, FurnaceSession>>,
+    /// P70 营火共享格：全服唯一，按方块 pos 键（多人同看同取；断线不丢）。
+    /// 谁在看哪堆火另记 `campfire_watch`（断线只清观看关系，不清共享格）。
+    pub(super) campfire: Mutex<HashMap<(i32, i32, i32), CampfireSession>>,
+    /// P70 营火观看关系：conn_id → 火堆 pos（断线清理）。
+    pub(super) campfire_watch: Mutex<HashMap<u64, (i32, i32, i32)>>,
+    /// P69 锻造/酿造会话（P70 起断线落盘 + 重进恢复，瓶内类型一并落盘）。
+    pub(super) smith: Mutex<HashMap<u64, SmithSession>>,
+    pub(super) brew: Mutex<HashMap<u64, BrewSession>>,
+    /// P60 拖拽分堆进行态（QUICK_CRAFT 起拖→加槽→落子；非拖拽点击/断线清零）。
+    pub(super) drag: Mutex<HashMap<u64, DragState>>,
+    // --- P53 批次 1：四项独立开关 + 纯服务端状态（全服唯一 ticker 推进） ---
+    pub(super) xp_merge_enabled: AtomicBool,
+    pub(super) hunger_detail_enabled: AtomicBool,
+    pub(super) settings_persist_enabled: AtomicBool,
+    pub(super) stats_enabled: AtomicBool,
+    /// P54 A8：工作台会话落盘开关（默认开；仅 redb 模式生效）。
+    pub(super) craft_persist_enabled: AtomicBool,
+    /// P54 A6：全服时间/天气（挂同一唯一 ticker，不随连接数倍增）。
+    pub(super) world_time: Mutex<Option<Arc<WorldTimeState>>>,
+    /// per-conn 活动标记（连接侧只设置，ticker 才推进疲劳度）。
+    pub(super) activities: Mutex<HashMap<u64, Activity>>,
+    /// per-conn 疲劳度浮点伴随状态（与背包 exhaustion 字段同步落盘）。
+    pub(super) exhaustions: Mutex<HashMap<u64, f32>>,
+    /// per-conn 上次已同步的经验球位置（0x23 位置差；新实体由 Spawn 路径处理）。
+    pub(super) orb_synced: Mutex<HashMap<u64, HashMap<i32, (f64, f64, f64)>>>,
+    /// Join 读盘得到的后台设置（hub 注册后应用，避免改 Join 包序）。
+    pub(super) pending_settings: Mutex<HashMap<u64, (u8, u8)>>,
+    /// legacy（无 redb）模式的内存统计兜底；redb 模式真相源是 `stats` 表。
+    pub(super) stats_mem: Mutex<HashMap<(String, u32, u32), u64>>,
+}
+
+impl DropState {
+    /// 旧稀疏档模式（测试/显式 legacy 配置）。生产 redb 模式请用 `with_store`。
+    pub fn new(save_dir: PathBuf, seed: i64) -> Self {
+        Self::with_store(save_dir, seed, None)
+    }
+
+    /// redb / legacy 双模式构造；背包读写只改这两个入口，发包与判定逻辑不变。
+    ///
+    /// P39 redb 模式：启动时把 `meta.tick_offset` 恢复为全局 tick 基线，并一次读入
+    /// `timers`（树叶观察直接进内存，其余留给 `adopt_existing_*` 按原 planted/stage
+    /// 认领）。legacy 模式（`store=None`）完全不变：tick 从 0 起、认领重计时。
+    pub fn with_store(save_dir: PathBuf, seed: i64, store: Option<Arc<WorldStore>>) -> Self {
+        let tick_offset = store
+            .as_ref()
+            .map(|s| s.tick_offset().unwrap_or_else(|e| {
+                warn!("redb tick_offset load failed seed={seed} ({e})");
+                0
+            }))
+            .unwrap_or(0);
+        let me = Self {
+            items: Mutex::new(ItemEntities::new()),
+            orbs: Mutex::new(XpOrbEntities::new()),
+            inventories: Mutex::new(HashMap::new()),
+            survival: Mutex::new(HashMap::new()),
+            hunger_ticks: AtomicU64::new(DEFAULT_HUNGER_TICKS),
+            starvation_ticks: AtomicU64::new(DEFAULT_STARVATION_TICKS),
+            known: Mutex::new(HashMap::new()),
+            next_id: AtomicI32::new(FIRST_DROP_ENTITY_ID),
+            tick_count: AtomicU64::new(tick_offset),
+            crops: Mutex::new(HashMap::new()),
+            stage_ticks: AtomicU64::new(mc_world::WHEAT_TICKS_PER_STAGE),
+            saplings: Mutex::new(HashMap::new()),
+            sapling_ticks: AtomicU64::new(mc_world::SAPLING_GROW_TICKS),
+            plants: Mutex::new(HashMap::new()),
+            plant_ticks: AtomicU64::new(mc_world::WHEAT_TICKS_PER_STAGE),
+            pending_leaves: Mutex::new(HashMap::new()),
+            leaf_decay_ticks: AtomicU64::new(mc_world::LEAF_DECAY_TICKS),
+            hub: Mutex::new(None),
+            cache: Mutex::new(None),
+            tick_started: AtomicBool::new(false),
+            stop_flag: Mutex::new(None),
+            save_dir,
+            seed,
+            store,
+            restored_timers: Mutex::new(Vec::new()),
+            player_tags: Mutex::new(HashMap::new()),
+            player_uuids: Mutex::new(HashMap::new()),
+            tool_enchants: Mutex::new(HashMap::new()),
+            craft9: Mutex::new(HashMap::new()),
+            stone: Mutex::new(HashMap::new()),
+            furnace: Mutex::new(HashMap::new()),
+            campfire: Mutex::new(HashMap::new()),
+            campfire_watch: Mutex::new(HashMap::new()),
+            smith: Mutex::new(HashMap::new()),
+            brew: Mutex::new(HashMap::new()),
+            drag: Mutex::new(HashMap::new()),
+            xp_merge_enabled: AtomicBool::new(false),
+            hunger_detail_enabled: AtomicBool::new(false),
+            settings_persist_enabled: AtomicBool::new(false),
+            stats_enabled: AtomicBool::new(false),
+            craft_persist_enabled: AtomicBool::new(true),
+            world_time: Mutex::new(None),
+            activities: Mutex::new(HashMap::new()),
+            exhaustions: Mutex::new(HashMap::new()),
+            orb_synced: Mutex::new(HashMap::new()),
+            pending_settings: Mutex::new(HashMap::new()),
+            stats_mem: Mutex::new(HashMap::new()),
+        };
+        if let Some(store) = &me.store {
+            match store.timers() {
+                Ok(timers) => {
+                    let mut pending = me.pending_leaves.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut restored = me.restored_timers.lock().unwrap_or_else(|p| p.into_inner());
+                    for rec in timers {
+                        match Restored::from_record(&rec) {
+                            Some(Restored::Leaf) => {
+                                pending.entry(rec.pos).or_insert(rec.planted_tick);
+                            }
+                            Some(_) => restored.push(rec),
+                            None => warn!("redb timer ignored: unknown spec={} kind={:?}", rec.spec, rec.kind),
+                        }
+                    }
+                }
+                Err(e) => warn!("redb timers load failed seed={} ({e})", me.seed),
+            }
+        }
+        me
+    }
+
+    pub fn seed(&self) -> i64 {
+        self.seed
+    }
+
+    /// 背包存档目录（P25 管理面板测试定位落盘文件用；生产路径不变）。
+    pub fn save_dir(&self) -> PathBuf {
+        self.save_dir.clone()
+    }
+
+    /// 全服物理 tick 次数；仅 `physics_tick` 递增，连接侧不会改动。
+    pub fn tick_count(&self) -> u64 {
+        self.tick_count.load(Ordering::Relaxed)
+    }
+}

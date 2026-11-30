@@ -2568,6 +2568,46 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   （原文件本就有 54 处 rustfmt 偏离，属仓库既有风格，不碰）。
 - 残留：无；p91（drop_state 拆分）保持 todo 未动。
 
+### 5.80 P91 drop_state.rs 按域拆目录模块（纯重构，零行为变更）
+
+> `crates/mc-network/src/drop_state.rs`（1911 行；已有子模块
+> `gameplay`/`survival`/`timer_io`/`session_persist`/`tests`）按域拆成目录模块，
+> 原文件收敛为门面（模块声明 + `pub use` 重导出）。无逻辑/tick 时序/锁顺序
+> （items→orbs）/存档键变更，外部 `crate::drop_state::{DropState, ...Session}`
+> 路径全部可用，`lib.rs` 无需改。
+
+- 新模块划分（`crates/mc-network/src/drop_state/`，注释随各自函数/结构体搬迁）：
+  `sessions.rs`（`Craft9/Stone/Furnace/Campfire/Smith/BrewSession` + `DragState`
+  保持 `pub`；`CropEntry`/`PlantEntry` 及字段为 `pub(super)`，仅子树内可见）；
+  `state.rs`（6 个 `DROP_/FIRST_/PLAYER_/STARTER_/DEFAULT_*` 常量 + `DropState`
+  struct 定义 + `new`/`with_store`/`seed`/`save_dir`/`tick_count`；
+  `items`/`orbs` 保持 `pub`（`drop_sync` 连接侧直接锁），其余字段 `pub(super)`）；
+  `tick.rs`（`start/stop_global_tick` + `physics_tick`（`pub(super)`，供 tests
+  同级调用）+ `tick_furnaces`/`tick_brewing`（保持 `pub(crate)`，`furnace`/`brewing`
+  登录路由单测直调））；`growth.rs`（作物/新植物/树苗/树叶的登记/摘除/骨粉同步/
+  测试钩子/`grow_*_now`/`schedule_leaf_decay_around` + 四个 `tick_*` 本体
+  （`pub(super)`，由 `physics_tick` 调用；`broadcast_placed` 同为 `pub(super)`，
+  供 tests 调用；其余小 helper 保持文件内私有）二选一落在此文件（另建
+  `growth.rs`，`tick.rs` 只留调用链——跨文件 `pub` 最少）；
+  `inventory.rs`（`alloc_id`/身份/读盘/刷盘/`player_tag`/附魔/`with_inventory`/
+  `known` + `set_hub`/`set_cache`/`set_world_time`/`world_time`/
+  `set_craft_session_persist`/`craft_session_persist`；
+  `lock_invs`/`lock_uuids`/`read_stored_player` 提为 `pub(super)`
+ （`survival`/`gameplay`/`session_persist` 同级复用），其余小锁 helper 保持私有）。
+- 门面只留模块声明 + `pub use`（`DropState`/6 会话类型/6 常量/`enchant/gamemode/stat`
+  三函数；`mod` 按 rustfmt 字母序，门面自身 rustfmt-clean；搬迁代码字节一致，
+  不碰原文件既有 rustfmt 偏离）。
+- 既有子模块仅换导入：`timer_io` 的 `use super::*` 换显式导入（`sessions` 类型 +
+  `DropState` + `timer_spec` + `PlantKind`/`TimerKind`/`TimerRecord`/`MutableWorld` +
+  `Ordering` + `warn`）；`tests` 加 4 行显式导入（`PlayerInventory`/`SurvivalState`/
+  `Arc`/`Duration`+`Instant`/`MutableWorld`/`WorldStore`，原经父模块 glob 带入）；
+  `survival`/`gameplay`/`session_persist` 零改动（`lock_invs` 等经 `pub(super)` 可见）。
+- 验证：`cargo test --workspace --exclude mc-server` 全绿（698 passed / 0 failed，
+  与 P90 基线逐数一致）+ `cargo test -p mc-server` 全绿（101）+ 6 个 `gen --check`
+  全一致 + `check_budget.sh` 无新增 WARN（仍为基线 2 处）+ 全 workspace
+  `cargo check` 警告 diff 为空（29 条，逐行与基线一致）。
+- 残留：无。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

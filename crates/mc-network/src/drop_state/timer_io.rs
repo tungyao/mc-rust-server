@@ -2,7 +2,14 @@
 //!
 //! 拆出来只为控制单文件行数：所有函数仍是 `DropState` 的方法，内存锁与 redb IO
 //! 的顺序、以及 legacy 模式的旧分支完全不变（见各方法文档）。
-use super::*;
+use super::sessions::{CropEntry, PlantEntry};
+use super::DropState;
+use crate::timer_spec::{self, Restored};
+use mc_world::crops::PlantKind;
+use mc_world::store::{TimerKind, TimerRecord};
+use mc_world::MutableWorld;
+use std::sync::atomic::Ordering;
+use tracing::warn;
 
 impl DropState {
     // -----------------------------------------------------------------------

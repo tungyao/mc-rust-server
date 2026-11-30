@@ -1,4 +1,8 @@
     use super::*;
+    use mc_world::store::WorldStore;
+    use mc_world::{MutableWorld, PlayerInventory, SurvivalState};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn alloc_ids_are_unique_and_above_player() {

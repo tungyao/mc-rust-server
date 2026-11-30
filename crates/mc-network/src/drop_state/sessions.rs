@@ -1,0 +1,137 @@
+//! drop_state/sessions: 连接/方块会话与生长跟踪条目类型（只兼容 26.3/777）。
+//!
+//! 纯类型定义，无 `DropState` 方法实现：工作台/切石机/炉子/营火/锻造/酿造会话与
+//! 拖拽进行态（断线落盘见 `session_persist`）+ 作物/新植物跟踪条目（生长见 `growth`）。
+//! `CropEntry`/`PlantEntry` 为 `pub(super)`（仅 `drop_state` 子树内可见），
+//! 其余会话类型保持 `pub`（外部 `crate::drop_state::{...Session}` 路径不变）。
+
+/// P47 工作台会话：右键放置 `crafting_table` 后按连接登记，槽 0 结果 + 1..=9 合成格。
+/// **MVP**：只存内存会话（不写存档），断线即丢；背包本体仍由 `PlayerInventory` 持久化。
+#[derive(Debug, Clone)]
+pub struct Craft9Session {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub grid: [Option<(i32, i32)>; mc_world::crafting::GRID9_SIZE],
+}
+
+/// P60 拖拽分堆（QUICK_CRAFT）进行态：按连接记录起始窗口/左右键/已划过槽。
+/// 任何非拖拽点击、断线都会清掉；end 时按 vanilla 口径从光标均分。
+/// P67 切石机会话：右键切石机方块后按连接登记；input 输入格，selected 配方下标。
+#[derive(Debug, Clone)]
+pub struct StoneSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub input: Option<(i32, i32)>,
+    pub selected: usize,
+}
+
+/// P68 炉子会话：右键炉子/高炉/烟熏炉后按连接登记；槽 0 输入/1 燃料/2 结果。
+/// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）；
+/// 进度由全服唯一 ticker 推进（连接侧绝不 tick，P18.1 R1）。
+#[derive(Debug, Clone)]
+pub struct FurnaceSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub kind: mc_world::furnace::FurnaceKind,
+    pub input: Option<(i32, i32)>,
+    pub fuel: Option<(i32, i32)>,
+    pub result: Option<(i32, i32)>,
+    pub progress: i32,
+    pub total: i32,
+    pub lit_left: i32,
+    pub lit_total: i32,
+    /// 已烧出但未领取的经验（取餐时 floor 后经 0x69 发放，余数保留）。
+    pub xp_due: f32,
+    /// 上次已同步的 ContainerData 四值（0x13 差量发送用）。
+    pub last_data: [i32; 4],
+}
+
+/// P68 营火会话：右键营火后按连接登记；4 格并行、无燃料、无 GUI（原版即无 GUI）。
+/// 每格 `(输入, 数量, 进度)`，`progress < 0` 表示已烤好（取餐前为成品）。
+/// **MVP**：内存会话不存档；多人同营火各看各的 4 格（见 HANDOFF §5.57）。
+#[derive(Debug, Clone)]
+pub struct CampfireSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub slots: [Option<(i32, i32, i32)>; 4],
+    /// 已烤好但未领取的经验（取餐时 floor 后经 0x69 发放，余数保留）。
+    pub xp_due: f32,
+}
+
+/// P69 锻造会话：右键锻造台后按连接登记；槽 template/base/addition。
+/// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）。
+#[derive(Debug, Clone)]
+pub struct SmithSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub template: Option<(i32, i32)>,
+    pub base: Option<(i32, i32)>,
+    pub addition: Option<(i32, i32)>,
+}
+
+/// P69 酿造会话：右键酿造台后按连接登记；3 瓶 + 试剂 + 燃料。
+/// 瓶内药水类型是 potion_contents 组分（B返工起随 Slot 发包，
+/// `mc_protocol::packets::Slot::potion` = vanilla `minecraft:potion` holder id，
+/// 映射见 `mc_world::brewing::{potion_holder_id,potion_index_from_holder}`），
+/// 服务端仍按槽跟踪（新放入记 water 默认，见 HANDOFF §5.62）；进度由全服唯一
+/// ticker 推进。
+/// **MVP**：只存内存会话（不写存档），断线经 session_persist 落盘恢复。
+#[derive(Debug, Clone)]
+pub struct BrewSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    /// 3 瓶：`(物品, 数量, potion 下标)`，下标进 [`mc_world::brewing::POTIONS`]。
+    pub bottles: [Option<(i32, i32, usize)>; 3],
+    pub reagent: Option<(i32, i32)>,
+    pub fuel: Option<(i32, i32)>,
+    /// 光标上瓶子的类型 sidecar（取瓶/换瓶保类型用；背包槽无组分存储，
+    /// 进背包即丢，见 HANDOFF §5.62）：`(物品, potion 下标)`，光标物品不符即清。
+    pub cursor_potion: Option<(i32, usize)>,
+    /// 剩余 ticks（0=空闲/待启动；暂停时保持冻结值，来料续跑，见 tick_brewing），
+    /// 总量（data2）。
+    pub remaining: i32,
+    pub total: i32,
+    /// 燃料剩余用量（data1）与总量（data3，1 烈焰粉=20）。
+    pub fuel_uses: i32,
+    pub fuel_total: i32,
+    /// 上次已同步的 ContainerData 四值（0x13 差量发送用）。
+    pub last_data: [i32; 4],
+}
+
+#[derive(Debug, Clone)]
+pub struct DragState {
+    pub window: i32,
+    pub left: bool,
+    pub slots: Vec<i16>,
+}
+
+/// P22/P33 作物条目：种下时的全局 tick + 上次已广播的 age + 作物规格。
+/// 生长只由全服唯一 ticker 推进（P18.1 R1：连接侧绝不 tick），阶段变更经
+/// `MutableWorld::set` 落子并走 hub 广播 fan-out；挖掉后由挖掘路径显式摘除。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CropEntry {
+    pub(super) planted_tick: u64,
+    pub(super) stage: u8,
+    /// P33：按作物自己的 base/max_age 计算阶段与落子（小麦仍是同一张表的一项）。
+    pub(super) crop: &'static mc_world::crops::CropSpec,
+}
+
+/// P37 新植物条目：五种生长模型共用一个跟踪 map。
+/// `stage` 在 age 模型里是 age，在竖向模型里是已长高度（0=基部），
+/// 在树模型里恒 0（单次到期），在侧面模型里是 age。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PlantEntry {
+    pub(super) kind: mc_world::crops::PlantKind,
+    pub(super) planted_tick: u64,
+    pub(super) stage: u8,
+    /// 可可的 facing 索引（0..3），其它模型为 0。
+    pub(super) facing: u8,
+    /// 瓜果已落过一颗（MVP：每株只结一次）。
+    pub(super) fruit_done: bool,
+}
