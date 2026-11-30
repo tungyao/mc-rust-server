@@ -349,11 +349,13 @@ fn decode_journal(seq: u64, b: &[u8]) -> Result<JournalRecord, StoreError> {
 /// - v2（P40）：`version u8(2) | selected u8 | state i32 | xp i32 |
 ///   health f32 | food i32 | saturation f32 | slot_count u8`
 /// - v3（P53）：v2 + `exhaustion f32 | gamemode u8 | tool_enchant u8`（在 slot_count 前）。
-/// 之后都是每个非空槽 `slot u8 | item i32 | count i32`（9B）。v1/v2 旧记录仍可读，
-/// 生存/疲劳/设置分别缺省满状态 / 0 / survival,none（与 `.dat` 同口径）。
+/// - v4（P77）：v3 + 每条目组分（`slot u8 | item i32 | count i32 | potion_flag u8 | holder u32?`；
+///   仅载体有效，其它标志恒 0；旧记录缺组分回退 None）。
+/// v1–v3 旧记录仍可读，生存/疲劳/设置/组分分别缺省满状态 / 0 / survival,none / None
+/// （与 `.dat` v1–v4 同口径）。
 fn encode_player(inv: &PlayerInventory) -> Vec<u8> {
-    let mut b = Vec::with_capacity(29 + SLOT_COUNT * 9);
-    b.push(3);
+    let mut b = Vec::with_capacity(29 + SLOT_COUNT * 14);
+    b.push(4);
     b.push(inv.selected());
     b.extend_from_slice(&inv.state_id().to_be_bytes());
     b.extend_from_slice(&inv.total_xp().to_be_bytes());
@@ -364,14 +366,21 @@ fn encode_player(inv: &PlayerInventory) -> Vec<u8> {
     b.extend_from_slice(&inv.exhaustion().to_be_bytes());
     b.push(inv.persisted_gamemode());
     b.push(inv.persisted_tool_enchant());
-    let entries: Vec<(usize, i32, i32)> = (0..SLOT_COUNT)
-        .filter_map(|i| inv.get(i).map(|(id, c)| (i, id, c)))
+    let entries: Vec<(usize, i32, i32, Option<u32>)> = (0..SLOT_COUNT)
+        .filter_map(|i| inv.get_with_potion(i).map(|(id, c, p)| (i, id, c, p)))
         .collect();
     b.push(entries.len() as u8);
-    for (slot, id, count) in entries {
+    for (slot, id, count, pot) in entries {
         b.push(slot as u8);
         b.extend_from_slice(&id.to_be_bytes());
         b.extend_from_slice(&count.to_be_bytes());
+        let sanitized = PlayerInventory::sanitized_potion(id, pot);
+        if let Some(h) = sanitized {
+            b.push(1);
+            b.extend_from_slice(&h.to_be_bytes());
+        } else {
+            b.push(0);
+        }
     }
     b
 }
@@ -381,6 +390,7 @@ fn decode_player(b: &[u8]) -> Result<PlayerInventory, StoreError> {
         Some(1) => (1u8, 11usize),
         Some(2) => (2u8, 23usize),
         Some(3) => (3u8, 29usize),
+        Some(4) => (4u8, 29usize),
         _ => return Err(StoreError::BadRecord("bad player record header".into())),
     };
     if b.len() < header_len {
@@ -403,13 +413,16 @@ fn decode_player(b: &[u8]) -> Result<PlayerInventory, StoreError> {
         let saturation = f32::from_be_bytes(take::<4>(b, 18)?);
         inv.set_survival(crate::survival::SurvivalState { health, food, saturation });
     }
-    if version == 3 {
+    if version >= 3 {
         inv.set_exhaustion(f32::from_be_bytes(take::<4>(b, 22)?));
         inv.set_persisted_gamemode(b[26]);
         inv.set_persisted_tool_enchant(b[27]);
     }
     let mut off = header_len;
     for _ in 0..count {
+        if off + 9 > b.len() {
+            return Err(StoreError::BadRecord("truncated player slot".into()));
+        }
         let slot = b[off] as usize;
         let id = i32::from_be_bytes(take::<4>(b, off + 1)?);
         let n = i32::from_be_bytes(take::<4>(b, off + 5)?);
@@ -417,7 +430,27 @@ fn decode_player(b: &[u8]) -> Result<PlayerInventory, StoreError> {
         if slot >= SLOT_COUNT || id <= 0 || n <= 0 {
             return Err(StoreError::BadRecord(format!("invalid player slot {slot}/{id}/{n}")));
         }
-        inv.set_slot(slot, Some((id, n)));
+        if version == 4 {
+            if off >= b.len() {
+                return Err(StoreError::BadRecord("truncated potion flag".into()));
+            }
+            let flag = b[off];
+            off += 1;
+            if flag == 1 {
+                if off + 4 > b.len() {
+                    return Err(StoreError::BadRecord("truncated potion holder".into()));
+                }
+                let h = u32::from_be_bytes(take::<4>(b, off)?);
+                off += 4;
+                inv.set_slot_with_potion(slot, Some((id, n, Some(h))));
+            } else if flag == 0 {
+                inv.set_slot(slot, Some((id, n)));
+            } else {
+                return Err(StoreError::BadRecord(format!("bad potion flag {flag}")));
+            }
+        } else {
+            inv.set_slot(slot, Some((id, n)));
+        }
     }
     if off != b.len() {
         return Err(StoreError::BadRecord("trailing bytes in player record".into()));
@@ -1717,6 +1750,59 @@ mod tests {
         assert_eq!(old.exhaustion(), 0.0);
         assert_eq!(old.persisted_gamemode(), crate::inventory::SETTINGS_GAMEMODE_SURVIVAL);
         assert_eq!(old.persisted_tool_enchant(), crate::inventory::SETTINGS_ENCHANT_NONE);
+        cleanup(&dir);
+    }
+
+    /// P77：players v4 组分 roundtrip；v3 旧记录缺组分回退 None。
+    #[test]
+    fn p77_player_v4_potion_roundtrip_and_v3_compat() {
+        let dir = tmp("p77-player-v4");
+        let seed = 914;
+        let s = WorldStore::open(&dir, seed).unwrap();
+        let mut inv = PlayerInventory::new();
+        let potion = crate::drops::ITEM_POTION;
+        let awkward = crate::brewing::potion_index("minecraft:awkward").unwrap();
+        let holder = crate::brewing::potion_holder_id(awkward);
+        inv.set_slot_with_potion(9, Some((potion, 2, Some(holder))));
+        inv.set_slot(10, Some((crate::STONE_BLOCK_ID as i32, 3)));
+        s.save_player("uuid-p77", &inv).unwrap();
+        let back = s.load_player("uuid-p77").unwrap().unwrap();
+        assert_eq!(back.get_with_potion(9), Some((potion, 2, Some(holder))));
+        assert_eq!(back.potion_at(10), None, "stone stays component-free");
+        // 包体：药水瓶带 53，石头无组分。
+        let slots = back.to_protocol_slots();
+        assert_eq!(slots[9].potion, Some(holder));
+        assert_eq!(slots[10].potion, None);
+        // v3 旧记录（无组分尾）回退 None，不断会话。
+        let raw = s.db.begin_read().unwrap();
+        let t = raw.open_table(PLAYERS).unwrap();
+        let mut v3 = t.get("uuid-p77").unwrap().unwrap().value().to_vec();
+        drop(t);
+        drop(raw);
+        // v4->v3：版本号改 3，并逐条目去掉 flag/holder（本测仅 1 药水条目）。
+        // 简化：手写一条 v3 记录（同槽无组分），验证缺省。
+        let mut manual = vec![3u8, 0];
+        manual.extend_from_slice(&1i32.to_be_bytes());
+        manual.extend_from_slice(&0i32.to_be_bytes());
+        manual.extend_from_slice(&20.0f32.to_be_bytes());
+        manual.extend_from_slice(&20i32.to_be_bytes());
+        manual.extend_from_slice(&5.0f32.to_be_bytes());
+        manual.extend_from_slice(&0.0f32.to_be_bytes());
+        manual.push(0); manual.push(0);
+        manual.push(1);
+        manual.push(9); manual.extend_from_slice(&potion.to_be_bytes()); manual.extend_from_slice(&1i32.to_be_bytes());
+        assert_eq!(v3[0], 4, "current encode must be v4");
+        drop(s);
+        {
+            let db = Database::open(&WorldStore::store_path(&dir, seed)).unwrap();
+            let tx = db.begin_write().unwrap();
+            { let mut t = tx.open_table(PLAYERS).unwrap(); t.insert("legacy-v3", manual.as_slice()).unwrap(); }
+            tx.commit().unwrap();
+        }
+        let again = WorldStore::open(&dir, seed).unwrap();
+        let old = again.load_player("legacy-v3").unwrap().unwrap();
+        assert_eq!(old.get(9), Some((potion, 1)));
+        assert_eq!(old.potion_at(9), None, "v3 legacy falls back to None");
         cleanup(&dir);
     }
 

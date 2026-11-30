@@ -283,8 +283,10 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
             packets::CLICK_QUICK_MOVE => {
                 ds.with_brew(conn, |s| {
                     if let Some((id, count, pot)) = s.bottles[idx].take() {
+                        // P77：瓶进包带组分（同 holder 合并，不同类型另起槽；普通槽不变）。
+                        let holder = B::potion_holder_id(pot);
                         ds.with_inventory(conn, |inv| {
-                            let left = inv.add_item(id, count);
+                            let left = inv.add_item_with_potion(id, count, Some(holder));
                             if left > 0 {
                                 // 背包塞不下：余数留槽，类型保留（不断会话）。
                                 s.bottles[idx] = Some((id, left, pot));
@@ -366,15 +368,20 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
     // 背包区 5..=40：SHIFT 按瓶/燃料/试剂归属进料。
     if let Some(p) = inv_slot(click.slot) {
         if click.click_type == packets::CLICK_QUICK_MOVE {
-            let moved = ds.with_inventory(conn, |inv| inv.get(p as usize)).flatten();
-            if let Some((id, count)) = moved {
+            // P77：读全量（含组分），SHIFT 进瓶保留背包 holder（旧口径恒 water 会丢类型）。
+            let moved = ds.with_inventory(conn, |inv| inv.get_with_potion(p as usize)).flatten();
+            if let Some((id, count, pot)) = moved {
                 // 返回值：搬进酿造槽的数量（0=未搬，走背包内 SHIFT）。
                 let placed = ds.with_brew(conn, |s| {
                     if B::is_bottle_item(id) {
                         if let Some(b) = s.bottles.iter_mut().find(|b| b.is_none()) {
-                            // 瓶槽上限 1：SHIFT 一次只进 1 瓶，余数留背包。
+                            // 瓶槽上限 1：SHIFT 一次只进 1 瓶，余数留背包；
+                            // 组分跟瓶走（背包有 holder 即保留，无则 water 默认）。
                             let take = B::BOTTLE_SLOT_MAX.min(count);
-                            *b = Some((id, take, B::default_potion()));
+                            let pot_idx = pot
+                                .and_then(|h| B::potion_index_from_holder(h))
+                                .unwrap_or_else(B::default_potion);
+                            *b = Some((id, take, pot_idx));
                             return take;
                         }
                         return 0;
@@ -395,11 +402,12 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                 if let Some(n) = placed {
                     if n > 0 {
                         ds.with_inventory(conn, |inv| {
-                            inv.set_slot(p as usize, if count > n {
-                                Some((id, count - n))
+                            if count > n {
+                                // 余数留包，组分保留（同类型合并口径由 set 保持）。
+                                inv.set_slot_with_potion(p as usize, Some((id, count - n, pot)));
                             } else {
-                                None
-                            });
+                                inv.set_slot_with_potion(p as usize, None);
+                            }
                         });
                         return true;
                     }
@@ -592,5 +600,56 @@ mod tests {
         assert_eq!(s.bottles[0].map(|(_, _, p)| p), Some(awkward), "续跑完成");
         assert!(s.reagent.is_none(), "试剂耗尽");
         let _ = std::fs::remove_dir_all(ds.save_dir());
+    }
+
+    /// P77：背包 SHIFT 进瓶保留 holder；瓶槽 QUICK_MOVE 回包保留 holder。
+    /// 瓶槽交换栈>1 按 vanilla `PotionSlot.getMaxStackSize == 1` 拒绝（左键交换 no-op，
+    /// 先右键放 1；文档化 + 单测锁定）。
+    #[test]
+    fn p77_shift_and_quick_move_preserve_holder_and_stack_reject() {
+        let ds = state();
+        let conn = 41u64;
+        ds.load_inventory(conn, "BrewP77UT");
+        assert!(open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some());
+        let potion = mc_world::drops::ITEM_POTION;
+        let awkward = B::potion_index("minecraft:awkward").unwrap();
+        let awkward_holder = B::potion_holder_id(awkward);
+        let click = |slot, button, ty| packets::ContainerClick {
+            container_id: B::WINDOW_ID, state_id: 0, slot, button, click_type: ty,
+        };
+        // 背包 strength 瓶 SHIFT 进空瓶槽：组分跟瓶走（非 water 默认）。
+        let strength = B::potion_index("minecraft:strength").unwrap();
+        let strength_holder = B::potion_holder_id(strength);
+        ds.with_inventory(conn, |inv| {
+            inv.set_slot_with_potion(9, Some((potion, 2, Some(strength_holder))));
+        });
+        assert!(apply_click(&ds, conn, &click(5, 0, packets::CLICK_QUICK_MOVE)));
+        let s = ds.brew_session(conn).unwrap();
+        assert_eq!(s.bottles[0], Some((potion, 1, strength)), "SHIFT preserves backpack holder");
+        assert_eq!(ds.with_inventory(conn, |inv| inv.get_with_potion(9)), Some(Some((potion, 1, Some(strength_holder)))), "remainder keeps type");
+        // 瓶槽 QUICK_MOVE 回包：同 holder 合并（slot9 余 1 + 瓶 1 -> 2），不同 holder 另起槽（starter 石头占 36）。
+        assert!(apply_click(&ds, conn, &click(0, 0, packets::CLICK_QUICK_MOVE)));
+        assert_eq!(ds.brew_session(conn).unwrap().bottles[0], None, "bottle slot emptied");
+        assert_eq!(ds.with_inventory(conn, |inv| inv.get_with_potion(9)), Some(Some((potion, 2, Some(strength_holder)))), "same holder merges back");
+        // 栈>1 交换拒绝：瓶槽 awkward x1，光标 strength x2 左键交换 no-op。
+        // 口径：vanilla 瓶槽上限 1（`PotionSlot.getMaxStackSize == 1`），栈>1 进槽会超限，
+        // 故拒绝（先右键放 1）；此处 inventory 光标组分恒 None（类型在 sidecar），不断会话。
+        ds.with_brew(conn, |s| { s.bottles[1] = Some((potion, 1, awkward)); });
+        ds.with_inventory(conn, |inv| { inv.set_cursor(Some((potion, 2))); });
+        // sidecar 需与光标同物（strength）才可信；瓶槽是 awkward，交换应拒绝。
+        ds.with_brew(conn, |s| { s.cursor_potion = Some((potion, strength)); });
+        assert!(apply_click(&ds, conn, &click(1, 0, packets::CLICK_PICKUP)));
+        let s = ds.brew_session(conn).unwrap();
+        assert_eq!(s.bottles[1], Some((potion, 1, awkward)), "stack>1 left-click swap must reject (vanilla max 1)");
+        assert_eq!(ds.with_inventory(conn, |inv| inv.cursor()), Some(Some((potion, 2))), "cursor stack untouched");
+        assert_eq!(s.cursor_potion, Some((potion, strength)), "sidecar preserved");
+        // 右键放 1 仍可用（先放 1 口径）：空槽 2 awkward 已占，选空槽 0（刚 QUICK_MOVE 已空）。
+        assert!(apply_click(&ds, conn, &click(0, 1, packets::CLICK_PICKUP)));
+        let _ = std::fs::remove_dir_all(ds.save_dir());
+        // 包体：瓶槽 strength 带 53+holder。
+        let body = build_brewing_content_body(&ds, conn).unwrap();
+        let (content, _) = packets::SetContainerContent::decode_body(&body).unwrap();
+        assert_eq!(content.slots[0].potion, Some(strength_holder));
+        assert_eq!(awkward_holder, 3, "awkward holder 真值锁定");
     }
 }

@@ -30,12 +30,15 @@ pub const GRAVITY: f64 = 0.04;
 pub const DRAG: f64 = 0.98;
 
 /// 单个掉落物实体。
+/// P77：`potion` 为 vanilla holder id（仅三种药水瓶有效，其它恒 None；`None` = 无组分旧形状）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemEntity {
     pub id: i32,
     pub uuid: u128,
     pub item_id: i32,
     pub count: i32,
+    /// P77 背包/掉落组分（vanilla holder id；普通槽恒 None，逐字节不变）。
+    pub potion: Option<u32>,
     pub pos: (f64, f64, f64),
     pub vel: (f64, f64, f64),
     pub age: u32,
@@ -96,6 +99,7 @@ impl ItemEntities {
     /// 生成掉落物（`id` 必须全局唯一，重复则返回 Err 且不落子）。
     /// 先尝试同物品同 chunk 半径 1 格内合并（上限 64），合满后剩余部分落新实体。
     /// 初速：vy=0.25，水平 hash 扰动 ±0.1；rest_y 为支撑面顶 y（ feet 高度）。
+    /// P77：无组分旧口径（普通槽逐字节不变）。
     pub fn spawn(
         &mut self,
         id: i32,
@@ -106,14 +110,30 @@ impl ItemEntities {
         z: f64,
         rest_y: f64,
     ) -> Result<Vec<i32>, &'static str> {
+        self.spawn_with_potion(id, item_id, count, None, x, y, z, rest_y)
+    }
+
+    /// P77：带组分的生成（药水瓶带 holder；仅同 id + 同 holder 可合并）。
+    pub fn spawn_with_potion(
+        &mut self,
+        id: i32,
+        item_id: i32,
+        count: i32,
+        potion: Option<u32>,
+        x: f64,
+        y: f64,
+        z: f64,
+        rest_y: f64,
+    ) -> Result<Vec<i32>, &'static str> {
         // 确定性水平扰动（hash id，避免全局随机）。
         let h = (id as u64).wrapping_mul(0x9e3779b97f4a7c15);
         let hx = ((h >> 16) as f64 % 200.0) / 1000.0 - 0.1;
         let hz = ((h >> 32) as f64 % 200.0) / 1000.0 - 0.1;
-        self.spawn_with_velocity(
+        self.spawn_with_velocity_and_potion(
             id,
             item_id,
             count,
+            potion,
             x,
             y,
             z,
@@ -127,11 +147,31 @@ impl ItemEntities {
     /// 挖掘掉落走上面的 `spawn` 默认初速 + 10 拍延迟）。
     /// 合并语义与 `spawn` 完全一致（同物品同 chunk 半径 1 格、64 上限）；
     /// `vel`/`pickup_delay` 只用于新落子实体，被合并吸收的数量不改变既有实体速度与延迟。
+    /// P77：无组分旧口径（`potion=None`）。
     pub fn spawn_with_velocity(
         &mut self,
         id: i32,
         item_id: i32,
+        count: i32,
+        x: f64,
+        y: f64,
+        z: f64,
+        rest_y: f64,
+        vel: (f64, f64, f64),
+        pickup_delay: u32,
+    ) -> Result<Vec<i32>, &'static str> {
+        self.spawn_with_velocity_and_potion(
+            id, item_id, count, None, x, y, z, rest_y, vel, pickup_delay,
+        )
+    }
+
+    /// P77：带组分 + 初速的生成（仅同 holder 可合并，其它逐字节不变）。
+    pub fn spawn_with_velocity_and_potion(
+        &mut self,
+        id: i32,
+        item_id: i32,
         mut count: i32,
+        potion: Option<u32>,
         x: f64,
         y: f64,
         z: f64,
@@ -145,14 +185,21 @@ impl ItemEntities {
         if self.entities.iter().any(|e| e.id == id) {
             return Err("duplicate entity id");
         }
+        // P77：非载体一律 None（防 stale 串类型）。
+        let want = if crate::brewing::carries_potion_contents(item_id) {
+            potion
+        } else {
+            None
+        };
         let mut touched = Vec::new();
         let chunk = chunk_of_pos(x, z);
-        // 合并：同物品同 chunk 半径 1 格内，未满栈的按顺序填。
+        // 合并：同物品 + 同 holder + 同 chunk 半径 1 格内，未满栈的按顺序填。
         for e in self.entities.iter_mut() {
             if count <= 0 {
                 break;
             }
             if e.item_id == item_id
+                && e.potion == want
                 && e.chunk == chunk
                 && dist(e.pos, (x, y, z)) <= MERGE_RADIUS
                 && e.count < MAX_STACK
@@ -177,6 +224,7 @@ impl ItemEntities {
                 uuid: uuid_for_entity(id),
                 item_id,
                 count,
+                potion: want,
                 pos: (x, y, z),
                 vel,
                 age: 0,
@@ -497,5 +545,38 @@ mod tests {
         assert_eq!(e.support, Some((0, 66, 0)), "x/z must not follow the drifted column");
         assert_eq!(e.rest_y, 67.0, "rest_y must follow the new support height");
         assert!(!e.on_ground, "support loss must resume falling");
+    }
+
+    /// P77：掉落组分（仅同 holder 可合并；普通槽逐字节不变，非药水瓶恒 None）。
+    #[test]
+    fn p77_drop_potion_merge_respects_holder_and_packet() {
+        use mc_protocol::packets::ItemEntityData;
+        let potion = crate::drops::ITEM_POTION;
+        let mut es = ItemEntities::new();
+        // water holder=0 x60 落子。
+        es.spawn_with_potion(1001, potion, 60, Some(0), 0.5, 70.0, 0.5, 69.0).unwrap();
+        // 同 holder +10 合并（64 上限，余 6 落新实体）。
+        let touched = es.spawn_with_potion(1002, potion, 10, Some(0), 0.5, 70.0, 0.5, 69.0).unwrap();
+        assert_eq!(es.get(1001).unwrap().count, 64);
+        assert_eq!(es.get(1001).unwrap().potion, Some(0));
+        assert_eq!(es.get(1002).unwrap().count, 6);
+        assert!(touched.contains(&1001) && touched.contains(&1002));
+        // 不同 holder 不合并（另起槽）。
+        es.spawn_with_potion(1003, potion, 1, Some(3), 0.5, 70.0, 0.5, 69.0).unwrap();
+        assert_eq!(es.len(), 3);
+        assert_eq!(es.get(1003).unwrap().potion, Some(3));
+        // 发包带组分 53，holder 随包；普通石头无组分逐字节不变。
+        let mut body = Vec::new();
+        ItemEntityData { entity_id: 1003, slot: mc_protocol::packets::Slot { count: 1, item_id: potion, potion: Some(3) } }.encode_body(&mut body);
+        let (back, _) = ItemEntityData::decode_body(&body).unwrap();
+        assert_eq!(back.slot.potion, Some(3));
+        let mut plain = Vec::new();
+        ItemEntityData { entity_id: 1004, slot: mc_protocol::packets::Slot { count: 1, item_id: 1, potion: None } }.encode_body(&mut plain);
+        let (pb, _) = ItemEntityData::decode_body(&plain).unwrap();
+        assert_eq!(pb.slot.potion, None);
+        // 非载体消毒：玻璃瓶即使给 holder 也存 None。
+        let glass = mc_registry::item_id("minecraft:glass_bottle").unwrap() as i32;
+        es.spawn_with_potion(1004, glass, 1, Some(0), 0.5, 70.0, 0.5, 69.0).unwrap();
+        assert_eq!(es.get(1004).unwrap().potion, None);
     }
 }

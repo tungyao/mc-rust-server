@@ -1855,6 +1855,39 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   回归待有服时补跑；`live_bot` bin 编译过（仅既有 `value assigned` 警告）。
 - 残留：P77 背包组分（进包丢类型/栈>1 拒绝，P74 残留①②）不动；多人同窗隔离/断线 GUI 重右键等 MVP 口径不变。
 
+### 5.66 P77 背包组分存储（Slot potion 进背包/掉落持久化，P74 残留①②收敛）
+
+- 范围：`mc-world/src/inventory.rs`（v5）+ 新文件 `inventory_potion.rs`（组分 helpers，
+  避 `check_budget` 2000 行软预算；`inventory.rs` 1808 + 新文件 335，无新增 WARN）+
+  `mc-world/src/items.rs`（`ItemEntity.potion`，同 holder 才合并）+
+  `mc-world/src/store.rs`（players v4，v1–v3 缺组分回退 None）+
+  `mc-network/src/login_route/drop_sync.rs`（Spawn/Data 带组分，拾取 `add_item_with_potion`，
+  Q/窗外/工作台扔带组分）+ `login_route/mod.rs`（窗外/craft9/w0 扔带组分，w0 拖拽带组分）+
+  `login_route/craft9.rs`（w1 拖拽/收集背包侧保留 holder，合成格无组分）+
+  `login_route/brewing.rs`（SHIFT 进瓶保留背包 holder，瓶槽 QUICK_MOVE 回包保留 holder；
+  栈>1 交换保持拒绝）+ `drop_state.rs`（`unload_inventory` 先把 sidecar 同物同步进光标再 `stow`）+
+  `drop_state/survival.rs`（死亡掉落 `Vec<(id,count,potion)>`，`spawn_with_potion`）。
+  未碰配方表/tick 节奏/会话键/营火共享/harness（P76 刚稳定）。
+- 口径（jar 真值延续 P74 §5.62）：`Slot.potion` = vanilla holder id；仅三种药水瓶带组分
+  （`carries_potion_contents`，玻璃瓶消毒为 None）；普通槽逐字节不变。
+  背包：同 id + 同 holder 才合并，不同 holder 另起槽；`to_protocol_slots`/`protocol_slot`/
+  `cursor_slot` 载体+holder 才带 53。存档 v5（条目 +1B 标志 + 标志 1 时 4B holder）/
+  redb v4（同），旧档缺字段回退 None，不断会话。掉落：`spawn_with_potion`/
+  `spawn_with_velocity_and_potion` 仅同 holder 合并；Spawn/Data/broadcast/拾取/重生/扔全带组分。
+  sidecar：断线 `unload` 时 sidecar 与光标同物才同步进光标组分，再 `stow_cursor`（同类型合并），
+  重进读盘即见。瓶槽栈>1：左键交换拒绝（`cc <= BOTTLE_SLOT_MAX` 口径，vanilla 瓶槽上限 1，
+  先右键放 1），文档化 + `p77_shift_and_quick_move…` 锁定；右键放 1 仍可用。
+- 单测（8 新增，锁定口径）：`inventory_potion` 4（v5 roundtrip + v4 回退 + 点击/stow + 拖拽/收集 +
+  玻璃瓶消毒 + 发包）；`items` 1（掉落合并 + 发包 + 玻璃瓶消毒）；`store` 1（v4 roundtrip +
+  v3 回退）；`brewing` 1（SHIFT/QUICK_MOVE 保类型 + 栈>1 拒绝 + 包体 53）；`session_persist` 1
+  （sidecar 收回）。`cargo test --workspace --exclude mc-server` 568 passed / 0 failed
+  （`--exclude` 前 560 + 8；mc-world 217/lib 154+各集成；p27 并行抖动本轮未现，单跑复核口径不变）；
+  6 个 `gen_*.py --check` 全一致；`check_budget.sh` 无新增 WARN（旧 `mod.rs`/`crafting.rs` 两 WARN 不变）。
+  本环境无 live 服，`live_bot brewing`（holders 0->3->34 + 6s 暂停 + 取放保类型）回归待有服补跑，已在 task detail 注明。
+- 残留：w1 合成格本身不存组分（配方无药水，落子按无组分；背包侧已保留）；luck（holder39）等配方外类型
+  背包按 holder 原样存发（酿造会话解码仍回退 water，P74 残留③口径不变）；`fuel_accepts` 仍仅烈焰粉
+ （jar 新增 BREWING_FUEL 待同步，P74 残留④）；harness 读包竞态（P74 ⑤）不动。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

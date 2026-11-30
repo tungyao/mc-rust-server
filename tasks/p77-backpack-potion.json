@@ -1,0 +1,28 @@
+{
+  "id": "p77-backpack-potion",
+  "title": "背包组分存储：Slot potion进背包/掉落持久化",
+  "status": "done",
+  "owner": "main",
+  "priority": "p0",
+  "deps": [],
+  "branch": "",
+  "created": "2026-11-30T01:32:03+00:00",
+  "updated": "2026-11-30T02:14:38+00:00",
+  "detail": "背包组分存储：存档v5/redb v4+掉落Spawn/Data带组分+sidecar收回保留类型；栈>1交换按vanilla上限1拒绝并锁定；568 passed+6 gen一致+预算无新增WARN；live brewing待补跑",
+  "files": [
+    "crates/mc-world/src/inventory.rs",
+    "crates/mc-world/src/inventory_potion.rs",
+    "crates/mc-world/src/items.rs",
+    "crates/mc-world/src/store.rs",
+    "crates/mc-world/src/lib.rs",
+    "crates/mc-network/src/drop_state.rs",
+    "crates/mc-network/src/drop_state/survival.rs",
+    "crates/mc-network/src/drop_state/session_persist.rs",
+    "crates/mc-network/src/login_route/drop_sync.rs",
+    "crates/mc-network/src/login_route/mod.rs",
+    "crates/mc-network/src/login_route/craft9.rs",
+    "crates/mc-network/src/login_route/brewing.rs",
+    "HANDOFF.md",
+    "MEMORY.md"
+  ]
+}

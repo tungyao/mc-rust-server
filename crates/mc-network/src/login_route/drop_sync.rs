@@ -50,9 +50,9 @@ pub(crate) async fn send_spawn<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let snap = {
         let items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
-        items.get(id).map(|e| (e.id, e.uuid, e.pos, e.vel, e.item_id, e.count))
+        items.get(id).map(|e| (e.id, e.uuid, e.pos, e.vel, e.item_id, e.count, e.potion))
     };
-    let Some((id, uuid, (x, y, z), vel, item_id, count)) = snap else { return Ok(()) };
+    let Some((id, uuid, (x, y, z), vel, item_id, count, potion)) = snap else { return Ok(()) };
     let mut body = Vec::new();
     packets::SpawnItemEntity {
         entity_id: id,
@@ -70,9 +70,10 @@ pub(crate) async fn send_spawn<S: AsyncRead + AsyncWrite + Unpin>(
     .encode_body(&mut body);
     write_packet_any(stream, packets::PLAY_SPAWN_ENTITY_S2C_ID, &body, opts.threshold).await?;
     let mut body = Vec::new();
+    // P77：掉落瓶带组分（普通槽逐字节不变，非药水瓶 potion 恒 None）。
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id, potion: None },
+        slot: packets::Slot { count, item_id, potion },
     }
     .encode_body(&mut body);
     write_packet_any(stream, packets::PLAY_SET_ENTITY_DATA_S2C_ID, &body, opts.threshold).await?;
@@ -88,13 +89,13 @@ pub(crate) async fn send_data<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let snap = {
         let items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
-        items.get(id).map(|e| (e.id, e.item_id, e.count))
+        items.get(id).map(|e| (e.id, e.item_id, e.count, e.potion))
     };
-    let Some((id, item_id, count)) = snap else { return Ok(()) };
+    let Some((id, item_id, count, potion)) = snap else { return Ok(()) };
     let mut body = Vec::new();
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id, potion: None },
+        slot: packets::Slot { count, item_id, potion },
     }
     .encode_body(&mut body);
     write_packet_any(stream, packets::PLAY_SET_ENTITY_DATA_S2C_ID, &body, opts.threshold).await
@@ -230,13 +231,13 @@ pub(crate) fn broadcast_entity_to_viewers(
     }
     let snap = {
         let items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
-        items.get(id).map(|e| (e.id, e.uuid, e.pos, e.vel, e.item_id, e.count))
+        items.get(id).map(|e| (e.id, e.uuid, e.pos, e.vel, e.item_id, e.count, e.potion))
     };
-    let Some((id, uuid, (x, y, z), vel, item_id, count)) = snap else { return };
+    let Some((id, uuid, (x, y, z), vel, item_id, count, potion)) = snap else { return };
     let mut dbody = Vec::new();
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id, potion: None },
+        slot: packets::Slot { count, item_id, potion },
     }
     .encode_body(&mut dbody);
     for viewer in viewers {
@@ -506,6 +507,7 @@ pub(crate) async fn spawn_thrown_items<S: AsyncRead + AsyncWrite + Unpin>(
     look: (f32, f32),
     item_id: i32,
     count: i32,
+    potion: Option<u32>,
 ) -> io::Result<()> {
     if count <= 0 {
         return Ok(());
@@ -525,10 +527,11 @@ pub(crate) async fn spawn_thrown_items<S: AsyncRead + AsyncWrite + Unpin>(
     let rest = world.drop_rest_y(bx, bz, by) as f64;
     let touched = {
         let mut items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
-        match items.spawn_with_velocity(
+        match items.spawn_with_velocity_and_potion(
             id,
             item_id,
             count,
+            potion,
             sx,
             sy,
             sz,
@@ -574,9 +577,9 @@ pub(crate) async fn handle_throw_action<S: AsyncRead + AsyncWrite + Unpin>(
         (Some(d), Some(w)) => (d, w),
         _ => return send_ack_only(stream, opts.threshold, act.sequence).await,
     };
-    let thrown = drops.with_inventory(opts.conn_id, |inv| inv.throw_held(all)).flatten();
-    if let Some((item_id, count)) = thrown {
-        spawn_thrown_items(stream, opts, drops, world, feet, look, item_id, count).await?;
+    let thrown = drops.with_inventory(opts.conn_id, |inv| inv.throw_held_full(all)).flatten();
+    if let Some((item_id, count, potion)) = thrown {
+        spawn_thrown_items(stream, opts, drops, world, feet, look, item_id, count, potion).await?;
         send_full_inventory(stream, opts, drops).await?;
         drops.save_inventory(opts.conn_id, conn_user);
     }
@@ -616,19 +619,20 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
     }
     // 拾取：delay 到期 + 距离 <1.5 → TakeItem+Remove，入库，全量同步 + 刷盘。
     // items.pickable + items.remove 在同一把锁内，连接间先到先得，天然互斥。
-    let picked: Vec<(i32, i32, i32, mc_core::ChunkPos)> = {
+    // P77：入库带组分（同类型合并，不同类型另起槽）。
+    let picked: Vec<(i32, i32, i32, Option<u32>, mc_core::ChunkPos)> = {
         let mut items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
         let ids = items.pickable(last_pos);
         let mut out = Vec::new();
         for id in ids {
             if let Some(e) = items.remove(id) {
-                out.push((id, e.item_id, e.count, e.chunk));
+                out.push((id, e.item_id, e.count, e.potion, e.chunk));
             }
         }
         out
     };
     if !picked.is_empty() {
-        for (id, _, count, _) in &picked {
+        for (id, _, count, _, _) in &picked {
             let mut body = Vec::new();
             packets::TakeItemEntity {
                 collected_id: *id,
@@ -638,16 +642,16 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
             .encode_body(&mut body);
             write_packet_any(stream, packets::PLAY_PICKUP_ITEM_S2C_ID, &body, opts.threshold).await?;
         }
-        let gone: Vec<i32> = picked.iter().map(|(id, _, _, _)| *id).collect();
+        let gone: Vec<i32> = picked.iter().map(|(id, _, _, _, _)| *id).collect();
         send_remove(stream, opts, drops, &gone).await?;
         // P21：拾取动画 + 移除即时同步给同视距其它连接（逐实体按其所在区块判定）。
-        for (id, _, count, chunk) in &picked {
+        for (id, _, count, _, chunk) in &picked {
             broadcast_takeitem_to_viewers(opts, *chunk, *id, *count);
             broadcast_remove_to_viewers(opts, drops, *chunk, &[*id]);
         }
-        for (_, item_id, count, _) in picked {
+        for (_, item_id, count, potion, _) in picked {
             drops.with_inventory(opts.conn_id, |inv| {
-                inv.add_item(item_id, count);
+                inv.add_item_with_potion(item_id, count, potion);
             });
         }
         send_full_inventory(stream, opts, drops).await?;

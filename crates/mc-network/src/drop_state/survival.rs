@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 /// P62.1 复活参数：`respawn_prepare` 只改权威状态，自包（Respawn/区块/Content/
  /// Position/Health）由连接侧直写，保证与原版 Join 同序；掉落广播走 hub。
 pub(crate) struct RespawnPrep {
-    pub items: Vec<(i32, i32)>,
+    pub items: Vec<(i32, i32, Option<u32>)>,
     pub death_pos: (f64, f64, f64),
     pub spawn: (i32, i32, i32),
     pub teleport_id: i32,
@@ -157,11 +157,12 @@ impl DropState {
             inv.set_exhaustion(0.0);
         }
         let death_pos = self.death_position(conn_id, world);
-        let items: Vec<(i32, i32)> = {
+        let items: Vec<(i32, i32, Option<u32>)> = {
             let mut invs = self.lock_invs();
             let Some(inv) = invs.get_mut(&conn_id) else { return None };
-            let items: Vec<(i32, i32)> = (0..mc_world::inventory::SLOT_COUNT)
-                .filter_map(|i| inv.get(i))
+            // P77：死亡掉落带组分（背包 holder 随掉落带出）。
+            let items: Vec<(i32, i32, Option<u32>)> = (0..mc_world::inventory::SLOT_COUNT)
+                .filter_map(|i| inv.get_with_potion(i))
                 .collect();
             inv.clear_all();
             inv.set_survival(SurvivalState::full());
@@ -193,23 +194,24 @@ impl DropState {
         &self,
         conn_id: u64,
         world: &MutableWorld,
-        items: Vec<(i32, i32)>,
+        items: Vec<(i32, i32, Option<u32>)>,
         death_pos: (f64, f64, f64),
     ) {
         let pos = death_pos;
         let spawn = world.spawn_pos();
         let chunk = mc_world::chunk_of_block(spawn.0, spawn.2);
         let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        for (item_id, count) in items {
+        for (item_id, count, potion) in items {
             let id = self.alloc_id();
             let rest = world.drop_rest_y(spawn.0, spawn.2, spawn.1) as f64;
             let spawned = {
                 let mut entities = self.items.lock().unwrap_or_else(|p| p.into_inner());
                 entities
-                    .spawn(
+                    .spawn_with_potion(
                         id,
                         item_id,
                         count,
+                        potion,
                         pos.0 + 0.5,
                         pos.1,
                         pos.2 + 0.5,
@@ -236,7 +238,7 @@ impl DropState {
             let mut data_body = Vec::new();
             packets::ItemEntityData {
                 entity_id: id,
-                slot: packets::Slot { count, item_id, potion: None },
+                slot: packets::Slot { count, item_id, potion },
             }
             .encode_body(&mut data_body);
             if let Some(hub) = hub.as_ref() {
@@ -314,8 +316,9 @@ mod tests {
         // 活人点重生按钮无事发生。
         assert!(state.respawn_prepare(7, &world).is_none());
         // 尸体点重生：prepare 切状态并返回掉落参数，再广播掉落。
+        // P77：掉落带组分（石头无组分，None）。
         let prep = state.respawn_prepare(9, &world).expect("corpse must revive");
-        assert_eq!(prep.items, vec![(mc_world::drops::ITEM_STONE, 5)]);
+        assert_eq!(prep.items, vec![(mc_world::drops::ITEM_STONE, 5, None)]);
         assert!(state.with_inventory(9, |inv| inv.is_empty()).unwrap_or(false));
         let after = state.survival_state(9).unwrap();
         assert_eq!((after.health, after.food, after.saturation), (MAX_HEALTH, MAX_FOOD, MAX_SATURATION));

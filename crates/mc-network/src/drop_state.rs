@@ -1723,10 +1723,33 @@ impl DropState {
     }
 
     /// 断线时刷盘 + 释放连接状态（known/背包内存；手持栈先收回背包再存）。
+    /// P77：光标 sidecar 断线收回背包时保留类型（brew cursor_potion 同物即带回）。
     pub fn unload_inventory(&self, conn_id: u64, user_tag: &str) {
+        // P77：先把酿造 sidecar 同步进光标组分（断线收回前保留类型），再走 P70 落盘；
+        // sidecar 与光标同物才可信（光标在别处动过即不同步，防串类型）。
+        let sidecar = self.brew.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).and_then(|s| s.cursor_potion);
+        if let Some((sid, spot)) = sidecar {
+            let holder = mc_world::brewing::potion_holder_id(spot);
+            let applied = self.lock_invs().get_mut(&conn_id).map(|inv| {
+                match inv.cursor() {
+                    Some((cid, _)) if cid == sid && mc_world::brewing::carries_potion_contents(sid) => {
+                        let cur = inv.cursor_with_potion();
+                        if let Some((id, c, _)) = cur {
+                            inv.set_cursor_with_potion(Some((id, c, Some(holder))));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                }
+            }).unwrap_or(false);
+            let _ = applied;
+        }
         // P54 A8：断线写会话快照（uuid 还在 map 里，取到主键后再清连接态）。
         self.persist_craft9(conn_id, user_tag);
         // P70：四种窗口会话断线落盘（之后清内存；重进 restore）。
+        self.persist_window_sessions(conn_id, user_tag);
         self.persist_window_sessions(conn_id, user_tag);
         self.craft9.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.stone.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);

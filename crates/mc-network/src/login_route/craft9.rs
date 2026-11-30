@@ -223,15 +223,16 @@ fn shift_inventory_into_grid(
 /// 口径与 [`mc_world::inventory::PlayerInventory::apply_drag_end`] 一致
 ///（经 [`mc_world::inventory::PlayerInventory::drag_split`]）。
 /// 任一槽非法则整单 no-op、光标不动，返回 false。
+/// P77：背包槽带组分（同 holder 可合并；合成格 1..=9 本身不存组分，落子按无组分）。
 fn apply_drag_end_w1(
     ds: &DropState,
     conn: u64,
     session: &mut Craft9Session,
-    cursor: &mut Option<(i32, i32)>,
+    cursor: &mut Option<(i32, i32, Option<u32>)>,
     left: bool,
     slots: &[i16],
 ) -> bool {
-    let Some((id, total)) = *cursor else {
+    let Some((id, total, pot)) = *cursor else {
         return false;
     };
     // 去重 + 预校验全部槽合法。
@@ -248,22 +249,22 @@ fn apply_drag_end_w1(
     if uniq.is_empty() {
         return false;
     }
-    // 快照现有占用（合成格直读 + 背包经锁读一次）。
+    // 快照现有占用（合成格直读 + 背包经锁读一次，背包带组分）。
     let mut cur = Vec::with_capacity(uniq.len());
     for s in &uniq {
         if (1..=9).contains(s) {
-            cur.push(session.grid[(*s - 1) as usize]);
+            cur.push(session.grid[(*s - 1) as usize].map(|(a, b)| (a, b, None)));
         } else {
             let inv_idx = inv_slot(*s).unwrap() as usize;
-            cur.push(ds.with_inventory(conn, |inv| inv.get(inv_idx)).unwrap_or(None));
+            cur.push(ds.with_inventory(conn, |inv| inv.get_with_potion(inv_idx)).unwrap_or(None));
         }
     }
     let Some((takes, rest)) =
-        mc_world::inventory::PlayerInventory::drag_split(id, total, left, &cur)
+        mc_world::inventory::PlayerInventory::drag_split_with_potion(id, total, pot, left, &cur)
     else {
         return false;
     };
-    // 写回（合成格直写 + 背包经锁写）。
+    // 写回（合成格直写 + 背包经锁写，背包保留 holder）。
     for (k, s) in uniq.iter().enumerate() {
         let take = takes[k];
         if take <= 0 {
@@ -278,14 +279,19 @@ fn apply_drag_end_w1(
         } else {
             let inv_idx = inv_slot(*s).unwrap() as usize;
             ds.with_inventory(conn, |inv| {
-                match inv.get(inv_idx) {
-                    Some((_, c)) => inv.set_slot(inv_idx, Some((id, c + take))),
-                    None => inv.set_slot(inv_idx, Some((id, take))),
+                match inv.get_with_potion(inv_idx) {
+                    Some((_, c, p)) => {
+                        // 同 holder 才合并（elig 已保证），保留原 holder。
+                        let _ = inv.set_slot_with_potion(inv_idx, Some((id, c + take, p)));
+                    }
+                    None => {
+                        let _ = inv.set_slot_with_potion(inv_idx, Some((id, take, pot)));
+                    }
                 };
             });
         }
     }
-    *cursor = if rest > 0 { Some((id, rest)) } else { None };
+    *cursor = if rest > 0 { Some((id, rest, pot)) } else { None };
     true
 }
 
@@ -333,8 +339,9 @@ fn collect_all_w1(
         }
     }
     // 扫同种进光标至满（合成格 → 背包，槽序确定性；结果槽不动）。
-    let cur = ds.with_inventory(conn, |inv| inv.cursor()).unwrap_or(None);
-    let Some((id, mut total)) = cur else {
+    // P77：背包同 holder 才收集（合成格无组分，仅 id 匹配）。
+    let cur = ds.with_inventory(conn, |inv| inv.cursor_with_potion()).unwrap_or(None);
+    let Some((id, mut total, pot)) = cur else {
         return changed;
     };
     if total >= mc_world::items::MAX_STACK {
@@ -359,20 +366,20 @@ fn collect_all_w1(
             if total >= mc_world::items::MAX_STACK {
                 break;
             }
-            if let Some((cid, c)) = inv.get(slot as usize) {
-                if cid != id {
+            if let Some((cid, c, p)) = inv.get_with_potion(slot as usize) {
+                if cid != id || p != pot {
                     continue;
                 }
                 let take = (mc_world::items::MAX_STACK - total).min(c);
-                inv.set_slot(
+                inv.set_slot_with_potion(
                     slot as usize,
-                    if c > take { Some((id, c - take)) } else { None },
+                    if c > take { Some((id, c - take, p)) } else { None },
                 );
                 total += take;
                 changed = true;
             }
         }
-        inv.set_cursor(Some((id, total)));
+        inv.set_cursor_with_potion(Some((id, total, pot)));
     });
     changed
 }
@@ -415,9 +422,10 @@ fn handle_drag_w1(
             if state.window != click.container_id {
                 return;
             }
-            let mut cursor = ds.with_inventory(conn, |inv| inv.cursor()).unwrap_or(None);
+            // P77：拖拽带组分（光标 holder 随落子保留）。
+            let mut cursor = ds.with_inventory(conn, |inv| inv.cursor_with_potion()).unwrap_or(None);
             if apply_drag_end_w1(ds, conn, session, &mut cursor, state.left, &state.slots) {
-                ds.with_inventory(conn, |inv| inv.set_cursor(cursor));
+                ds.with_inventory(conn, |inv| inv.set_cursor_with_potion(cursor));
             }
         }
         _ => {

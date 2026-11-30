@@ -16,6 +16,8 @@
 //! v1–v3 旧档兼容读，缺省 0 / survival / none；redb `players` v3 同口径。
 //! P40 合成：槽 1–4 现在允许 PICKUP 放入/取出原料，槽 0 是只读结果槽（点击走
 //! `craft_result`）；9–45 的 PICKUP/SWAP/QUICK_MOVE/THROW 语义一字未改。
+//! P77 背包组分存储：槽位 `potion`（vanilla holder id）随背包持久化（存档 v5 / redb v4），
+//! 普通槽逐字节不变；药水瓶仅同类型合并，存档缺字段回退 None，不断会话。
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -34,13 +36,16 @@ pub const HOTBAR_END: usize = 44;
 /// 存档魔数 + 版本（自有格式，与 P17 overrides 存档同目录、seed 隔离）。
 /// v2 = v1 + 尾部 4 字节总经验（P31）；v3 = v2 + 尾部 12 字节生存状态（P40：
 /// health f32 BE + food i32 BE + saturation f32 BE）；v4 = v3 + 尾部 6 字节
-/// （P53：exhaustion f32 BE + gamemode u8 + tool_enchant u8）。
-/// v1–v3 旧档仍可读，XP/生存/疲劳/设置分别缺省 0 / 满状态 / 0 / survival,none。
+/// （P53：exhaustion f32 BE + gamemode u8 + tool_enchant u8）；v5 = v4 + 每条目
+/// 组分（P77：槽u8+物品i32+数量i32+组分标志u8+标志为1时holder u32 BE，仅
+/// `carries_potion_contents` 三种药水瓶有效，其它槽标志恒 0）。
+/// v1–v4 旧档仍可读，XP/生存/疲劳/设置/组分分别缺省 0 / 满状态 / 0 / survival,none / None。
 const SAVE_MAGIC: [u8; 4] = *b"P18I";
-const SAVE_VERSION: u8 = 4;
+const SAVE_VERSION: u8 = 5;
 const LEGACY_SAVE_VERSION: u8 = 1;
 const LEGACY_SAVE_VERSION_V2: u8 = 2;
 const LEGACY_SAVE_VERSION_V3: u8 = 3;
+const LEGACY_SAVE_VERSION_V4: u8 = 4;
 
 /// P53 A4：游戏模式存档码（与 `mc_network::GameMode` 的 as_str 顺序无关，固定映射）。
 pub const SETTINGS_GAMEMODE_SURVIVAL: u8 = 0;
@@ -55,11 +60,16 @@ pub const STARTER_COUNT: i32 = 64;
 /// 服务端权威玩家背包（单玩家实例；多连接按 conn_id 各持一份，见 net 层 DropState）。
 #[derive(Debug, Clone)]
 pub struct PlayerInventory {
-    slots: [Option<(i32, i32)>; SLOT_COUNT],
+    pub(crate) slots: [Option<(i32, i32)>; SLOT_COUNT],
+    /// P77：每槽药水组分（vanilla `minecraft:potion` holder id；仅三种药水瓶有效，
+    /// 其它槽恒 None；`None` = 无组分旧形状，普通槽逐字节不变）。
+    pub(crate) slot_potions: [Option<u32>; SLOT_COUNT],
     selected: u8,
     state_id: i32,
     /// 鼠标手持栈（ContainerClick 拖拽中转；不存盘，断线时 `stow_cursor` 收回）。
-    cursor: Option<(i32, i32)>,
+    pub(crate) cursor: Option<(i32, i32)>,
+    /// P77：光标组分 sidecar（与 cursor 同物时有效；断线收回背包时保留类型）。
+    pub(crate) cursor_potion: Option<u32>,
     /// P31 总经验值（与背包同文件存盘；旧存档缺省 0）。
     total_xp: i32,
     /// P40 生存状态（与背包同文件/同 redb 记录存盘；旧档默认满血满饥饿）。
@@ -75,9 +85,11 @@ impl Default for PlayerInventory {
     fn default() -> Self {
         Self {
             slots: [None; SLOT_COUNT],
+            slot_potions: [None; SLOT_COUNT],
             selected: 0,
             state_id: 1,
             cursor: None,
+            cursor_potion: None,
             total_xp: 0,
             survival: crate::survival::SurvivalState::full(),
             exhaustion: 0.0,
@@ -98,19 +110,27 @@ impl PlayerInventory {
     }
 
     /// P47 工作台会话用：直接设置光标栈（背包 2×2 的 click 语义不变）。
+    /// P77：清组分（旧调用方无组分概念，防 stale 串到新瓶上；组分经 sidecar/新 API 传递）。
     pub fn set_cursor(&mut self, stack: Option<(i32, i32)>) {
         self.cursor = stack;
+        self.cursor_potion = None;
     }
 
     /// 手持栈搬回背包（断线时调用，避免凭空消失；实在装不下才丢弃）。
+    /// P77：光标组分随收回保留（见 `inventory_potion.rs`）。
     pub fn stow_cursor(&mut self) {
         while let Some((id, c)) = self.cursor {
-            let left = self.add_item(id, c);
+            let pot = self.cursor_potion();
+            let left = self.add_item_with_potion(id, c, pot);
             if left >= c {
                 self.cursor = None;
+                self.cursor_potion = None;
                 break;
             }
             self.cursor = if left > 0 { Some((id, left)) } else { None };
+            if self.cursor.is_none() {
+                self.cursor_potion = None;
+            }
         }
     }
 
@@ -149,8 +169,12 @@ impl PlayerInventory {
         };
         let (id, count) = recipe.result;
         // 光标为空直接拿；同物未满则合并、装不下的部分进背包；异物则拒绝（不吞光标物品）。
+        // P77：合成产物恒非药水，清组分（防 stale）。
         match self.cursor {
-            None => self.cursor = Some((id, count)),
+            None => {
+                self.cursor = Some((id, count));
+                self.cursor_potion = None;
+            }
             Some((cid, cc)) if cid == id => {
                 let take = (crate::items::MAX_STACK - cc).min(count);
                 self.cursor = Some((id, cc + take));
@@ -165,9 +189,13 @@ impl PlayerInventory {
         if crate::crafting::consume_grid(&mut grid, recipe) {
             for (i, slot) in grid.into_iter().enumerate() {
                 self.slots[1 + i] = slot;
+                if slot.is_none() {
+                    self.slot_potions[1 + i] = None;
+                }
             }
         }
         self.slots[crate::crafting::RESULT_SLOT] = None;
+        self.slot_potions[crate::crafting::RESULT_SLOT] = None;
         Some((id, count))
     }
 
@@ -186,7 +214,10 @@ impl PlayerInventory {
         let hit = crate::special::match_special(&grid)?;
         let (id, count) = hit.output;
         match self.cursor {
-            None => self.cursor = Some((id, count)),
+            None => {
+                self.cursor = Some((id, count));
+                self.cursor_potion = None;
+            }
             Some((cid, cc)) if cid == id => {
                 let take = (crate::items::MAX_STACK - cc).min(count);
                 self.cursor = Some((id, cc + take));
@@ -201,9 +232,13 @@ impl PlayerInventory {
         if crate::special::consume_special(&mut grid, &hit) {
             for (i, slot) in grid.into_iter().enumerate() {
                 self.slots[1 + i] = slot;
+                if slot.is_none() {
+                    self.slot_potions[1 + i] = None;
+                }
             }
         }
         self.slots[crate::crafting::RESULT_SLOT] = None;
+        self.slot_potions[crate::crafting::RESULT_SLOT] = None;
         Some((id, count))
     }
 
@@ -248,12 +283,16 @@ impl PlayerInventory {
                     }
                     for (i, slot) in grid.into_iter().enumerate() {
                         self.slots[1 + i] = slot;
+                        if slot.is_none() {
+                            self.slot_potions[1 + i] = None;
+                        }
                     }
                     // 先补料后入库：本轮产物不参与补料（否则同物配方会把刚修好的
                     // 剑又拉回格子，产物应进包；补料只用轮前背包余料）。
                     self.refill_special_grid(lock_name, lock_out);
                     assert_eq!(self.add_item(id, count), 0, "capacity pre-checked");
                     self.slots[crate::crafting::RESULT_SLOT] = None;
+                    self.slot_potions[crate::crafting::RESULT_SLOT] = None;
                     crafted += 1;
                 }
                 break;
@@ -267,9 +306,13 @@ impl PlayerInventory {
             }
             for (i, slot) in grid.into_iter().enumerate() {
                 self.slots[1 + i] = slot;
+                if slot.is_none() {
+                    self.slot_potions[1 + i] = None;
+                }
             }
             assert_eq!(self.add_item(id, count), 0, "capacity pre-checked");
             self.slots[crate::crafting::RESULT_SLOT] = None;
+            self.slot_potions[crate::crafting::RESULT_SLOT] = None;
             crafted += 1;
         }
         crafted
@@ -292,15 +335,21 @@ impl PlayerInventory {
             for t in MAIN_START..=45 {
                 if let Some((id, c)) = self.slots[t] {
                     if crate::special::special_refill_accept(lock_name, lock_out, idx, id) {
-                        take = Some((t, id, c));
+                        take = Some((t, id, c, self.slot_potions[t]));
                         break;
                     }
                 }
             }
-            let Some((t, id, c)) = take else { continue };
+            let Some((t, id, c, pot)) = take else { continue };
             let mv = c.min(per_slot);
-            self.slots[t] = if c > mv { Some((id, c - mv)) } else { None };
+            if c > mv {
+                self.slots[t] = Some((id, c - mv));
+            } else {
+                self.slots[t] = None;
+                self.slot_potions[t] = None;
+            }
             self.slots[1 + idx] = Some((id, mv));
+            self.slot_potions[1 + idx] = pot;
             filled = true;
             // 够配即停。
             let mut grid = [None; crate::crafting::GRID_SIZE];
@@ -354,26 +403,30 @@ impl PlayerInventory {
         }
         let Some((id, count)) = self.craft_result(0) else { return false };
         self.slots[idx] = Some((id, count));
+        self.slot_potions[idx] = None;
         self.cursor = None;
+        self.cursor_potion = None;
         true
     }
 
     /// P56 / 26.3 jar `InventoryMenu.quickMoveStack` 对合成格 1..=4 的 SHIFT：
     /// `moveItemStackTo(stack, 9, 45, false)` —— 先同物合并，再填入空格（主包+快捷栏，
     /// 不含副手 45）。旧实现的 `click_quick_move` 只认 9..=45，格内 SHIFT 是 no-op。
+    /// P77：组分随槽走（仅同 holder 可合并）。
     pub fn quick_move_grid_slot(&mut self, slot: i16) -> bool {
         if !(1..=4).contains(&slot) {
             return false;
         }
         let idx = slot as usize;
         let Some((id, original)) = self.slots[idx] else { return false };
+        let want = self.slot_potions[idx];
         let mut count = original;
         for t in (MAIN_START..=MAIN_END).chain(HOTBAR_START..=HOTBAR_END) {
             if count <= 0 {
                 break;
             }
             if let Some((tid, tc)) = self.slots[t] {
-                if tid == id && tc < MAX_STACK {
+                if tid == id && tc < MAX_STACK && self.slot_potions[t] == want {
                     let take = (MAX_STACK - tc).min(count);
                     self.slots[t] = Some((id, tc + take));
                     count -= take;
@@ -387,10 +440,16 @@ impl PlayerInventory {
             if self.slots[t].is_none() {
                 let take = MAX_STACK.min(count);
                 self.slots[t] = Some((id, take));
+                self.slot_potions[t] = want;
                 count -= take;
             }
         }
-        self.slots[idx] = if count > 0 { Some((id, count)) } else { None };
+        if count > 0 {
+            self.slots[idx] = Some((id, count));
+        } else {
+            self.slots[idx] = None;
+            self.slot_potions[idx] = None;
+        }
         count < original
     }
 
@@ -408,6 +467,7 @@ impl PlayerInventory {
 
     /// P60 数字键交换（窗口 0 合成格 1..=4）：与快捷栏/副手互换（原版 SWAP 口径，
     /// button 0..=8 ↔ 36..44，40 ↔ 副手 45；合成格什么都接受）。结果槽/盔甲槽不进此函数。
+    /// P77：组分随槽走。
     pub fn swap_grid_hotbar(&mut self, slot: i16, button: i8) -> bool {
         if !(1..=4).contains(&slot) {
             return false;
@@ -422,6 +482,7 @@ impl PlayerInventory {
             return false;
         }
         self.slots.swap(idx, hidx);
+        self.slot_potions.swap(idx, hidx);
         true
     }
 
@@ -441,32 +502,58 @@ impl PlayerInventory {
             Some(i) => i,
             None => return false,
         };
+        // P77：槽/光标组分（非载体恒 None，可直接比较）。
+        let slot_pot = self.slot_potions[idx];
+        let cur_pot = self.cursor_potion;
+        // 载体消毒后的比较值（非载体一律 None，避免 stale 误合并）。
+        let slot_eq = match self.slots[idx] {
+            Some((id, _)) => Self::sanitized_potion(id, slot_pot),
+            None => None,
+        };
+        let cur_eq = match self.cursor {
+            Some((id, _)) => Self::sanitized_potion(id, cur_pot),
+            None => None,
+        };
         if button == 0 {
             match (self.slots[idx], self.cursor) {
                 (None, None) => false,
                 (Some(stack), None) => {
                     self.cursor = Some(stack);
+                    self.cursor_potion = slot_eq;
                     self.slots[idx] = None;
+                    self.slot_potions[idx] = None;
                     true
                 }
                 (None, Some(c)) => {
                     self.slots[idx] = Some(c);
+                    self.slot_potions[idx] = cur_eq;
                     self.cursor = None;
+                    self.cursor_potion = None;
                     true
                 }
-                (Some((aid, ac)), Some((bid, bc))) if aid == bid => {
+                (Some((aid, ac)), Some((bid, bc)))
+                    if aid == bid && slot_eq == cur_eq =>
+                {
                     let room = MAX_STACK - ac;
                     if room <= 0 {
                         return false;
                     }
                     let take = room.min(bc);
                     self.slots[idx] = Some((aid, ac + take));
-                    self.cursor = if bc > take { Some((bid, bc - take)) } else { None };
+                    // 组分不变（同类型合并）。
+                    if bc > take {
+                        self.cursor = Some((bid, bc - take));
+                    } else {
+                        self.cursor = None;
+                        self.cursor_potion = None;
+                    }
                     true
                 }
                 (Some(a), Some(b)) => {
                     self.slots[idx] = Some(b);
+                    self.slot_potions[idx] = cur_eq;
                     self.cursor = Some(a);
+                    self.cursor_potion = slot_eq;
                     true
                 }
             }
@@ -475,18 +562,37 @@ impl PlayerInventory {
                 (None, None) => false,
                 (None, Some((bid, bc))) => {
                     self.slots[idx] = Some((bid, 1));
-                    self.cursor = if bc > 1 { Some((bid, bc - 1)) } else { None };
+                    self.slot_potions[idx] = cur_eq;
+                    if bc > 1 {
+                        self.cursor = Some((bid, bc - 1));
+                    } else {
+                        self.cursor = None;
+                        self.cursor_potion = None;
+                    }
                     true
                 }
                 (Some((aid, ac)), None) => {
                     let take = (ac + 1) / 2;
                     self.cursor = Some((aid, take));
-                    self.slots[idx] = if ac > take { Some((aid, ac - take)) } else { None };
+                    self.cursor_potion = slot_eq;
+                    if ac > take {
+                        self.slots[idx] = Some((aid, ac - take));
+                    } else {
+                        self.slots[idx] = None;
+                        self.slot_potions[idx] = None;
+                    }
                     true
                 }
-                (Some((aid, ac)), Some((bid, bc))) if aid == bid && ac < MAX_STACK => {
+                (Some((aid, ac)), Some((bid, bc)))
+                    if aid == bid && slot_eq == cur_eq && ac < MAX_STACK =>
+                {
                     self.slots[idx] = Some((aid, ac + 1));
-                    self.cursor = if bc > 1 { Some((bid, bc - 1)) } else { None };
+                    if bc > 1 {
+                        self.cursor = Some((bid, bc - 1));
+                    } else {
+                        self.cursor = None;
+                        self.cursor_potion = None;
+                    }
                     true
                 }
                 _ => false,
@@ -511,6 +617,7 @@ impl PlayerInventory {
             return false;
         }
         self.slots.swap(idx, hidx);
+        self.slot_potions.swap(idx, hidx);
         true
     }
 
@@ -518,99 +625,39 @@ impl PlayerInventory {
     /// 返回每格拿走量 + 光标剩余。非法内容格（异物/已满）跳过。
     /// 左键均分（floor，余数留光标；货不够分格 per=0 时返回 None = 整单不动，
     /// 原版口径）；右键每格 1 个直到光标空。工作台/背包两窗共用。
+    /// P77：组分版见 `drag_split_with_potion`（仅同 holder 可合并）。
     pub fn drag_split(
         id: i32,
         total: i32,
         left: bool,
         cur: &[Option<(i32, i32)>],
     ) -> Option<(Vec<i32>, i32)> {
-        if total <= 0 || cur.is_empty() {
-            return None;
-        }
-        let elig: Vec<bool> = cur
-            .iter()
-            .map(|s| match s {
-                None => true,
-                Some((cid, c)) if *cid == id && *c < MAX_STACK => true,
-                _ => false,
-            })
-            .collect();
-        if !elig.iter().any(|&e| e) {
-            return None;
-        }
-        let mut takes = vec![0; cur.len()];
-        let mut rest = total;
-        if left {
-            let per = total / elig.iter().filter(|&&e| e).count() as i32;
-            if per <= 0 {
-                return None;
-            }
-            for (i, s) in cur.iter().enumerate() {
-                if !elig[i] || rest <= 0 {
-                    continue;
-                }
-                let room = match s {
-                    None => MAX_STACK,
-                    Some((_, c)) => MAX_STACK - c,
-                };
-                let take = per.min(room).min(rest);
-                takes[i] = take;
-                rest -= take;
-            }
-        } else {
-            for (i, _) in cur.iter().enumerate() {
-                if !elig[i] || rest <= 0 {
-                    continue;
-                }
-                takes[i] = 1;
-                rest -= 1;
-            }
-        }
-        Some((takes, rest))
+        Self::drag_split_with_potion(id, total, None, left, &cur.iter().map(|s| s.map(|(a, b)| (a, b, None))).collect::<Vec<_>>())
     }
 
     /// P60 拖拽分堆落子（窗口 0：合成格 1..=4 + 背包 9..=45；结果槽 0 / 盔甲 5..8 不可进）。
     /// `cursor` 为光标（调用方传入传出）。任一槽非法则整单 no-op、光标不动，返回 false。
+    /// P77：光标组分随落子保留（见 `inventory_potion.rs`）。
     pub fn apply_drag_end(
         &mut self,
         cursor: &mut Option<(i32, i32)>,
         left: bool,
         slots: &[i16],
     ) -> bool {
-        let Some((id, total)) = *cursor else {
-            return false;
-        };
-        // 预校验全部槽合法（任一非法整单 no-op）。
-        let mut idxs: Vec<usize> = Vec::with_capacity(slots.len());
-        for s in slots {
-            let idx = match *s {
-                1..=4 | 9..=45 => *s as usize,
-                _ => return false,
-            };
-            if !idxs.contains(&idx) {
-                idxs.push(idx);
-            }
+        // 旧口径（无组分）：光标组分按 None 处理；组分版走 `apply_drag_end_with_potion`。
+        let mut cur_potion: Option<(i32, i32, Option<u32>)> = cursor.map(|(id, c)| (id, c, None));
+        // 若调用方光标实际带组分（inventory.cursor_potion），此处无法得知；
+        // 背包窗口 0 的拖拽经 `handle_drag_w0` 走新口径，旧口径仅兼容单测/非药水路径。
+        let ok = self.apply_drag_end_with_potion(&mut cur_potion, left, slots);
+        if ok {
+            *cursor = cur_potion.map(|(id, c, _)| (id, c));
         }
-        let cur: Vec<Option<(i32, i32)>> = idxs.iter().map(|&i| self.slots[i]).collect();
-        let Some((takes, rest)) = Self::drag_split(id, total, left, &cur) else {
-            return false;
-        };
-        for (k, &i) in idxs.iter().enumerate() {
-            let take = takes[k];
-            if take <= 0 {
-                continue;
-            }
-            match self.slots[i] {
-                Some((_, c)) => self.slots[i] = Some((id, c + take)),
-                None => self.slots[i] = Some((id, take)),
-            }
-        }
-        *cursor = if rest > 0 { Some((id, rest)) } else { None };
-        true
+        ok
     }
 
     /// P60 双击收集（窗口 0）：光标为空时先拿起点击槽（整栈，同 PICKUP），
     /// 再把合成格 1..=4 + 背包 9..=45 的同种收到光标直到满栈（结果槽不动）。
+    /// P77：仅同 holder 可收集（不同类型不混）。
     pub fn collect_all(&mut self, clicked: i16) -> bool {
         let mut changed = false;
         if self.cursor.is_none() {
@@ -621,12 +668,16 @@ impl PlayerInventory {
             let Some(stack) = self.slots[idx].take() else {
                 return false;
             };
+            let pot = self.slot_potions[idx];
+            self.slot_potions[idx] = None;
             self.cursor = Some(stack);
+            self.cursor_potion = Self::sanitized_potion(stack.0, pot);
             changed = true;
         }
         let Some((id, mut total)) = self.cursor else {
             return false;
         };
+        let want = self.cursor_potion();
         if total >= MAX_STACK {
             return changed;
         }
@@ -635,11 +686,16 @@ impl PlayerInventory {
                 break;
             }
             if let Some((cid, c)) = self.slots[idx] {
-                if cid != id {
+                if cid != id || self.slot_potions[idx] != want {
                     continue;
                 }
                 let take = (MAX_STACK - total).min(c);
-                self.slots[idx] = if c > take { Some((id, c - take)) } else { None };
+                if c > take {
+                    self.slots[idx] = Some((id, c - take));
+                } else {
+                    self.slots[idx] = None;
+                    self.slot_potions[idx] = None;
+                }
                 total += take;
                 changed = true;
             }
@@ -657,6 +713,7 @@ impl PlayerInventory {
             Some(s) => s,
             None => return false,
         };
+        let want = self.slot_potions[idx];
         // 目标分区：主包 <-> 快捷栏（副手 45 视为快捷栏侧，搬进主包）。
         let targets: Vec<usize> = if (MAIN_START..=MAIN_END).contains(&idx) {
             (HOTBAR_START..=HOTBAR_END).collect()
@@ -669,7 +726,7 @@ impl PlayerInventory {
                 break;
             }
             match self.slots[t] {
-                Some((tid, tc)) if tid == id && tc < MAX_STACK => {
+                Some((tid, tc)) if tid == id && self.slot_potions[t] == want && tc < MAX_STACK => {
                     let take = (MAX_STACK - tc).min(count);
                     self.slots[t] = Some((tid, tc + take));
                     count -= take;
@@ -678,6 +735,7 @@ impl PlayerInventory {
                 None => {
                     let take = MAX_STACK.min(count);
                     self.slots[t] = Some((id, take));
+                    self.slot_potions[t] = want;
                     count -= take;
                     moved = true;
                 }
@@ -687,7 +745,12 @@ impl PlayerInventory {
         if !moved {
             return false;
         }
-        self.slots[idx] = if count > 0 { Some((id, count)) } else { None };
+        if count > 0 {
+            self.slots[idx] = Some((id, count));
+        } else {
+            self.slots[idx] = None;
+            self.slot_potions[idx] = None;
+        }
         true
     }
 
@@ -807,11 +870,16 @@ impl PlayerInventory {
     }
 
     /// 清空所有槽（死亡掉落用；光标也收回后丢弃）。
+    /// P77：组分一并清空。
     pub fn clear_all(&mut self) {
         for slot in self.slots.iter_mut() {
             *slot = None;
         }
+        for p in self.slot_potions.iter_mut() {
+            *p = None;
+        }
         self.cursor = None;
+        self.cursor_potion = None;
     }
 
     pub fn get(&self, idx: usize) -> Option<(i32, i32)> {
@@ -820,11 +888,13 @@ impl PlayerInventory {
 
     /// 直接写入指定槽（P36 存储原型的读盘/迁移辅助；不校验堆叠上限，
     /// 调用方负责合法性）。生产逻辑仍走 `add_item`/`apply_click`。
+    /// P77：清组分（防 stale；组分经 `set_slot_with_potion` 写入）。
     pub fn set_slot(&mut self, idx: usize, stack: Option<(i32, i32)>) -> bool {
         if idx >= SLOT_COUNT {
             return false;
         }
         self.slots[idx] = stack;
+        self.slot_potions[idx] = None;
         true
     }
 
@@ -845,6 +915,7 @@ impl PlayerInventory {
     /// 新背包开局：hotbar 槽 36 给 64 石头（保证“放置扣 1”可验证；生存模式替换）。
     pub fn slots_hotbar_starter(&mut self) {
         self.slots[HOTBAR_START] = Some((crate::drops::ITEM_STONE, STARTER_COUNT));
+        self.slot_potions[HOTBAR_START] = None;
     }
 
     /// 手持槽物品（selected 对应快捷栏槽）。
@@ -857,62 +928,23 @@ impl PlayerInventory {
     /// 返回未装下的剩余数量（0=全装下）。
     /// P47：不修改背包，预估还能放下多少个 `item_id`（SHIFT 连续合成前的能力检查，
     /// 保证扣了合成原料后不会吞掉放不下的产物）。
+    /// P77：组分版见 `inventory_potion.rs`（仅同 holder 可合并）。
     pub fn free_slots_for(&self, item_id: i32, limit: i32) -> i32 {
-        let mut room = 0;
-        for idx in (MAIN_START..=MAIN_END).chain(HOTBAR_START..=HOTBAR_END) {
-            match self.slots[idx] {
-                Some((id, count)) if id == item_id => room += MAX_STACK - count,
-                None => room += MAX_STACK,
-                _ => {}
-            }
-            if room >= limit {
-                return room;
-            }
-        }
-        // add_item 的空槽兜底也包含副手 45（但副手不参与同物合并）。
-        if self.slots[45].is_none() {
-            room += MAX_STACK;
-        }
-        room
+        self.free_slots_for_with_potion(item_id, None, limit)
     }
 
-    pub fn add_item(&mut self, item_id: i32, mut count: i32) -> i32 {
-        for idx in (MAIN_START..=MAIN_END).chain(HOTBAR_START..=HOTBAR_END) {
-            if count <= 0 {
-                break;
-            }
-            let merge = match self.slots[idx] {
-                Some((id, c)) if id == item_id && c < MAX_STACK => Some((id, c)),
-                _ => None,
-            };
-            if let Some((id, c)) = merge {
-                let room = MAX_STACK - c;
-                let take = room.min(count);
-                self.slots[idx] = Some((id, c + take));
-                count -= take;
-            }
-        }
-        for idx in
-            (HOTBAR_START..=HOTBAR_END).chain(MAIN_START..=MAIN_END).chain([45].into_iter())
-        {
-            if count <= 0 {
-                break;
-            }
-            if self.slots[idx].is_none() {
-                let take = MAX_STACK.min(count);
-                self.slots[idx] = Some((item_id, take));
-                count -= take;
-            }
-        }
-        count
+    pub fn add_item(&mut self, item_id: i32, count: i32) -> i32 {
+        self.add_item_with_potion(item_id, count, None)
     }
 
     /// 手持槽扣 1（放置成功用）；返回 (item_id, 剩余count)；空手返回 None。
+    /// P77：剩余栈保留组分。
     pub fn consume_held(&mut self) -> Option<(i32, i32)> {
         let idx = self.selected_slot_index();
         let (id, c) = self.slots[idx]?;
         if c <= 1 {
             self.slots[idx] = None;
+            self.slot_potions[idx] = None;
             Some((id, 0))
         } else {
             self.slots[idx] = Some((id, c - 1));
@@ -923,58 +955,39 @@ impl PlayerInventory {
     /// Q 扔手持（P19；原版 `ServerboundPlayerActionPacket$Action` DROP 语义）：
     /// `all=false`（DROP_ITEM=5，Q）扔 1 个，`all=true`（DROP_ALL_ITEMS=4，Ctrl+Q）
     /// 扔整栈；返回 (item_id, 扔出数量)。空手返回 None（调用方只 ack，不落子不断线）。
+    /// P77：组分版见 `inventory_potion.rs`。
     pub fn throw_held(&mut self, all: bool) -> Option<(i32, i32)> {
-        let idx = self.selected_slot_index();
-        let (id, c) = self.slots[idx]?;
-        if all || c <= 1 {
-            self.slots[idx] = None;
-            Some((id, c))
-        } else {
-            self.slots[idx] = Some((id, c - 1));
-            Some((id, 1))
-        }
+        self.throw_held_full(all).map(|(id, c, _)| (id, c))
     }
 
     /// 背包打开时按 Q（P19；原版 `AbstractContainerMenu.doClick` 的 THROW 分支）：
     /// 要求光标为空（手持栈时原版无操作，返回 None）；button=0 扔 1 个，
     /// button=1 扔整栈；其它 button/越界槽/空槽返回 None。
     /// 返回 (item_id, 扔出数量)，调用方在脚下生成掉落实体。
+    /// P77：组分版见 `inventory_potion.rs`。
     pub fn throw_from_slot(&mut self, slot: i16, button: i8) -> Option<(i32, i32)> {
-        let idx = self.play_slot(slot)?;
-        self.throw_from_index(idx, button)
+        self.throw_from_slot_full(slot, button).map(|(id, c, _)| (id, c))
     }
 
     /// P60：按背包下标扔（工作台窗口 1 的背包槽 window-1 即下标；与
     /// `throw_from_slot` 同口径：光标须空，button 0 扔 1 个、1 扔整组）。
+    /// P77：组分版见 `inventory_potion.rs`。
     pub fn throw_from_index(&mut self, idx: usize, button: i8) -> Option<(i32, i32)> {
-        if self.cursor.is_some() || idx >= SLOT_COUNT {
-            return None;
-        }
-        let (id, c) = self.slots[idx]?;
-        match button {
-            0 => {
-                if c <= 1 {
-                    self.slots[idx] = None;
-                    Some((id, 1))
-                } else {
-                    self.slots[idx] = Some((id, c - 1));
-                    Some((id, 1))
-                }
-            }
-            1 => {
-                self.slots[idx] = None;
-                Some((id, c))
-            }
-            _ => None,
-        }
+        self.throw_from_index_full(idx, button).map(|(id, c, _)| (id, c))
     }
 
     /// 全量同步槽（46 个 Slot，空位 count=0）。
+    /// P77：背包组分随包（载体+holder 才带 53，其它逐字节不变）。
     pub fn to_protocol_slots(&self) -> Vec<mc_protocol::packets::Slot> {
         self.slots
             .iter()
-            .map(|s| match s {
-                Some((id, c)) => mc_protocol::packets::Slot { count: *c, item_id: *id, potion: None },
+            .enumerate()
+            .map(|(i, s)| match s {
+                Some((id, c)) => mc_protocol::packets::Slot {
+                    count: *c,
+                    item_id: *id,
+                    potion: self.potion_at(i),
+                },
                 None => mc_protocol::packets::Slot::empty(),
             })
             .collect()
@@ -982,15 +995,24 @@ impl PlayerInventory {
 
     pub fn protocol_slot(&self, idx: usize) -> mc_protocol::packets::Slot {
         match self.get(idx) {
-            Some((id, c)) => mc_protocol::packets::Slot { count: c, item_id: id, potion: None },
+            Some((id, c)) => mc_protocol::packets::Slot {
+                count: c,
+                item_id: id,
+                potion: self.potion_at(idx),
+            },
             None => mc_protocol::packets::Slot::empty(),
         }
     }
 
     /// 鼠标手持同步槽（Content carried 用）。
+    /// P77：光标组分随包（载体+holder 才带 53）。
     pub fn cursor_slot(&self) -> mc_protocol::packets::Slot {
         match self.cursor {
-            Some((id, c)) => mc_protocol::packets::Slot { count: c, item_id: id, potion: None },
+            Some((id, c)) => mc_protocol::packets::Slot {
+                count: c,
+                item_id: id,
+                potion: self.cursor_potion(),
+            },
             None => mc_protocol::packets::Slot::empty(),
         }
     }
@@ -1000,28 +1022,37 @@ impl PlayerInventory {
         dir.join(format!("player-{user_tag}-{seed}.dat"))
     }
 
-    /// 落盘（tmp+rename 原子替换）：魔数/版本/selected/state/条目(槽u8+物品i32+数量i32)
-    /// + 尾部 4B 总经验（v2）+ 12B 生存状态（v3）+ 6B 疲劳/设置（v4，P53）。
+    /// 落盘（tmp+rename 原子替换）：魔数/版本/selected/state/条目
+    /// （v1–v4：槽u8+物品i32+数量i32；v5：+组分标志u8+标志为1时holder u32 BE）
+    /// + 尾部 4B 总经验（v2+）+ 12B 生存状态（v3+）+ 6B 疲劳/设置（v4+，P53；v5 同）。
+    /// P77：v5 每条目带组分（仅载体有效，其它标志恒 0；旧档缺组分回退 None）。
     pub fn save_to_dir(&self, dir: &Path, user_tag: &str, seed: i64) -> std::io::Result<usize> {
         std::fs::create_dir_all(dir)?;
         let mut entries = Vec::new();
         for (i, s) in self.slots.iter().enumerate() {
             if let Some((id, c)) = s {
-                entries.push((i as u8, *id, *c));
+                entries.push((i as u8, *id, *c, self.slot_potions[i]));
             }
         }
         let path = Self::save_path(dir, user_tag, seed);
         let tmp = path.with_extension("tmp");
-        let mut buf = Vec::with_capacity(12 + entries.len() * 9 + 4 + 12 + 6);
+        let mut buf = Vec::with_capacity(12 + entries.len() * 14 + 4 + 12 + 6);
         buf.extend_from_slice(&SAVE_MAGIC);
         buf.push(SAVE_VERSION);
         buf.push(self.selected);
         buf.extend_from_slice(&self.state_id.to_be_bytes());
         buf.extend_from_slice(&(entries.len() as u16).to_be_bytes());
-        for (slot, id, count) in &entries {
+        for (slot, id, count, pot) in &entries {
             buf.push(*slot);
             buf.extend_from_slice(&id.to_be_bytes());
             buf.extend_from_slice(&count.to_be_bytes());
+            let sanitized = Self::sanitized_potion(*id, *pot);
+            if let Some(h) = sanitized {
+                buf.push(1);
+                buf.extend_from_slice(&h.to_be_bytes());
+            } else {
+                buf.push(0);
+            }
         }
         // v2：尾部追加总经验（i32 BE）；旧版本文件无此字段，读盘按 0 处理。
         buf.extend_from_slice(&self.total_xp.to_be_bytes());
@@ -1029,7 +1060,7 @@ impl PlayerInventory {
         buf.extend_from_slice(&self.survival.health.to_be_bytes());
         buf.extend_from_slice(&self.survival.food.to_be_bytes());
         buf.extend_from_slice(&self.survival.saturation.to_be_bytes());
-        // v4（P53）：exhaustion f32 BE + gamemode u8 + tool_enchant u8。
+        // v4（P53）/v5：exhaustion f32 BE + gamemode u8 + tool_enchant u8。
         buf.extend_from_slice(&self.exhaustion.to_be_bytes());
         buf.push(self.gamemode);
         buf.push(self.tool_enchant);
@@ -1043,6 +1074,7 @@ impl PlayerInventory {
     }
 
     /// 读盘（缺文件=空背包，返回 (inventory, is_new)；损坏报错由调用方回退空背包）。
+    /// P77：v5 条目带组分；v1–v4 旧档（9B 条目）缺组分回退 None，不断会话。
     pub fn load_from_dir(dir: &Path, user_tag: &str, seed: i64) -> std::io::Result<(Self, bool)> {
         let path = Self::save_path(dir, user_tag, seed);
         let mut f = match std::fs::File::open(&path) {
@@ -1064,12 +1096,14 @@ impl PlayerInventory {
             && head[4] != LEGACY_SAVE_VERSION
             && head[4] != LEGACY_SAVE_VERSION_V2
             && head[4] != LEGACY_SAVE_VERSION_V3
+            && head[4] != LEGACY_SAVE_VERSION_V4
         {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("{}: 版本 {} 不支持", path.display(), head[4]),
             ));
         }
+        let version = head[4];
         let mut inv = Self::new();
         inv.selected = if head[5] <= 8 { head[5] } else { 0 };
         inv.state_id = i32::from_be_bytes(head[6..10].try_into().unwrap()).max(1);
@@ -1081,19 +1115,56 @@ impl PlayerInventory {
             ));
         }
         for _ in 0..count {
-            let mut e = [0u8; 9];
-            f.read_exact(&mut e).map_err(|e| {
-                std::io::Error::new(e.kind(), format!("{}: 条目截断 ({e})", path.display()))
-            })?;
-            let slot = e[0] as usize;
-            let id = i32::from_be_bytes(e[1..5].try_into().unwrap());
-            let c = i32::from_be_bytes(e[5..9].try_into().unwrap());
-            if slot < SLOT_COUNT && id > 0 && c > 0 && c <= MAX_STACK {
-                inv.slots[slot] = Some((id, c));
+            if version == SAVE_VERSION {
+                // v5：9B + 1B 标志 + 标志为1时4B holder。
+                let mut e = [0u8; 9];
+                f.read_exact(&mut e).map_err(|e| {
+                    std::io::Error::new(e.kind(), format!("{}: 条目截断 ({e})", path.display()))
+                })?;
+                let slot = e[0] as usize;
+                let id = i32::from_be_bytes(e[1..5].try_into().unwrap());
+                let c = i32::from_be_bytes(e[5..9].try_into().unwrap());
+                let mut flag = [0u8; 1];
+                f.read_exact(&mut flag).map_err(|e| {
+                    std::io::Error::new(e.kind(), format!("{}: 组分标志截断 ({e})", path.display()))
+                })?;
+                let pot = if flag[0] == 1 {
+                    let mut h = [0u8; 4];
+                    f.read_exact(&mut h).map_err(|e| {
+                        std::io::Error::new(e.kind(), format!("{}: 组分截断 ({e})", path.display()))
+                    })?;
+                    Some(u32::from_be_bytes(h))
+                } else if flag[0] == 0 {
+                    None
+                } else {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("{}: 组分标志 {} 非法", path.display(), flag[0]),
+                    ));
+                };
+                if slot < SLOT_COUNT && id > 0 && c > 0 && c <= MAX_STACK {
+                    inv.slots[slot] = Some((id, c));
+                    inv.slot_potions[slot] = Self::sanitized_potion(id, pot);
+                }
+            } else {
+                let mut e = [0u8; 9];
+                f.read_exact(&mut e).map_err(|e| {
+                    std::io::Error::new(e.kind(), format!("{}: 条目截断 ({e})", path.display()))
+                })?;
+                let slot = e[0] as usize;
+                let id = i32::from_be_bytes(e[1..5].try_into().unwrap());
+                let c = i32::from_be_bytes(e[5..9].try_into().unwrap());
+                if slot < SLOT_COUNT && id > 0 && c > 0 && c <= MAX_STACK {
+                    inv.slots[slot] = Some((id, c));
+                }
             }
         }
         // v2+ 尾部 4 字节总经验；v1 无此字段，XP 缺省 0（向后兼容旧存档）。
-        if head[4] == SAVE_VERSION || head[4] == LEGACY_SAVE_VERSION_V2 || head[4] == LEGACY_SAVE_VERSION_V3 {
+        if version == SAVE_VERSION
+            || version == LEGACY_SAVE_VERSION_V2
+            || version == LEGACY_SAVE_VERSION_V3
+            || version == LEGACY_SAVE_VERSION_V4
+        {
             let mut xp = [0u8; 4];
             f.read_exact(&mut xp).map_err(|e| {
                 std::io::Error::new(e.kind(), format!("{}: 经验字段截断 ({e})", path.display()))
@@ -1101,7 +1172,10 @@ impl PlayerInventory {
             inv.total_xp = i32::from_be_bytes(xp).max(0);
         }
         // v3+ 生存三字段；v1/v2 无此字段，生存状态取默认满值（向后兼容）。
-        if head[4] == SAVE_VERSION || head[4] == LEGACY_SAVE_VERSION_V3 {
+        if version == SAVE_VERSION
+            || version == LEGACY_SAVE_VERSION_V3
+            || version == LEGACY_SAVE_VERSION_V4
+        {
             let mut health = [0u8; 4];
             let mut food = [0u8; 4];
             let mut sat = [0u8; 4];
@@ -1121,7 +1195,8 @@ impl PlayerInventory {
             });
         }
         // v4+ 疲劳/设置；v1–v3 旧档缺字段按 0 / survival / none（向后兼容）。
-        if head[4] == SAVE_VERSION {
+        // P77：v5 与 v4 同尾部（组分在条目区，不在尾部）。
+        if version == SAVE_VERSION || version == LEGACY_SAVE_VERSION_V4 {
             let mut ex = [0u8; 4];
             f.read_exact(&mut ex).map_err(|e| {
                 std::io::Error::new(e.kind(), format!("{}: 疲劳字段截断 ({e})", path.display()))

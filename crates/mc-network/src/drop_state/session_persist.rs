@@ -1250,4 +1250,26 @@ mod tests {
         ds.load_inventory(2, "MemP70");
         assert!(ds.stone_session(2).is_none(), "legacy store keeps memory-only MVP");
     }
+
+    /// P77：断线 sidecar 收回背包保留类型（光标瓶 + sidecar 同物 -> 进包带 holder）。
+    #[test]
+    fn p77_sidecar_stow_preserves_holder_on_unload() {
+        let (ds, dir) = redb();
+        let uuid = "550e8400-e29b-41d4-a716-4466554400p7";
+        ds.load_inventory_with_uuid(7, "SidecarP77", uuid);
+        ds.open_brew(7, 0, 64, 0);
+        let potion = mc_world::drops::ITEM_POTION;
+        let awkward = mc_world::brewing::potion_index("minecraft:awkward").unwrap();
+        let holder = mc_world::brewing::potion_holder_id(awkward);
+        // 光标 awkward x1 + sidecar 同物（取瓶后状态）。
+        ds.with_inventory(7, |inv| { inv.set_cursor(Some((potion, 1))); });
+        ds.with_brew(7, |s| { s.cursor_potion = Some((potion, awkward)); });
+        ds.unload_inventory(7, "SidecarP77");
+        // 重进读盘：背包有 awkward 瓶（holder 保留），不断会话。
+        ds.load_inventory_with_uuid(8, "SidecarP77", uuid);
+        let found = (9..=45).filter_map(|i| ds.with_inventory(8, |inv| inv.get_with_potion(i)).flatten())
+            .any(|(id, c, pot)| id == potion && c == 1 && pot == Some(holder));
+        assert!(found, "sidecar holder must survive unload into backpack");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

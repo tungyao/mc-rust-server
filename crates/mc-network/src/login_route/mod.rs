@@ -283,10 +283,11 @@ fn handle_drag_w0(ds: &crate::drop_state::DropState, conn_id: u64, click: &packe
             if state.window != packets::PLAYER_INVENTORY_WINDOW_ID {
                 return;
             }
+            // P77：拖拽带组分（光标 holder 随落子保留，不同类型槽跳过）。
             ds.with_inventory(conn_id, |inv| {
-                let mut cursor = inv.cursor();
-                if inv.apply_drag_end(&mut cursor, state.left, &state.slots) {
-                    inv.set_cursor(cursor);
+                let mut cursor = inv.cursor_with_potion();
+                if inv.apply_drag_end_with_potion(&mut cursor, state.left, &state.slots) {
+                    inv.set_cursor_with_potion(cursor);
                 }
             });
         }
@@ -1435,24 +1436,25 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             && click.click_type == packets::CLICK_PICKUP
                         {
                             if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
+                                // P77：窗外扔光标（含组分；光标组分随掉落带出）。
                                 let dropped = ds
-                                    .with_inventory(opts.conn_id, |inv| match inv.cursor() {
-                                        Some((id, count)) if count > 0 => {
+                                    .with_inventory(opts.conn_id, |inv| match inv.cursor_with_potion() {
+                                        Some((id, count, pot)) if count > 0 => {
                                             let n = if click.button == 1 { 1 } else { count };
-                                            inv.set_cursor(if count > n {
-                                                Some((id, count - n))
+                                            inv.set_cursor_with_potion(if count > n {
+                                                Some((id, count - n, pot))
                                             } else {
                                                 None
                                             });
-                                            Some((id, n))
+                                            Some((id, n, pot))
                                         }
                                         _ => None,
                                     })
                                     .flatten();
-                                if let Some((item_id, count)) = dropped {
+                                if let Some((item_id, count, potion)) = dropped {
                                     if let Err(e) = spawn_thrown_items(
                                         stream, opts, ds, world, last_pos, last_look, item_id,
-                                        count,
+                                        count, potion,
                                     )
                                     .await
                                     {
@@ -1506,6 +1508,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     if let (Some(ds), Some(world)) =
                                         (opts.drops.as_ref(), mutable)
                                     {
+                                        // P77：背包槽扔带组分（`throw_from_index_full`）。
                                         let thrown = ds
                                             .with_craft9(opts.conn_id, |session| {
                                                 if (1..=9).contains(&click.slot) {
@@ -1515,12 +1518,12 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                         session,
                                                         click.slot,
                                                         click.button,
-                                                    )
+                                                    ).map(|(id, c)| (id, c, None))
                                                 } else if let Some(inv_idx) =
                                                     craft9::inv_slot(click.slot)
                                                 {
                                                     ds.with_inventory(opts.conn_id, |inv| {
-                                                        inv.throw_from_index(
+                                                        inv.throw_from_index_full(
                                                             inv_idx as usize,
                                                             click.button,
                                                         )
@@ -1531,10 +1534,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                 }
                                             })
                                             .flatten();
-                                        if let Some((item_id, count)) = thrown {
+                                        if let Some((item_id, count, potion)) = thrown {
                                             if let Err(e) = spawn_thrown_items(
                                                 stream, opts, ds, world, last_pos, last_look,
-                                                item_id, count,
+                                                item_id, count, potion,
                                             )
                                             .await
                                             {
@@ -1803,7 +1806,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             if click.click_type == packets::CLICK_THROW {
                                 thrown = ds
                                     .with_inventory(opts.conn_id, |inv| {
-                                        inv.throw_from_slot(click.slot, click.button)
+                                        inv.throw_from_slot_full(click.slot, click.button)
                                     })
                                     .flatten();
                             } else {
@@ -1833,10 +1836,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 audit_after
                             );
                         }
-                        if let Some((item_id, count)) = thrown {
+                        if let Some((item_id, count, potion)) = thrown {
                             if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
                                 if let Err(e) = spawn_thrown_items(
                                     stream, opts, ds, world, last_pos, last_look, item_id, count,
+                                    potion,
                                 )
                                 .await
                                 {
