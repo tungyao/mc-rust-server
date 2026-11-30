@@ -553,7 +553,8 @@ async fn scenario_stone(
     }
     check!(saw_open && w2.is_some(), "stone GUI never opened");
     // 4) 光标拿石头 → 放进输入槽 0。
-    c = read_content_win(s, 0, 30).await;
+    // win0 快照用已跟踪的 c（放置/开窗循环丢弃了放置扣减包，但石头槽位不受影响；
+    // 不凭空读——give 早到已在 c0 消费后，开窗后无新 win0 可读，首跑必超时，见 2026-11-30 flake）。
     let sp = pos_of(&c, stone).unwrap();
     send_click(s, 0, st, sp, 0, packets::CLICK_PICKUP).await; st += 1;
     c = read_content_win(s, 0, 30).await;
