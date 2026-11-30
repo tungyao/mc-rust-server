@@ -450,6 +450,11 @@ pub async fn enter_play_with_options<S: AsyncRead + AsyncWrite + Unpin>(
         if opts.player_info {
             crate::player_info::announce_leave_info(hub, conn_id);
         }
+        // P84：断线前清掉视者屏上的挖掘裂纹（stage 255；无进行中目标时无操作，
+        // 本人不收）。必须在 `unregister` 之前（之后拿不到对外 entity id）。
+        if opts.destroy_stage {
+            hub.cancel_dig_overlay(conn_id);
+        }
         hub.unregister(conn_id);
     }
     // 正常 EOF / 读错误 / 写失败 / KeepAlive 超时 / Join 序列失败全部走这里，

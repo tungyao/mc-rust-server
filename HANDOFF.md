@@ -639,7 +639,8 @@ $natives = 'C:\Users\qwe\AppData\Local\Temp\mc263natives'
       `play_stream.rs` 新增 3 个 e2e（A 挖/放 B 收 `BlockUpdate` 且无 `Ack`；
       A 扔 B 收同 entity `Spawn`、A 拾取 B 收 `TakeItem`+`Remove`；
       断开一端 hub 条目清除、另一端照常挖放）。旧 20 项一个字未动，全绿。
-    - 遗留 TODO：玩家实体互见已由 §5.30 P43 补齐；挖掘动画 0x05；
+    - 遗留 TODO：玩家实体互见已由 §5.30 P43 补齐；挖掘动画 0x05 已由 §5.73 P84
+      补齐（START→0 / ABORT・STOP→255 / 换目标旧格 255 / 断线 255，只扇视距内）；
       大视距（radius=10）广播风暴限流/合并（当前每变更即时广播，高频挖放 +
       多人同视距时包量线性增长）；真机两人同屏复验。
 18. **P22 种子种植（已合入 main，未真机）**：手持 `wheat_seeds`（物品 1065，
@@ -2165,6 +2166,43 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   `place_ghost_recipe`（0x40）/`update_recipes`（0x88）不做；Add 的 replace 先行
   与 Pumpkin 顺序差异待真机抓包确认；Remove 服务端不下发；物品 id 与 Pumpkin
   `item.id` 未逐项核对。
+
+### 5.73 P84 挖掘动画广播（block_destruction 0x05 接线，关闭 P21“HANDOFF §5.5 残留”）
+
+- 背景：0x05 编解码 P47 已有（VarInt entity id + packed i64 BlockPos + stage u8，
+  包号查生成表），但只接了 START→0 与破坏→255；ABORT 松开无扇出（B 屏裂纹残留）、
+  换目标/断线无取消。本任务只做广播接线（p85–p89 各有任务不动）。
+  Pumpkin 真源：`block_destroy_stage.rs` 全文（entity VarInt + BlockPos + `destroy_stage: i8`
+  0..=9 / -1 清除，-1 即 u8 255；`curl` 现拉只读参照，未进仓库）+ `multi_block_update.rs`
+  的 BlockPos pack 口径对照。
+- 口径：`destroy_stage` 开关（库默认关、生产开，既有 e2e 包流不变）；
+  C2S PlayerAction(0x29) 权威判定后即时 Ack（本人）+ 动画扇出（视距内其它连接，
+  hub `broadcast` 与 0x08 同口径）：生存 START 合法→`set_dig_target` + stage 0
+  （`destroy_stage_for_progress(0.0)`；换目标旧格先 255）；非法 START（回滚）→
+  `take` 清残留；CHANGE→同目标 stage 0 刷新（本人不 ack，包流逐字节不变）；
+  ABORT/STOP→本格 255（旧目标不同格一并 255）；断线→`enter_play_with_options`
+  清理在 `unregister` 前 `cancel_dig_overlay`（entity 拿得到）。创造即时破坏与
+  Q 扔不发动画（`!creative` 门 + Q 扔走 `handle_throw_action`）。
+  无计时模型，不按硬度推进 1..=9（`destroy_stage_for_progress` 纯映射先行 pin 住）。
+- 实现：`mc-protocol/.../play_block.rs`（`destroy_stage_for_progress` +
+  `encode_block_destruction_packet`）+ `mc-network/src/broadcast.rs`
+  （`dig_targets` + set/take/cancel + `unregister` 清状态 + 模块头 TODO 关闭）+
+  `login_route/mod.rs`（`start/cancel/cancel_at/refresh_dig_overlay` + 主循环接线，
+  创造门）+ `login_route/login.rs`（断线取消）+ `docs/packet-map-777.md` §14。
+- 单测（8 新增）：`play_block` 协议 2（映射表 0.0→0…1.0→9 + 越界/NaN/±inf 钳制 +
+  framed 包号 0x05；旧 `dig_status` 一字未动）+ `broadcast` 联动 3
+  （set/take/换目标/注销清状态 + 取消 255 entity/pos/只到视者 + 本人/视距外零包 +
+  无登记回退 entity 1）+ e2e（`destroy_stage.rs` 4：按住→B 收 0 → CHANGE 刷新 0 →
+  松开→B 收 255 且服务端目标清；换目标旧 255→新 0 保序；STOP 破坏 Update+255 双到、
+  本人无 0x05、视距外 C 零 0x05；断线→B 收 255）。
+- 验证：`cargo test --workspace --exclude mc-server` **631 passed / 0 failed**
+  （623 + 8；mc-network lib 176 含联动 3，e2e 单跑复核通过；并行 flake 本轮未现）；
+  `cargo test -p mc-server` 全绿（lib 22 + 集成 53/5/3/1，与 P83 基线一致）；
+  6 个 `gen_*.py --check` 全一致；`check_budget.sh` 无新增 WARN（两处 WARN 均为
+  HEAD 历史遗留文件）；`cargo build --workspace` 无本任务新增 warning。
+  本环境无 live 服，真机双人挖掘目视回归（A 按住挖 B 见裂纹、松开裂纹消）待补跑。
+- 残留：1..9 按硬度/tick 推进不做（无计时模型，映射函数已 pin 供后续复用）；
+  CHANGE 不同目标刷新不建新目标（须先 START）；创造/Q 扔刻意无动画。
 
 ## 8. Git 状态 / 提交注意
 

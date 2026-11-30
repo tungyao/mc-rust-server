@@ -398,6 +398,21 @@ pub const DESTROY_STAGE_CANCEL: u8 = 255;
 /// 最大破坏进度（0..=9，共 10 段）。
 pub const DESTROY_STAGE_MAX: u8 = 9;
 
+/// P84：挖掘进度（0.0..=1.0 fraction）→ 0x05 stage（0..=9）映射。
+/// 原版 overlay 共 10 段（Pumpkin `block_destroy_stage.rs` 真源：
+/// `destroy_stage: i8` 0..=9，-1/255 清除）；越界钳制，非有限按 0
+/// （只做展示，永不断线）。生产落点目前只发起点（START→0.0→0，
+/// 无计时模型不推进，见 `login_route`），映射表先行 pin 住供后续 tick 复用。
+pub fn destroy_stage_for_progress(progress: f32) -> u8 {
+    if !progress.is_finite() || progress <= 0.0 {
+        return 0;
+    }
+    if progress >= 1.0 {
+        return DESTROY_STAGE_MAX;
+    }
+    (progress * 10.0).floor() as u8
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockDestruction {
     pub entity_id: i32,
@@ -429,6 +444,13 @@ pub fn encode_block_update_packet(v: &BlockUpdate, out: &mut Vec<u8>) {
     let mut body = Vec::new();
     v.encode_body(&mut body);
     encode_packet(PLAY_BLOCK_UPDATE_S2C_ID, &body, out);
+}
+
+/// P84：Block Destruction 打成完整线包（0x05；视距扇出用裸包体，见 hub）。
+pub fn encode_block_destruction_packet(v: &BlockDestruction, out: &mut Vec<u8>) {
+    let mut body = Vec::new();
+    v.encode_body(&mut body);
+    encode_packet(PLAY_BLOCK_DESTRUCTION_S2C_ID, &body, out);
 }
 
 /// Acknowledge Block Change（0x04）打成完整线包：只有 Sequence VarInt。
@@ -703,5 +725,48 @@ mod tests {
         // Q 扔物同包：DROP_ALL_ITEMS=4（Ctrl+Q 整组）、DROP_ITEM=5（Q 单个），见 P19。
         assert_eq!(PLAYER_ACTION_DROP_ALL_ITEMS, 4);
         assert_eq!(PLAYER_ACTION_DROP_ITEM, 5);
+    }
+
+    #[test]
+    fn destroy_stage_progress_map_pins_0_to_9() {
+        // P84 映射表：fraction×10 下取整；起点 0.0→0（生产落点 START 用此值），
+        // 终点 1.0→9；Pumpkin 真源 0..=9 进度 / -1（即 u8 255）清除。
+        assert_eq!(PLAY_BLOCK_DESTRUCTION_S2C_ID, 5);
+        assert_eq!(DESTROY_STAGE_MAX, 9);
+        assert_eq!(DESTROY_STAGE_CANCEL, 255);
+        let table: [(f32, u8); 11] = [
+            (0.0, 0),
+            (0.05, 0),
+            (0.1, 1),
+            (0.2, 2),
+            (0.3, 3),
+            (0.4, 4),
+            (0.5, 5),
+            (0.6, 6),
+            (0.7, 7),
+            (0.8, 8),
+            (0.9, 9),
+        ];
+        for (progress, want) in table {
+            assert_eq!(destroy_stage_for_progress(progress), want, "progress={progress}");
+        }
+        assert_eq!(destroy_stage_for_progress(0.99), 9);
+        assert_eq!(destroy_stage_for_progress(1.0), 9);
+        // 越界钳制 + 非有限按 0（只做展示，永不断线）。
+        assert_eq!(destroy_stage_for_progress(-1.0), 0);
+        assert_eq!(destroy_stage_for_progress(0.0), 0);
+        assert_eq!(destroy_stage_for_progress(2.0), 9);
+        assert_eq!(destroy_stage_for_progress(f32::NAN), 0);
+        assert_eq!(destroy_stage_for_progress(f32::INFINITY), 0);
+        assert_eq!(destroy_stage_for_progress(f32::NEG_INFINITY), 0);
+        // framed 打包：包号 0x05，包体解回一致。
+        let v = BlockDestruction { entity_id: 1_000_000_007, x: 369, y: 72, z: 381, stage: 0 };
+        let mut pkt = Vec::new();
+        encode_block_destruction_packet(&v, &mut pkt);
+        let (_, n) = read_varint(&pkt).unwrap();
+        let (id, m) = decode_packet_id(&pkt[n..]).unwrap();
+        assert_eq!(id, PLAY_BLOCK_DESTRUCTION_S2C_ID);
+        assert_eq!(id, 0x05);
+        assert_eq!(BlockDestruction::decode_body(&pkt[n + m..]).unwrap().0, v);
     }
 }

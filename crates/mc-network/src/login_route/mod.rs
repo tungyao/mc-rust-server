@@ -252,6 +252,62 @@ fn queue_destroy_stage(opts: &PlayOptions, x: i32, y: i32, z: i32, stage: u8) {
     );
 }
 
+/// P84：在视距内其它连接上点亮本连接的挖掘裂纹（stage 0，经进度映射
+/// `destroy_stage_for_progress(0.0)`），并记住新目标；换目标时先给旧格
+/// 发 255 取消（entity 相同，客户端只清自己的 overlay）。只在生存调用
+/// （创造即时破坏不发动画）；开关关/无 hub 时无操作。
+fn start_dig_overlay(opts: &PlayOptions, x: i32, y: i32, z: i32) {
+    if !opts.destroy_stage {
+        return;
+    }
+    let Some(hub) = &opts.hub else { return };
+    if hub.dig_target(opts.conn_id) != Some((x, y, z)) {
+        if let Some((ox, oy, oz)) = hub.take_dig_target(opts.conn_id) {
+            queue_destroy_stage(opts, ox, oy, oz, packets::DESTROY_STAGE_CANCEL);
+        }
+        hub.set_dig_target(opts.conn_id, x, y, z);
+    }
+    queue_destroy_stage(opts, x, y, z, packets::destroy_stage_for_progress(0.0));
+}
+
+/// P84：ABORT 松开 / STOP 完成时的取消：先清记住的旧目标（不同格也发 255，
+/// 换目标/乱序不留残影），再给本格发 255。entity 相同，只清自己的 overlay。
+fn cancel_dig_overlay_at(opts: &PlayOptions, x: i32, y: i32, z: i32) {
+    if !opts.destroy_stage {
+        return;
+    }
+    let Some(hub) = &opts.hub else { return };
+    if let Some((ox, oy, oz)) = hub.take_dig_target(opts.conn_id) {
+        if (ox, oy, oz) != (x, y, z) {
+            queue_destroy_stage(opts, ox, oy, oz, packets::DESTROY_STAGE_CANCEL);
+        }
+    }
+    queue_destroy_stage(opts, x, y, z, packets::DESTROY_STAGE_CANCEL);
+}
+
+/// P84：清掉记住的目标并给它发 255（非法 START/换目标旧格用；无目标时无操作）。
+fn cancel_dig_overlay(opts: &PlayOptions) {
+    if !opts.destroy_stage {
+        return;
+    }
+    let Some(hub) = &opts.hub else { return };
+    if let Some((x, y, z)) = hub.take_dig_target(opts.conn_id) {
+        queue_destroy_stage(opts, x, y, z, packets::DESTROY_STAGE_CANCEL);
+    }
+}
+
+/// P84：CHANGE 只刷新已记住的同目标 overlay（stage 0 重发保活；无记忆目标
+/// 时忽略，不制造残影）。本 socket 不 ack，包流逐字节不变。
+fn refresh_dig_overlay(opts: &PlayOptions, x: i32, y: i32, z: i32) {
+    if !opts.destroy_stage {
+        return;
+    }
+    let Some(hub) = &opts.hub else { return };
+    if hub.dig_target(opts.conn_id) == Some((x, y, z)) {
+        queue_destroy_stage(opts, x, y, z, packets::destroy_stage_for_progress(0.0));
+    }
+}
+
 /// P60 drag paint on player window 0 (phase + 4*mode, jar-verified;
 /// landing goes through `PlayerInventory::apply_drag_end`).
 fn handle_drag_w0(ds: &crate::drop_state::DropState, conn_id: u64, click: &packets::ContainerClick) {
@@ -635,25 +691,30 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 )
                             })
                         } {
-                            // P47：START(0) 合法才给视者发进度 0；非法回滚不发动画。
-                            if act.status == packets::PLAYER_ACTION_START_DIG && outcome.changes.is_empty() {
-                                queue_destroy_stage(opts, act.x, act.y, act.z, 0);
+                            // P84：生存挖掘动画扇出（创造即时破坏/Q 扔不发动画；
+                            // Q 扔走上面的 `handle_throw_action`，到不了这里）：
+                            // START 合法→记住目标+stage 0（换目标旧格先 255）；
+                            // 非法 START（回滚）→清残留目标；ABORT 松开/STOP 完成→
+                            // 本格 255（旧目标不同格时也一并 255，不留残影）。
+                            // `Ack` 仍只回操作者本人（`apply_block_outcome` 内）。
+                            if !creative {
+                                match act.status {
+                                    packets::PLAYER_ACTION_START_DIG => {
+                                        if outcome.changes.is_empty() {
+                                            start_dig_overlay(opts, act.x, act.y, act.z);
+                                        } else {
+                                            cancel_dig_overlay(opts);
+                                        }
+                                    }
+                                    packets::PLAYER_ACTION_CANCEL_DIG
+                                    | packets::PLAYER_ACTION_FINISH_DIG => {
+                                        cancel_dig_overlay_at(opts, act.x, act.y, act.z);
+                                    }
+                                    _ => {}
+                                }
                             }
                             if creative {
                                 outcome.drops.clear();
-                            }
-                            let broke = outcome.changes.iter().any(|c| {
-                                c.new_id == mc_world::AIR_BLOCK_ID && c.old_id != c.new_id
-                            });
-                            if broke {
-                                // STOP/创造即时破坏：取消对端的挖掘进度动画（stage 255）。
-                                queue_destroy_stage(
-                                    opts,
-                                    act.x,
-                                    act.y,
-                                    act.z,
-                                    packets::DESTROY_STAGE_CANCEL,
-                                );
                             }
                             if let Some(world) = mutable {
                                 // P27/P33/P37：挖掘连带（土壤 pop 作物/树苗、新土壤 pop
@@ -701,6 +762,12 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     }
                                 }
                             }
+                        }
+                        // P84：CHANGE 只刷新已记住的同目标 overlay（stage 不变；
+                        // 无计时模型不推进 1..9）。本 socket 包流不动（CHANGE 仍
+                        // 不 ack，见 `decide_dig`），只 fan-out 给视距内其它连接。
+                        if act.status == packets::PLAYER_ACTION_CHANGE_DIRECTION {
+                            refresh_dig_overlay(opts, act.x, act.y, act.z);
                         }
                     }
                     Err(e) => debug!("play uuid={} bad player_action: {e}", profile.uuid),

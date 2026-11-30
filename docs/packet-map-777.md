@@ -163,7 +163,8 @@ ITEM 注册表共 1658 项，ENTITY_TYPE 共 161 项。
 自身仍是 LoginPlay 的 1；每个接收连接维护独立的玩家 known 集，与 item/orb 的
 `DropState::known` 隔离。`Ack`(0x04) 仍只回操作者本人，绝不进 hub 队列。
 Tab 列表（名字/延迟）见 §11（P81 `player_info_update` 0x47 已实现四分支）；
-未做：`block_destruction`(0x05) 挖掘进度动画。
+挖掘动画见 §14（P84 `block_destruction` 0x05 广播接线：START→0 / ABORT・STOP→255 /
+换目标旧格 255 / 断线 255，entity=操作者对外 id，只扇给视距内其它连接）。
 
 ## 9. Play 聊天广播（P78 新增，26.3/777）
 
@@ -269,3 +270,23 @@ Join 序列尾部（P82 0x41 之后、天气直补之前）给本连接直写 Se
 （`replace=true`，条目由 1185 表生成：shaped→type 1 带 cells 宽高、shapeless→type 0；
 tag 料走 Pumpkin 同款 composite 口径、多成员不展开首成员；category 统一填 3、
 flags 全 0；炉子系 type 2 生产包 0 条、编解码支持）。真机配方书目视回归待补跑。
+
+## 14. Play 挖掘动画广播（P84 新增，26.3/777）
+
+> 来源：Pumpkin（master，V_26_3=777）`block_destroy_stage.rs` 全文只读参照
+> （未进仓库）+ 本仓库 `data/777/packets.json`（`clientbound.play/block_destruction`=5）
+> + wiki 26.3 BlockPos pack 口径三方确认。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | Block Destruction（挖掘进度动画） | `5` = `0x05` | VarInt entity id + packed i64 BlockPos（与 0x08 同 helper）+ stage u8（0..=9 进度，255 取消；Pumpkin 侧 i8，-1 即 255） |
+
+服务端（`destroy_stage` 开关，库默认关、生产开，既有 e2e 包流不变）：
+C2S PlayerAction(0x29) 权威判定后即时 Ack（本人 socket）+ 动画扇出（视距内其它连接，
+hub `broadcast`，与 0x08 同口径）：生存 START 合法→记住目标 + stage 0
+（`destroy_stage_for_progress(0.0)`，换目标旧格先 255）；非法 START→清残留目标；
+CHANGE→同目标 stage 0 刷新（本人不 ack，包流不动）；ABORT 松开/STOP 完成→本格 255
+（旧目标不同格一并 255）；断线→注销前 255。创造即时破坏与 Q 扔不发动画
+（创造 START 改写 FINISH 走 `!creative` 门，Q 扔走 `handle_throw_action`）。
+无计时模型，不按方块硬度推进 1..=9（映射函数先行 pin 住供后续 tick 复用）。
+真机双人挖掘目视回归（A 按住 B 见裂纹、松开裂纹消）待补跑。

@@ -17,6 +17,12 @@
 //!
 //! 不同步（MVP 外，留 TODO）：挖掘动画 `Set Block Destroy Stage 0x05`（P43 仍未做）。
 //!
+//! P84 收尾：START(0)→stage 0 点亮 / ABORT(2)・STOP(3)→255 取消 / 换目标旧格
+//! 255 / 断线 255，全部经 `BroadcastHub::broadcast` 扇给视距内其它连接
+//! （`Ack` 仍只回操作者本人）；每连接记住一个进行中目标（见 `dig_targets`）。
+//! 无计时模型，不按方块硬度推进 1..9（映射函数见
+//! `mc_protocol::packets::destroy_stage_for_progress`，起点 0.0→0 先行 pin 住）。
+//!
 //! P43 玩家实体互见：每个注册连接可额外登记一个“对外玩家实体”（`entity_id` 为
 //! 独立分配的高位唯一 id，自己客户端仍是 LoginPlay 的 1）。hub 同时保存
 //! `conn_id → 玩家实体快照` 与 `viewer_conn_id → 已 Spawn 给该视者的玩家 id 集`，
@@ -146,6 +152,10 @@ pub struct BroadcastHub {
     merged_blocks: AtomicU64,
     /// P43：`owner_conn_id → 该玩家对外的实体快照`；只在开关打开时登记。
     players: RwLock<HashMap<u64, PlayerEntityState>>,
+    /// P84：`owner_conn_id → 进行中的挖掘目标`（START 登记，供 ABORT/STOP/
+    /// 换目标/断线发 stage 255 取消；创造/Q 扔从不登记，见 `login_route`）。
+    /// 只在 `destroy_stage` 开关打开时写入，旧包流不受影响。
+    dig_targets: RwLock<HashMap<u64, (i32, i32, i32)>>,
     /// P78：上次成功聊天广播的 unix millis（`/api/say` 防刷屏节流门）；join/quit 公告不走这里。
     chat_last_ms: AtomicU64,
     /// P78：两次成功聊天广播的最短间隔（毫秒，默认 1000，可调；0 = 不限）。
@@ -171,6 +181,7 @@ impl BroadcastHub {
             dropped: AtomicU64::new(0),
             merged_blocks: AtomicU64::new(0),
             players: RwLock::new(HashMap::new()),
+            dig_targets: RwLock::new(HashMap::new()),
             player_known: RwLock::new(HashMap::new()),
             chat_last_ms: AtomicU64::new(0),
             chat_min_interval_ms: AtomicU64::new(DEFAULT_CHAT_MIN_INTERVAL_MS),
@@ -312,6 +323,9 @@ impl BroadcastHub {
             }
         }
         self.player_known.write().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        // P84：进行中挖掘目标一并清除（残留 255 由断线路径的 `cancel_dig_overlay`
+        // 先发，这里只清状态；开关关时从无登记，无操作）。
+        self.dig_targets.write().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
     }
 
     // -----------------------------------------------------------------------
@@ -394,6 +408,53 @@ impl BroadcastHub {
             .get(&conn_id)
             .map(|c| c.gamemode)
             .unwrap_or_default()
+    }
+
+    // -----------------------------------------------------------------------
+    // P84 挖掘动画目标跟踪：每连接最多一个进行中目标（START 登记）。
+    // -----------------------------------------------------------------------
+
+    /// 登记本连接的进行中挖掘目标（合法 START 时调用；换目标由调用方先取消旧格）。
+    pub fn set_dig_target(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        self.dig_targets.write().unwrap_or_else(|p| p.into_inner()).insert(conn_id, (x, y, z));
+    }
+
+    /// 本连接记住的挖掘目标（无则 `None`）。
+    pub fn dig_target(&self, conn_id: u64) -> Option<(i32, i32, i32)> {
+        self.dig_targets.read().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()
+    }
+
+    /// 取走并返回本连接记住的挖掘目标（取消路径用；无则 `None`）。
+    pub fn take_dig_target(&self, conn_id: u64) -> Option<(i32, i32, i32)> {
+        self.dig_targets.write().unwrap_or_else(|p| p.into_inner()).remove(&conn_id)
+    }
+
+    /// 取走本连接的挖掘目标并给视距内其它连接发 stage 255 取消
+    /// （ABORT 松开 / STOP 完成 / 换目标旧格 / 断线时清裂纹；entity 用本连接
+    /// 对外 id，无登记时回退 `PLAYER_ENTITY_ID`，与 `queue_destroy_stage` 同口径）。
+    /// 成功取消返回 `true`；无记住目标时无操作返回 `false`。
+    pub fn cancel_dig_overlay(&self, conn_id: u64) -> bool {
+        let Some((x, y, z)) = self.take_dig_target(conn_id) else { return false };
+        let entity_id = self
+            .player_state(conn_id)
+            .map(|s| s.entity_id)
+            .unwrap_or(crate::drop_state::PLAYER_ENTITY_ID);
+        let mut body = Vec::new();
+        mc_protocol::packets::BlockDestruction {
+            entity_id,
+            x,
+            y,
+            z,
+            stage: mc_protocol::packets::DESTROY_STAGE_CANCEL,
+        }
+        .encode_body(&mut body);
+        self.broadcast(
+            conn_id,
+            mc_world::chunk_of_block(x, z),
+            mc_protocol::packets::PLAY_BLOCK_DESTRUCTION_S2C_ID,
+            &body,
+        );
+        true
     }
 
     /// 事件所在区块视距内的其它连接（快照；调用方再逐个 `unicast` 并维护
@@ -1060,5 +1121,85 @@ mod tests {
         assert_eq!(hub.chat_min_interval_ms(), 0);
         assert!(hub.try_chat_gate());
         assert!(hub.try_chat_gate(), "interval 0 never throttles");
+    }
+
+    /// P84：挖掘目标记住/取走/换目标语义（纯状态，不发包）。
+    #[test]
+    fn dig_target_set_take_and_retarget() {
+        let hub = BroadcastHub::new();
+        let (atx, _arx) = crossbeam_channel::unbounded();
+        hub.register(1, atx, 2, (0.0, 64.0, 0.0));
+        assert_eq!(hub.dig_target(1), None);
+        assert!(!hub.cancel_dig_overlay(1), "no target → no broadcast");
+        hub.set_dig_target(1, 369, 72, 381);
+        assert_eq!(hub.dig_target(1), Some((369, 72, 381)));
+        // 换目标：调用方先取走旧格（此处只 pin 状态口径，发包顺序由 e2e 覆盖）。
+        hub.set_dig_target(1, 370, 72, 381);
+        assert_eq!(hub.dig_target(1), Some((370, 72, 381)));
+        assert_eq!(hub.take_dig_target(1), Some((370, 72, 381)));
+        assert_eq!(hub.dig_target(1), None);
+        assert_eq!(hub.take_dig_target(1), None);
+        // 注销清状态（断线 255 由注销前的 cancel_dig_overlay 先发）。
+        hub.set_dig_target(1, 369, 72, 381);
+        hub.unregister(1);
+        assert_eq!(hub.dig_target(1), None);
+        assert!(!hub.cancel_dig_overlay(1));
+    }
+
+    /// P84：取消 overlay 发 stage 255 给视距内视者（entity=操作者对外 id），
+    /// 操作者本人与视距外零包；第二次取消无操作。
+    #[test]
+    fn dig_overlay_cancel_reaches_viewers_but_not_far_connection() {
+        // A(1) 与 B(2) 同在出生区块；远端 C 在视距外。
+        let (hub, arx, brx) = hub_with((369.5, 73.0, 381.5), (373.5, 73.0, 381.5));
+        let (ctx, crx) = crossbeam_channel::unbounded();
+        hub.register(3, ctx, 2, (600.5, 73.0, 700.5));
+        hub.enable_player(
+            1,
+            PlayerEntityState {
+                entity_id: 1_000_000_007,
+                uuid: 7,
+                pos: (369.5, 73.0, 381.5),
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        hub.set_dig_target(1, 369, 72, 381);
+        assert!(hub.cancel_dig_overlay(1), "active target must cancel");
+        // B 收到 0x05：entity=操作者对外 id + pos + stage 255。
+        let got = brx.try_recv().expect("viewer must receive the cancel");
+        assert_eq!(got.id, mc_protocol::packets::PLAY_BLOCK_DESTRUCTION_S2C_ID);
+        assert_eq!(got.id, 0x05);
+        let p = mc_protocol::packets::BlockDestruction::decode_body(&got.body).unwrap().0;
+        assert_eq!(
+            p,
+            mc_protocol::packets::BlockDestruction {
+                entity_id: 1_000_000_007,
+                x: 369,
+                y: 72,
+                z: 381,
+                stage: mc_protocol::packets::DESTROY_STAGE_CANCEL,
+            }
+        );
+        assert_eq!(p.stage, 255);
+        // A（本人，except）与 C（视距外）零包。
+        assert!(arx.try_recv().is_err(), "actor must not receive its own overlay");
+        assert!(crx.try_recv().is_err(), "far connection must receive nothing");
+        // 目标已取走：第二次取消无操作、无新包。
+        assert!(!hub.cancel_dig_overlay(1), "second cancel must be a no-op");
+        assert!(brx.try_recv().is_err());
+    }
+
+    /// P84：无对外玩家登记时 entity 回退 `PLAYER_ENTITY_ID`（与接线同口径），
+    /// 视距过滤不变。
+    #[test]
+    fn dig_overlay_cancel_falls_back_to_entity_1_without_player_state() {
+        let (hub, _arx, brx) = hub_with((369.5, 73.0, 381.5), (373.5, 73.0, 381.5));
+        hub.set_dig_target(1, 369, 72, 381);
+        assert!(hub.cancel_dig_overlay(1));
+        let got = brx.try_recv().expect("viewer must receive the cancel");
+        let p = mc_protocol::packets::BlockDestruction::decode_body(&got.body).unwrap().0;
+        assert_eq!(p.entity_id, crate::drop_state::PLAYER_ENTITY_ID);
+        assert_eq!((p.x, p.y, p.z, p.stage), (369, 72, 381, 255));
     }
 }
