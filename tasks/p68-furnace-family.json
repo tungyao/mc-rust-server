@@ -1,1 +1,17 @@
-{"branch":"","created":"2026-11-29T00:00:00+00:00","deps":["p67-stonecutting"],"detail":"smelting73+blasting25+smoking9+campfire9, tag输入(logs_that_burn等3组), cookingtime/experience原样入库; 燃料表jar逆向(AbstractFurnaceBlockEntity)或wiki真值; 方块实体tick+进度+XP(0x69复用); GUI窗口 furnace14/blast10/smoker22","files":[],"id":"p68-furnace-family","owner":"main","priority":"p0","status":"todo","title":"炉子全家烧炼补全+实测","updated":"2026-11-29T00:00:00+00:00"}
+{
+  "branch": "",
+  "created": "2026-11-29T00:00:00+00:00",
+  "deps": [
+    "p67-stonecutting"
+  ],
+  "detail": "被 p68-furnace 替代（同范围已合入 main，见 HANDOFF §5.57；留空占位任务关闭）",
+  "files": [
+    "tasks/p68-furnace-family.json"
+  ],
+  "id": "p68-furnace-family",
+  "owner": "main",
+  "priority": "p0",
+  "status": "done",
+  "title": "炉子全家烧炼补全+实测",
+  "updated": "2026-11-30T01:26:50+00:00"
+}

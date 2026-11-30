@@ -1,51 +1,40 @@
 # 交接文档：Rust 自研 MC 服务器（只兼容 Java 26.3 / protocol 777 / data 5023）
 
-> 更新日期：2026-11-27；分支 `main` @ `862c69e`（P56 完整合成；`cargo test --workspace` **588 passed / 0 failed**）。
-> **2026-11-27 夜 Windows 真机联调（未提交）：`open_screen` 标题改无名 tag（真机 `10 bytes extra` 校准）、
-> 工作台 GUI 写死常开、后台工作台控制面删除、P53/P54 玩法开关写死（仅 A3 throttle 可配），
-> `cargo test --workspace` 仍 **588 passed / 0 failed**，见 §5.40。**
+> 更新日期：2026-11-30；分支 `main` @ `92b9e26`（P75 燃料全量；`cargo test --workspace` **640 passed / 0 failed**，其中 `--exclude mc-server` 560 + `mc-server` 80；并行跑偶发 p27 timing flake，单跑即过）。
+> **P57–P75 已合入**：P57 写死（工作台常开/玩法全开/后台控制面删除，`open_screen` 无名 tag 真值修）、P58 子集语义、
+> P59 1185 全量配方、P60 形状+拖拽三段式、P61 点击一致性、P62 重生闭环+P62.1 区块重发、P63 木板、P64 通用方块物品、
+> P65 jar 直提、P66 真进服 bot、P67 切石机 351、P68 炉子全家、P69 锻造/酿造/特殊、P70 会话保留+营火共享、
+> P71 A批收尾、P73 C批特殊原版化、P74 B返工（potion_contents 组分 53+真载荷+真 holder）、P75 燃料 wiki 全量。
 > **交接快照见 §1.1（当前能力 / 开关 / 真机优先级 / 未完成项），真机清单见 `docs/real-machine-checklist.md`。**
-> `tasks/` + `tasks/events.jsonl` 已是任务真相源（见 `tasks/README.md`），本文件保留能力/验证记录。
-> P19 Q 扔、P20 `login_route` 拆目录、P21 多人广播、P22 种植、P25 管理面板、P26 树苗长树、
-> P27 种田闭环、P28 Q 扔按视角飞 + 三个补丁（拾取延迟/弹道/选中槽同步）均已合入 main；
-> 但除 P18 早期真机外，上述新增功能均**未做原版客户端真机复验**（见 §5 各条 TODO）。
-> `p31-xp-orbs` 经验球已合入（`2563ebe`，见 §5.26），`p33-multi-crop-planting`
-> 多作物种植与 `p37-all-crops` **全部作物可种 + 作物模块拆分**均已合入（见 §5.24）；
-> 新世界存储格式已完成**方案设计 + 原型 + 生产核心 + 增长计时持久化**
-> （`p36-world-storage` / `f24a0bb`、`p38-store-core`、`p39-timer-persist`，redb，
-> 明确不做 Anvil 兼容，**默认 `world_storage = "redb"`**，见 §5.27）；
-> `p40-survival` 合成 + 生存基础已合入（见 §5.28）；`p42-worldgen-research`
-> 已完成地图生成器调研（见 §5.29，用户已定：v1 冻结 + v2 新 seed、允许改协议 helper、
-> 流动水 + 游泳、单 chunk 小遗迹）；`p41-all-recipes` 283 条配方与 `p43-player-visible`
-> 玩家实体互见均已合入（见 §5.30）；`p44-worldgen-p1` v1 冻结 + v2 低风险视觉已合入
-> （见 §5.29）；`p45-worldgen-p2` v2 地形/多 biome/洞穴/光照与 `p46-worldgen-p3`
-> v2 流动水/游泳/block light/遗迹均已合入（见 §5.29）；地图生成三阶段全部落地；
-> `p47-gameplay-admin` 工具等级/3×3 工作台/游戏模式/挖掘动画 + 后台联动已合入（见 §5.31）；
-> **真机复验仍未做**；用户决策：`p32` 保持 blocked、v2 较慢可接受（不强制回退 v1）、
-> UUID 稳定化 + 存档/后台迁移（`p51-uuid-identity`）已合入（见 §5.35）；
-> `p50` 立项评估已完成，`p52-socket-ecs-b` 方案 B 全量切换已合入（见 §5.34），
-> **真机对比待用户执行**；批次 1A（`p53-batch1-gameplay` / `51ba63f2`）A1–A2/A4/A7
-> 四项已合入（见 §5.36），批次 1B（`p54-batch1-infra` / `93a8996`）
-> A3/A5/A6/A8 四项亦已合入（见 §5.37），**批次 1 全部完成**；
-> B6 工作台 3×3 真 GUI 已合入（`p55-workbench-gui` / `90323e9`，见 §5.38），
-> 并已用**官方 26.3 客户端 jar 逆向校准**（menu type=12、标题为完整 NBT tag、无附加字段）；
-> 仍默认关，真机复核后再开；完整 2×2/3×3 合成（`p56-full-crafting` / `3fba492`，见 §5.39）
-> 亦已合入（同样按 jar 真值对齐）；
-> 后台管理面板已用 Vue 3 + Naive UI 重写并**完全离线化**合入（`p34-admin-vue` / `53f1016`、
-> `p35-admin-offline` / `48e14bd`，见 §5.25）。
+> `tasks/` + `tasks/events.jsonl` 是任务真相源（见 `tasks/README.md`），本文件保留能力/验证记录。
+> `p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**（等真实 777 聊天包抓包，用户明确要求暂缓；
+> `p68-furnace-family` 空占位已关闭，被 `p68-furnace` 替代）。
+> P19–P28（Q 扔/拆目录/广播/种植/面板/种树/种田/Q 视角飞+三补丁）均已合入；P28 之后除 P18 早期真机外的新增玩法，
+> 已由 P66 真进服 bot + P67–P75 live 回归逐批实测（stone/furnace/smithing/brewing/special/session_persist/campfire 全 PASS live），
+> 不再是“未做真机复验”，见 §5 各条。
+> 新世界存储（`p36/p38/p39`，redb，明确不做 Anvil 兼容，**默认 `world_storage = "redb"`**，见 §5.27）；
+> 生存+配方（`p40` 合成+生存基础、`p41` 283 配方→P59 1185 全量，见 §5.28/§5.43）；
+> `p43` 玩家互见（见 §5.30）；地图三阶段 `p44–p46`（v1 冻结/v2 多 biome·洞穴·流动水·游泳·遗迹，见 §5.29）；
+> `p47` 工具/工作台/模式/挖掘动画 + 后台联动（见 §5.31）；
+> `p50` 调研 + `p51` UUID 稳定化 + `p52` socket 全量切 ECS（`socket_mode` 默认 ecs，见 §5.34/§5.35），**真机对比待用户执行**；
+> 批次 1（P53/P54 八项，见 §5.36/§5.37）全部完成；
+> P55/P56 工作台 3×3 真 GUI + 完整 2×2/3×3 合成（官方 26.3 jar 校准，P57 起写死常开，见 §5.38–§5.40）；
+> 后台面板 Vue 3 + Naive UI 完全离线化（`p34/p35`，见 §5.25）。
 
 ## 1. 一句话现状
 
-**当前 main = P18 基线 + P19–P28 + P30（详见 §5.16–23）：掉落看得见、捡得起来、进背包看得见，
-另有 Q 扔（按视角）、多人广播、种植/种田闭环与管理面板。** 以下为 P18 基线描述：挖方块按掉落表生成物品实体
-（AddEntity+SetEntityData，Spawn 带真实初速），重力下落停在支撑面（客户端预测 +
-全服唯一 50ms tick；已移除每连接每 tick 的 TeleportEntitySync 覆盖），靠近 <1.5 格
-（挖掘掉落 delay 10 ticks / 手扔 40 ticks 后）拾取（TakeItem 动画+Remove+入库+全量背包同步）；
-C2S SetHeldItem 切手持，放置按手持映射扣 1（单槽同步），空手/不可放置物品只 Ack、不落子
-（P18.3，已无石头回退）。背包存档 `world/player-<user>-<seed>.dat`（P18 原用户名键、seed 隔离；P51 已迁到稳定 UUID 主键并保留用户名镜像，见 §5.35），
-断线/拾取/放置即刷；重启重进石头与背包都在。原版 26.3 真机进服正常
-（Join 441 块 304ms 缓存命中 Rendertime 无 DecoderException，站稳 y=73 on_ground；
-真人游玩挖 17/放 12 块，放置精确扣 12 石头，无超时/tick lag）。
+**当前 main = 生存可玩基线（详见 §5.16–23、§5.40–§5.63）：2×2 背包 + 3×3 工作台 jar 真值合成（1185 配方，形状/子集/SHIFT 补料全对齐），
+切石机 351、炉子全家（smelting73/blasting25/smoking9/campfire9，燃料 wiki JE 全量）、锻造 transform12/trim18、
+酿造 279（potion_contents 组分 53 + 真 holder + 暂停续跑）、特殊全类（定形收紧+转移语义+SHIFT 补料），
+会话断线保留（stone/furnace/smith/brew）+ 营火全服共享，Q 扔/多人广播/种植/种田/管理面板/经验球/作物/存储/玩家互见均在。**
+以下为 P18 基线（仍有效）：挖方块按掉落表生成物品实体（AddEntity+SetEntityData，Spawn 带真实初速），
+重力下落停在支撑面（客户端预测 + 全服唯一 50ms tick；已移除每连接每 tick 的 TeleportEntitySync 覆盖），
+靠近 <1.5 格（挖掘掉落 delay 10 ticks / 手扔 40 ticks 后）拾取（TakeItem 动画+Remove+入库+全量背包同步）；
+C2S SetHeldItem 切手持，放置按手持映射扣 1（单槽同步，P63/P64 后木板/同名方块通用可放），
+空手/不可放置物品只 Ack、不落子（P18.3，已无石头回退）。背包存档 `world/state-<seed>.redb`（P38 redb 默认；
+P18 旧 `.dat`、P51 起稳定 UUID 主键 + 用户名镜像 + `.bak` 迁移，见 §5.35），断线/拾取/放置即刷；
+重启重进物品与背包都在。原版 26.3 真机进服正常（Join 441 块缓存命中 Rendertime 无 DecoderException，
+站稳 y=73 on_ground；P66 bot + P67–P75 live 回归逐批实测，见 §5 各条）。
 
 P16.1 的能力保持：ECS 只做登录/视距诊断（`last_view_radius`/`last_view_chunks`），
 Join 附近无 tick lag（每次登录 1 条 `ready to join`）。真机默认 seed：
@@ -60,42 +49,52 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 上一阶段（P11/P12）的 Configuration 卡点也已解决：根因不是 dimension NBT，而是 `minecraft:block` 标签缺少 `minecraft:infiniburn_overworld`。现在 Configuration 直接回放原版 26.3 抓包的全量注册表与 Update Tags，保证条目 ID 与标签自洽。
 
-### 1.1 交接快照（2026-11-27，给下一轮 Windows 真机/开发）
+### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main` 干净且已 push @ `862c69e`；`cargo test --workspace` **588 passed / 0 failed**；
-`cargo check --workspace --tests`、`scripts/check_budget.sh`、`node admin-ui/scripts/check-offline.mjs` 全绿。
-任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p56` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
-（等真实 777 聊天包抓包，用户明确要求暂缓）。
+**仓库状态**：`main` @ `92b9e26`（P75，已提交；`origin/main` 停在 `fe623fb`，P75 待 push）；
+`cargo test --workspace` **640 passed / 0 failed**（`--exclude mc-server` 560 + `mc-server` 80；并行跑偶发 p27 flake，单跑即过）；
+`cargo check --workspace --tests`、`scripts/check_budget.sh`（仅 mod.rs/crafting.rs 旧 WARN）、
+`node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
+任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
+（等真实 777 聊天包抓包，用户明确要求暂缓；`p68-furnace-family` 空占位已关闭，被 `p68-furnace` 替代）。
 
-**本轮新增能力（按合入顺序）**：P31 经验球；P33/P37 全作物 + 模块拆分；P34/P35 Vue 3 + Naive UI 后台（完全离线）；
-P36/P38/P39 redb 存储（不做 Anvil 兼容）+ 计时持久化；P40/P41 生存 + 283 配方；P43 玩家互见；
-P44–P46 worldgen v1 冻结 / v2 多 biome·洞穴·流动水·游泳·block light·小遗迹；P47 工具等级/3×3 工作台/模式/挖掘动画；
-P49/P50 缺口与 socket→ECS 调研；**P52 socket I/O 全移 ECS（方案 B 全量切换 + 无限写队列，`socket_mode` 默认 ecs、net 可紧急回退）**；
-**P51 稳定离线 UUID + 存档/后台迁移（UUID 主键 + username 镜像）**；
-批次 1（P53 A1–A2/A4/A7、P54 A3/A5/A6/A8）八项；
-**P55/P56 工作台 3×3 真 GUI + 完整 2×2/3×3 合成**（均按官方 26.3 客户端 jar 反编译校准）。
+**本轮新增能力（P57–P75，按合入顺序）**：P57 写死（工作台常开/玩法全开/后台控制面删除）；
+P58 子集语义（多的留下）；P59 1185 全量配方（tag 原生，283 旧表已替换）；P60 形状+拖拽三段式+shape-aware 补料；
+P61 点击一致性（窗口外掉落/副手/盔甲/合成格交换/Q 扔）；P62 重生闭环+P62.1 区块重发；P63 木板；P64 通用方块物品（1129 对）；
+P65 jar 直提（2042 配方+236 tag 真路径）；P66 真进服 bot（smoke/drag/fall）+ live_play MCP；
+P67 切石机 351（窗口 2）；P68 炉子全家（73/25/9/9，窗口 3/4/5，tick+0x13+xp）；
+P69 锻造 transform12/trim18 + 酿造 279 + 特殊全类（窗口 8/7）；P70 会话保留+营火共享（3 live 场景）；
+P71 A批（燃料首批+瘦身+窗号定性）；P73 C批（特殊定形收紧+转移语义+SHIFT 补料）；P74 B返工（组分 53+真 holder+暂停续跑）；
+P75 燃料 wiki JE 全量（1200/300/200/150/100/67/50 + 反例锁定）。
+历史能力见上一版快照：P31 经验球；P33/P37 全作物；P34/P35 离线后台；P36/P38/P39 redb；P40 生存；
+P43 玩家互见；P44–P46 worldgen；P47 工具/工作台/模式/动画；P50–P52 socket ECS；P51 UUID；P53/P54 批次 1；P55/P56 GUI+合成。
 
-**关键开关（`server.toml`，全部可单独关）**：`world_storage="redb"`、`generator_version=1`（v2 仅新 seed）、
-`socket_mode="ecs"`（net 回退）、`xp_merge/hunger_detail/settings_persist/stats=true`、
-`broadcast_throttle=false`（改包序，真机双开确认前保持关）、`journal_trim=true/keep=10000`、
-`weather_broadcast=false`（**0x27 天气 type 未确认，即使开关开也只更新服务端状态与面板、不发包**）、
-`craft_session_persist=true`、`workbench_gui=false`（**jar 已校准但真机未验，开启后右键工作台才会发 0x3c+0x12**）、
-`workbench_menu_id=12`（jar 确认；改成其它值后台 `menu_id_verified=false`）。
-运行时热切：`POST /api/workbench-gui {"enabled":true}`、`POST /api/screen-open`；天气/时间 `GET|POST /api/time`、`/api/weather`。
+**关键开关（`server.toml`，P57 起仅 A3 可配，其余写死常开）**：`world_storage="redb"`（legacy 可回退）、
+`generator_version=1`（v2 仅新 seed）、`socket_mode="ecs"`（net 紧急回退）、
+`broadcast_throttle=false`（唯一可配项，改包序，真机双开确认前保持关）。
+以下已写死常开、不再是配置：工作台 GUI（恒发 0x3c+0x12，菜单恒 12）、XP 吸引合并/饥饿疲劳/设置持久/统计、
+journal（恒开/窗口 10000）、天气状态（只更新服务端+面板，不发 0x27 包）、工作台会话落盘。
+后台已删除工作台控制面与玩法开关（`/api/workbench-gui`、`/api/screen-open` 404，面板显示“常开”）。
+天气/时间 `GET|POST /api/time`、`/api/weather` 仍可用（状态级）。
 
-**真机优先级（`docs/real-machine-checklist.md`）**：
-1. **§1/§11**：v2 Join 441 块 `elapsed_ms`（本地估算 ~1060ms vs 700ms 红线，用户已接受较慢）与 biome/light 解码。
-2. **§5 双开**：P52 ECS 全量切换后的包序/Ack 相邻、视距 flush；A3 默认关，确认后再决定是否开。
-3. **§8/§9**：P51 UUID 重进背包/XP 保留、后台按 uuid 定位；P56 2×2 SHIFT/SWAP、3×3 GUI 开关后右键工作台。
-4. **§7/§4**：A1 吸引手感、A2 疲劳度、A7 统计卡；P53 设置持久化重进仍生效。
-5. **慢连接**：P52 无限写队列无界增长风险，观察 RSS 与 tick lag=0（`SocketEcsRuntime::stats()`）。
-6. **§10**：redb 计时续算、journal 裁剪在落盘后。
+**真机优先级（`docs/real-machine-checklist.md` + live_bot 回归）**：
+1. **合成/GUI**：P57 后右键工作台不再断线（`10 bytes extra` 应消失）；整组原木/混搭木板/镐剑形/tag 工具/SHIFT 连做不再弹回。
+2. **炉子全家/切石/锻造/酿造/特殊**：P67–P75 live 已全 PASS（`live_bot stone/furnace/smithing/brewing/special/session_persist/campfire`），
+   真机抽查：酿造瓶类型可见不断线、断料暂停 6s 不归零、特殊盾徽/修理可见。
+3. **§5 双开**：P52 ECS 包序/Ack 相邻、视距 flush；A3 默认关，确认后再决定是否开。
+4. **§8/§9**：P51 UUID 重进背包/XP 保留、后台按 uuid 定位；P70 断线重进右键重开即见（不断线补包，需重右键）。
+5. **慢连接**：P52 无限写队列无界增长风险，观察 RSS 与 tick lag=0。
+6. **v2/计时**：v2 Join `elapsed_ms`（用户已接受较慢）与 biome/light 解码；redb 计时续算、journal 裁剪在落盘后。
 
-**未完成 / 已知风险**：`p32` 聊天 blocked；配方书（recipe book）未做——缺 `RecipeDisplayId` / `RecipeDisplayEntry` /
-`RecipeBookSettings` codec 与 `GamePacketTypes` 分配的包 ID，硬做等于猜字节（HANDOFF §5.39）；
-天气包、0x56 合并、seed 派生昼夜循环未做；0x47 名字/皮肤、`Respawn 0x54`、飞行/创造槽未做（需抓包）；
-已知 flake：`p27_bonemeal_advances_wheat_and_grows_sapling` 并行负载偶发失败，隔离/复跑全过。
-逆向用的官方 26.3 jar 在 `/tmp/opencode/26.3-client.jar`（41 MB，**未入库**），CFR 在 `/tmp/opencode/cfr.jar`。
+**未完成 / 已知风险**：`p32` 聊天 blocked（等 777 聊天包抓包）；配方书（recipe book）未做——缺 `RecipeDisplayId` /
+`RecipeDisplayEntry` / `RecipeBookSettings` codec 与包 ID，硬做等于猜字节（§5.39）；
+天气包 0x27（只更新状态不发包）、0x56 合并、seed 派生昼夜循环未做；0x47 名字/皮肤、飞行/创造槽未做（需抓包）；
+`Respawn 0x54` 已在 P62 落地（死亡等按钮+区块重发），不再是未完成。
+已知 flake：`p27_bonemeal` 与 `timer_persist leaf_decay` 并行负载偶发失败，隔离/单跑全过；
+`campfire_race` 裸读 win0 timing flake 仍在（改 `refresh_bag` 点按可根治，未做）。
+已知 MVP 简化：背包/掉落物/光标离窗无组分存储（进包丢类型）；光标瓶栈>1 交换拒绝；多人同开一方块炉子各玩各（仅营火共享）；
+断线 GUI 需重右键；红石粉→线等别名只 ack；煤矿石可放仍掉矿（精准采集口径一致）。
+逆向用的官方 26.3 jar 在 `%APPDATA%/.minecraft/versions/26.3/26.3.jar`（sha256 4508d006…，**未入库**）。
 
 ## 2. 怎么跑
 
@@ -119,17 +118,10 @@ world_dir = "world"           # P17/P36：存档目录；redb 模式为 state-<s
 world_storage = "redb"        # P38：新格式（默认）；"legacy" 回退到 overrides/player .dat，旧 toml 缺键补 redb
 generator_version = 1         # P44：1=v1 永久冻结（默认，老 seed 逐字节不变）；2=v2 仅新 seed/显式开启
 socket_mode = "ecs"           # P52：默认全量 ECS 持有 socket；"net" 为紧急回退（启动期锁定，旧 toml 缺键补 ecs）
-xp_merge = true               # P53 A1：经验球 7.25 格吸引 + 邻近合并（总经验守恒）
-hunger_detail = true          # P53 A2：疾跑/跳跃/游泳疲劳度
-settings_persist = true       # P53 A4：gamemode/tool_enchant 跨重连持久化
-stats = true                  # P53 A7：本地统计（不发包；B13 才推 award_stats）
-broadcast_throttle = false    # P54 A3：BlockUpdate 合并（改包序，真机双开确认前保持关）
-journal_trim = true           # P54 A5：journal 窗口裁剪（落盘后才裁）
-journal_keep = 10000          # P54 A5：保留条数
-weather_broadcast = false     # P54 A6：天气事件开关（0x27 type 未确认，当前不发包）
-craft_session_persist = true  # P54 A8：工作台会话断线落盘
-workbench_gui = false         # P55 B6：真 3×3 GUI，默认关（jar 已校准，真机复核后再开）
-workbench_menu_id = 12        # P55：jar 逆向确认 MenuType.CRAFTING=12；改此键即 A/B 且标未校准
+broadcast_throttle = false    # P54 A3：唯一可配玩法项。BlockUpdate 合并（改包序，真机双开确认前保持关）
+# P57 起以下键已删除（残留被忽略，全部写死常开）：xp_merge/hunger_detail/settings_persist/stats、
+# journal_trim/journal_keep（恒开/10000）、weather_broadcast（恒状态更新、不发包）、
+# craft_session_persist（恒落盘）、workbench_gui/workbench_menu_id（恒发 0x3c+0x12，菜单恒 12）
 ```
 
 P16 的 seed 示例：默认 seed 视野（radius 10）内只有树林/丘陵、没有水面（P14 高度分布下 h<63 的列约 0.2%，且不在出生视距内）；`seed=42` 出生点朝南约 40 格是沙岸+池塘，`seed=-987654321` 出生点东侧约 25 格水域更大，两者都有大量 oak 树，真机截图见 §4。
@@ -516,6 +508,8 @@ $natives = 'C:\Users\qwe\AppData\Local\Temp\mc263natives'
    树苗/小麦种子走种植专属路径）+ 成功扣 1，
    空手/无方块映射（如煤/铁/木棍/小麦）只 ack 不落子（P18.3 去掉了 P17 石头回退；
    圆石映射缺失曾导致客户端预测幽灵块，后已补齐，见 §5.22）。
+   **已过时补充：P63 木板幽灵块修 + P64 通用同名口径（1129 对同名物品↔方块，一次全驱动；
+   拒绝 air/wheat；红石粉→线等别名仍只 ack，煤矿石可放仍掉矿，见 §5.53–§5.54）。**
    新背包开局送 64 石头（后续生存模式/创造背包替换）。
    创造/生存都按即时破坏处理（生存按住挖会触发两次：start 已破坏，
    finish 命中空气回滚重发空气，无副作用）。
@@ -527,17 +521,18 @@ $natives = 'C:\Users\qwe\AppData\Local\Temp\mc263natives'
    - 树是确定性 oak 小树（无 sapling/树叶 decay/随机高度分布），出生点 4 格内无树叶；树密度 forest ~1/10、plains ~1/40，beach/ocean 不长树。
    - 沙滩/水下顶层 4 格沙是硬编码（h≤65），陡坡会露出石头/沙层侧面；没有 gravel/sandstone 过渡。
    - 矿物只有 coal/iron，只在 stone 中替换；没有铜/金/红石/钻石，也没有矿洞光照。
+   - **已过时补充：P44–P46 worldgen v1 冻结/v2 多 biome·洞穴·流动水·游泳·遗迹已合入（见 §5.29），本条“最小实现”描述仅保留 P44 前历史。**
 7. **压缩只有阈值可配**：zlib level 固定 6；没有压缩统计/限流；`threshold=0` 会让所有包压缩（仅单测覆盖，未做真机）。
 8. ~~`mc-registry` 的 216 项占位表仍是旧数据~~ **已过时，见第 14 条**：数据驱动 P0–P4
    已用 `data/777/*.json` 生成 1286 方块 / 1658 物品 / 161 实体 / 全量包 ID 表，
    真实 ID 单一数据源，假 ID 已全部替换。
 9. ~~多人同步缺失~~ **方块/掉落同步已由第 17 条 P21 `BroadcastHub` 取代**：
    BlockUpdate / Spawn / Data / Remove / TakeItem 会 fan-out 给视距内其它连接（Ack 只回操作者）。
-   **仍缺**：挖掘动画 `Set Block Destroy Stage 0x05`（玩家实体互见已由 §5.30 P43 补齐）、
-   大视距广播风暴限流、两人同屏真机复验。
+   **仍缺**：~~挖掘动画 `Set Block Destroy Stage 0x05`~~ **已由 §5.31 P47 补齐**（玩家实体互见已由 §5.30 P43 补齐）、
+   大视距广播风暴限流（A3 默认关待真机双开确认）、两人同屏真机复验。
 10. **P18 剩余（生存完整版）**：~~窗口点击整理（ClickContainer 只忽略，整理留后续）~~ **已过时：P18.1 已实现
     PICKUP/SWAP/QUICK_MOVE（仅整箱 SHIFT 整理未做）**；
-   工具等级/精准采集（掉落无视工具，TODO）；经验球（entity 50，已由 §5.26 实现）；
+   ~~工具等级/精准采集（掉落无视工具，TODO）~~ **已由 §5.31 P47 补齐（档位/矿门槛/时运/精准采集）**；经验球（entity 50，已由 §5.26 实现）；
    创造/生存模式切换（已由 §5.31 实现 per-conn 模式）；~~背包键为用户名（离线 uuid 随机，
    在线模式落地后切回 uuid，）~~ **已由 §5.35 P51 改为稳定 UUID 主键 + 用户名镜像**；~~实体 UUID 为 id 派生（非随机，
    客户端仅 warn）~~ **已由 §5.35 P51 改为玩家稳定 UUID**；掉落落地高度重算已实现（`ItemEntity.support` 记录支撑坐标，
@@ -549,7 +544,7 @@ $natives = 'C:\Users\qwe\AppData\Local\Temp\mc263natives'
       → 验证走远挖地表/树下/地下方块都稳定掉落且落在挖掘点附近；
     - `decide_dig` 的 START_DIG(0) 只 ack、仅 STOP(3) 破坏（旧代码把 ABORT(2) 当完成，松开即碎；已按 jar 枚举修正 1/2/3）
       → 验证原版破坏进度动画正常完成并触发 FINISH_DIG（脚本 e2e 已覆盖，真机未验）。
-    脚本端到端已全部通过（含模拟原版逐步走远→START→FINISH 全流程）；**原版 26.3 真机复验待做**。
+    脚本端到端已全部通过（含模拟原版逐步走远→START→FINISH 全流程）；**原版 26.3 真机复验待做（P66 真进服 bot smoke/drag/fall 已 PASS live，见 §5.55，可视为服务端侧复验；客户端手感仍待用户抽查）**。
     另：走远会瞬时补发大量区块（radius=10 跨 23 区块约 1035 包/~20MB），掉落 Spawn 排在
     后面，若真机感觉“走远后没掉落”需先确认是延迟还是丢失；必要时给跨区块批次加节流。
     **已实现跨区块批次节流（`login_route.rs`）**：移动包只把目标中心记进
@@ -1231,6 +1226,9 @@ crates/mc-network/src/
   player_visibility.rs       P43 对外玩家 id 分配、Join/移动/视距/断线广播
   fluid_sync.rs              P46 v2 全服唯一流体 ticker + BlockUpdate 广播
   drop_state.rs / drop_state/{timer_io,survival}.rs / timer_spec.rs   DropState：ItemEntities + 背包 + 视距集 + 存档 + P39 timer IO + P40 生存 ticker
+  drop_state/session_persist.rs  P70 四窗会话落盘/重进恢复 + P71 瘦身承接（open/with+craft 落盘已搬入）
+  furnace.rs / stonecutting.rs / smithing.rs / brewing.rs / special.rs   P67–P75 工作台外全家：切石 351 / 炉 73+25+9+9+燃料 JE 全量 / 锻造 12+18 / 酿造 279+组分 53 / 特殊全类
+  login_route/{stone,furnace,smithing,brewing}.rs + bin/live_bot.rs   P67–P70 窗口会话（2/3/4/5/8/7）+ 真进服 bot 五幕/三场景 live 回归
   login_route/survival_sync.rs SetHealth/位置同步/进食发包
   tests/timer_persist.rs      P39 真实 redb + ticker 跨重启续算集成测试
   tests/play_survival.rs      P40 合成/饥饿/死亡掉落/重生 e2e
@@ -1255,11 +1253,11 @@ crates/mc-world/src/
   drops.rs                   P18 确定性掉落表 + item ID 常量 + 手持→方块映射（作物掉落委托 crops/drops.rs）
   crops/{mod,growth,drops}.rs P33/P37 通用作物规格表 + 各生长模型（Age/Tree/Vertical/Side/Fruit）+ 掉落规则
   items.rs                   P18 物品实体纯逻辑（生成/合并/重力/拾取/despawn/视距过滤）
-  inventory.rs               P18 背包（46 槽/手持/合并/扣减）+ `player-<user>-<seed>.dat` 存档 + P19 throw_held/throw_from_slot
+  inventory.rs               P18 背包（46 槽/手持/合并/扣减）+ redb/legacy 存档 + P19 throw_held/throw_from_slot + P60 拖拽态 + P73 特殊 SHIFT 补料
   tools.rs                   P47 工具档位/矿门槛/时运/精准采集纯逻辑
-  crafting.rs                P40/P41/P47/P56 283 条配方 + 2×2/3×3共享匹配引擎
+  crafting.rs                P40/P41/P47/P56/P59/P60 1185 条配方 + 2×2/3×3共享匹配引擎（tag 原生+cells 形状+子集+SHIFT 锁定）
   inventory.rs               P18/P56 背包 2×2 合成（结果槽权威/SHIFT/SWAP/state id 回绕）
-  login_route/craft9.rs      P47/P54/P56 3×3 会话落盘 + GUI 组包 + SHIFT/结果权威同步
+  login_route/craft9.rs      P47/P54/P56/P60/P73 3×3 会话落盘 + GUI 组包 + SHIFT/结果权威同步（shape-aware+特殊分支）
   survival.rs                P40 生存状态（health/food/saturation）与食物表纯逻辑
   store.rs                   P36/P38/P39 redb 存储（生产核心 + 计时）
   uuid_migration.rs          P51 用户名→稳定 UUID 存档迁移（幂等/回退/报告）
@@ -1302,8 +1300,12 @@ docs/socket-ecs-p52.md                 P52 方案 B 实际线程模型/风险/�
 
 ```bash
 cargo check --workspace --tests
-cargo test --workspace
-bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.exe
+cargo test --workspace --exclude mc-server   # 日常：mc-server.exe 常被 live 服锁住，先跑此口径
+cargo test --workspace                        # 无 live 服占用时跑全量（含 mc-server 80 项，共 640 passed）
+cargo test -p mc-network --test timer_persist leaf_decay_resumes_after_reopen  # p27 系 flake 单跑复核口径
+bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.exe（仅 mod.rs/crafting.rs 旧 WARN，软通过）
+python scripts/check_recipes.py  # 1185/0/0/0（覆盖/去重/缺失/错位）
+python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check && python scripts/gen_stonecutting.py --check && python scripts/gen_smithing.py --check && python scripts/gen_brewing.py --check && python scripts/gen_special.py --check
 ```
 
 ## 5.40 P57 基本功能写死（2026-11-27 夜，Windows 真机联调，未提交）
@@ -1818,17 +1820,27 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
   `check_budget.sh` 软告警无新增（mod.rs/crafting.rs 旧 WARN）。
 - 未动：配方表/tick/会话/GUI/协议 codec；营火 race flake 与多人隔离等残留不动。
 
+## 5.64 下一步计划（2026-11-30 起，按优先级）
+
+1. **P78 live 对比收尾（用户侧）**：P52 ECS vs net 真机对比 + 慢连接 RSS/tick lag 观察；A3 `broadcast_throttle`
+   保持关，双开确认包序后再议是否开。输出：real-machine-checklist 打勾或新建 issue。
+2. **P76 harness 稳定化（小）**：`campfire_race` 裸读 win0 flake 根治（`refresh_bag` 点按后读，替代裸等 30s）；
+   give unicast 穿插 click 回包的读包竞态加固（bot 按包消费已做，harness 侧再收敛）。不碰玩法。
+3. **P77 背包组分存储（中）**：Slot potion 进背包/掉落物/光标离窗持久化（inventory 存档 v5 + drops 包体 + sidecar 回收），
+   解决 P74 残留①②（进包丢类型/栈>1 拒绝）。需动存档版本与发包，单测 + live brewing 回归。
+4. **后排（需抓包才做，不猜字节）**：配方书 codec、天气 0x27 发包、0x56 合并、0x47 名字/皮肤、飞行/创造槽；
+   红石粉→线别名、煤矿石精准采集（当前“可放仍掉矿”与 vanilla 无精准采集口径一致，暂文档化）。
+   `p32` 聊天保持 blocked。
+
 ## 8. Git 状态 / 提交注意
 
-- **P60（本轮待提交）**：vanilla 形状（shaped cells + shapeless 逐格）+ 拖拽/收集三段式 +
-  shape-aware SHIFT 补料 + `/api/recipes` 形状字段 + e2e/单测真值化（见 §5.44），
-  `cargo test --workspace` 全绿（偶发 p27 timing flake 单跑过），checker
-  1185/0/0/0（覆盖/去重/形状），`scripts/gen_recipes.py --check` 一致。不提交：
-  `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`。
-- 当前分支 `main` @ `862c69e`（P56 完整合成；588 passed）；P19–P56 均已合入并 push，历史提交见
+- **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；
+  下轮 push 前先确认 live 服无新 world 脏数据。不提交：
+  `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
+- 当前分支 `main` @ `92b9e26`（P75 燃料全量；640 passed）；P19–P75 均已合入，历史提交见
   `git log` / `tasks/events.jsonl`；任务真相源是 `tasks/*.json` + `events.jsonl`（见 `tasks/README.md`）。
-  近期关键提交：P52 `72436e0`、P51 `826f5b3`、P53 `51ba63f`、P54 `93a8996`、P55 `90323e9` +
-  jar 校准 `2fe7f9d`、P56 `3fba492`。
+  近期关键提交：P71 `48cfa63`、P73 `05dad90`、P74 `fe623fb`、P75 `92b9e26`；
+  更早：P70 `3c26889`、P69 `e41160a`、P68 `8ef4a18`、P67 `2d68ccd`。
 - 历史：P18 代码 `cf821df`（协议）/`9109cd9`（掉落表+实体+背包）/`34af0cd`（net 接线+e2e）、文档 `f693d73`（基线 `7a0dca7`）；P17 代码 `c5c57af`/`db8f666`/`1fc0a45`/`4de7bbe`、文档 `3744455`/`7a0dca7`（基线 `97c241b`）；P16.1 代码 `561cc7e`、文档 `fc91291`；P16 代码 `2d8c89d`、文档 `4b4cb08`/`b83a096`（基线 `ceec052`）；P15 代码 `7f44b20`、文档 `0df9b40`（基线 `12bdaa4`）；P14 `1e47e69`/`12bdaa4`（基线 `c3bd992`）；P13 `02d31ee`/`0aaf8ed`。
 - P18 注意：`DropState` 进 `NetConfig`/`PlayOptions`（`handshake_route` 透传）；`decide_*` 仍在 net 线程（ECS 无写通道，实体/背包同步同理，见 §5.1）；50ms tick 是读超时驱动，不改变 10s 半开语义；背包键 P51 起是**稳定 UUID 主键 + username 兼容镜像**（旧档 `.bak` 迁移，见 §5.35；§5.10 的原描述已过时）；临时 Java 实测工具/冒烟 ps1/测试世界只放 Temp、不提交；冒烟服 `C:\Users\qwe\AppData\Local\Temp\p18smoke` 不在仓库。
 - P17 注意：`autosave_system` 必须排在 `player_removal_system` 之前（断线登记靠 `PendingPlayerRemoval` 非空触发，唯一删除点会 drain 它）；`decide_*` 在 net 线程做判定是刻意设计（ECS 无写通道），见 §5.1；脚本客户端 `live_edit.py` 只放 Temp、不提交。

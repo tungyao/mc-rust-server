@@ -154,3 +154,6 @@
 - [2026-11-30 01:16 UTC] agent=main task=p75-fuel-full status=start detail=wiki Fuel全量JE真值补全 files=crates/mc-world/src/furnace.rs
 - [2026-11-30 01:22 UTC] agent=main task=p75-fuel-full status=done detail=wiki Fuel JE全量：1200船筏/300工作台系木质件/200门签木工具/150木slab/100按钮树苗羊毛/67羊毛毯/50竹架坐垫羊毛slab，is_wooden前缀+stripped去皮，石铁铜/苔藓/化石板等反例锁定；gen_furnace HAND+用例同步--check一致；workspace绿（p27并行flake单跑过） files=crates/mc-world/src/furnace.rs,scripts/gen_furnace.py,HANDOFF.md
 - [2026-11-30 01:45 UTC] agent=main task=p75-fuel-full status=done detail=wiki JE全量燃料+反例锁定+gen同步--check一致 files=crates/mc-world/src/furnace.rs,scripts/gen_furnace.py
+- [2026-11-30 01:26 UTC] agent=main task=p68-furnace-family status=done detail=被 p68-furnace 替代（同范围已合入 main，见 HANDOFF §5.57；留空占位任务关闭） files=tasks/p68-furnace-family.json
+- [2026-11-30 02:00 UTC] agent=main task=handoff-fix status=start detail=修正HANDOFF进度与计划 files=HANDOFF.md
+- [2026-11-30 02:30 UTC] agent=main task=handoff-fix status=done detail=头部/§1/§1.1/§2/§5/§6/§7/§8同步到P75+640passed+关闭p68占位+新增5.64计划 files=HANDOFF.md,tasks/p68-furnace-family.json
