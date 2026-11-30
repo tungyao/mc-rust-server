@@ -73,6 +73,9 @@ pub struct PlayOptions {
     /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185；内容静态不走 hub）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub recipe_book: bool,
+    /// P87 命令声明（Join 直补 Commands 0x10，15 节点；C2S 执行语义不动）开关：
+    /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
+    pub commands: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -115,6 +118,7 @@ impl PlayOptions {
             award_stats: false,
             player_abilities: false,
             recipe_book: false,
+            commands: false,
         }
     }
 
@@ -216,6 +220,12 @@ impl PlayOptions {
     /// P83：打开配方书（Join 直补 Settings + Add 全量；默认关闭）。
     pub fn with_recipe_book(mut self, enabled: bool) -> Self {
         self.recipe_book = enabled;
+        self
+    }
+
+    /// P87：打开命令声明 0x10（Join 直补 15 节点；默认关闭）。
+    pub fn with_commands(mut self, enabled: bool) -> Self {
+        self.commands = enabled;
         self
     }
 
@@ -652,6 +662,11 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.recipe_book {
         send_join_recipe_book(stream, opts).await?;
     }
+    // P87：命令声明 0x10（Join 序列尾部，配方书之后、天气直补之前，不插既有包序；
+    // 开关默认关，旧包流不变；C2S 执行语义不动）。
+    if opts.commands {
+        send_join_commands(stream, opts).await?;
+    }
     // P79：进服天气补发（Join 序列尾部，P78 公告之后，不插既有包序）：
     // 只在当前非晴时给**本连接**直写 GameEvent（Begin + 双 level），晴天零包
     // （客户端默认即晴），全部既有 e2e 包流一字不变。
@@ -659,6 +674,17 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     play_loop(stream, addr, profile, opts, keepalive_id, view, &world, cache, mutable, outbox).await
 }
 
+/// P83 Join 配方书直补：Settings（全关）+ Add（replace=true 全量 1185），
+/// P87 Join 命令声明直补：15 节点 Commands（0x10），内容静态，所有人相同。
+async fn send_join_commands<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+) -> io::Result<()> {
+    let body = crate::commands::commands_body();
+    write_packet_any(stream, packets::PLAY_COMMANDS_S2C_ID, &body, opts.threshold).await?;
+    debug!("play join commands sync conn_id={} nodes={}", opts.conn_id, crate::commands::COMMANDS_NODE_COUNT);
+    Ok(())
+}
 /// P83 Join 配方书直补：Settings（全关）+ Add（replace=true 全量 1185），
 ///
 /// 给本连接直写两次（内容静态，所有人相同；不进 hub 合并队列）。

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+mc-commands = { workspace = true }
 mc-core = { workspace = true }
 mc-protocol = { workspace = true }
 mc-world = { workspace = true }

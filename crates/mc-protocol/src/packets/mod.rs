@@ -17,6 +17,7 @@ pub mod play_abilities;
 pub mod play_block;
 pub mod play_chat;
 pub mod play_chunk;
+pub mod play_commands;
 pub mod play_entity;
 pub mod play_info;
 pub mod play_login;
@@ -89,6 +90,7 @@ pub use play_abilities::*;
 pub use play_block::*;
 pub use play_chat::*;
 pub use play_chunk::*;
+pub use play_commands::*;
 pub use play_entity::*;
 pub use play_info::*;
 pub use play_login::*;
@@ -158,6 +160,7 @@ mod registry_id_tests {
             (super::PLAY_SET_SCORE_S2C_ID, "clientbound.play", "set_score"),
             (super::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID, "clientbound.play", "set_display_objective"),
             (super::PLAY_AWARD_STATS_S2C_ID, "clientbound.play", "award_stats"),
+            (super::PLAY_COMMANDS_S2C_ID, "clientbound.play", "commands"),
             (super::PLAY_LOGIN_PLAY_ID, "clientbound.play", "login"),
             (super::PLAY_PLAYER_POSITION_SYNC_ID, "clientbound.play", "player_position"),
             (super::PLAY_KEEPALIVE_S2C_ID, "clientbound.play", "keep_alive"),

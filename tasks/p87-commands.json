@@ -1,0 +1,29 @@
+{
+  "id": "p87-commands",
+  "title": "命令声明与补全",
+  "status": "done",
+  "owner": "main",
+  "priority": "p0",
+  "deps": [],
+  "branch": "",
+  "created": "2026-11-30T05:49:01+00:00",
+  "updated": "2026-11-30T07:02:20+00:00",
+  "detail": "Commands 0x10实包：节点flags/children/redirect/name+常用parser(bool/string/integer/float/double/long)/suggestions编解码（Pumpkin离线兜底+双源包号确认）；Join补齐15节点树（mc-commands真相源7 literal+gamerule链）+C2S不动；单测7+e2e1（667 passed+mc-server 96+6 gen一致+预算无新增WARN）；live /补全目视待补跑",
+  "files": [
+    "crates/mc-protocol/src/packets/play_commands.rs",
+    "crates/mc-protocol/src/packets/mod.rs",
+    "crates/mc-commands/src/lib.rs",
+    "crates/mc-network/src/commands.rs",
+    "crates/mc-network/Cargo.toml",
+    "crates/mc-network/src/config.rs",
+    "crates/mc-network/src/lib.rs",
+    "crates/mc-network/src/handshake_route.rs",
+    "crates/mc-network/src/login_route/login.rs",
+    "crates/mc-network/tests/commands.rs",
+    "crates/mc-server/src/main.rs",
+    "docs/packet-map-777.md",
+    "HANDOFF.md",
+    "MEMORY.md",
+    "tasks/p87-commands.json"
+  ]
+}

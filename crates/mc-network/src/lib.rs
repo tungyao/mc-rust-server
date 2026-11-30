@@ -3,6 +3,7 @@
 pub mod broadcast;
 pub mod chunk_cache;
 pub mod chunk_view;
+pub mod commands;
 pub mod config;
 pub mod drop_state;
 pub mod fluid_sync;
@@ -29,6 +30,7 @@ pub use chunk_view::{
     clamp_view_radius, view_chunk_count, ChunkView, ChunkViewUpdate, MAX_VIEW_RADIUS,
     MIN_VIEW_RADIUS, PLAY_VIEW_CHUNK_COUNT, PLAY_VIEW_RADIUS,
 };
+pub use commands::{commands_body, commands_tree, COMMANDS_LITERAL_NAMES, COMMANDS_NODE_COUNT};
 pub use config::{DEFAULT_JOURNAL_KEEP, NetConfig, STATUS_MAX_PLAYERS, STATUS_MOTD};
 pub use mc_world::world_time::{WorldTimeState, Weather as WorldWeather, TICKS_PER_DAY};
 pub use drop_state::{

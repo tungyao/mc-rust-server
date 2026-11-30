@@ -74,6 +74,9 @@ pub struct NetConfig {
     pub player_abilities: bool,
     /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185）开关；默认 false，生产入口显式打开。
     pub recipe_book: bool,
+    /// P87 命令声明（Join 直补 Commands 0x10，15 节点；C2S 执行语义不动）开关；
+    /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub commands: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
@@ -128,6 +131,7 @@ impl Default for NetConfig {
             award_stats: false,
             player_abilities: false,
             recipe_book: false,
+            commands: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -174,6 +178,7 @@ impl NetConfig {
             award_stats: false,
             player_abilities: false,
             recipe_book: false,
+            commands: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -309,6 +314,12 @@ impl NetConfig {
         self
     }
 
+    /// P87：开启命令声明 0x10（Join 直补 15 节点）；默认关闭保持旧包流。
+    pub fn with_commands(mut self, enabled: bool) -> Self {
+        self.commands = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -400,6 +411,7 @@ mod tests {
         assert!(!cfg.player_abilities, "P82 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.recipe_book, "P83 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.scoreboard && !cfg.award_stats, "P86 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.commands, "P87 must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
     }
 
@@ -429,6 +441,10 @@ mod tests {
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).award_stats);
         assert!(!NetConfig::default().scoreboard && !NetConfig::default().award_stats,
             "P86 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_commands(true);
+        assert!(cfg.commands);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).commands);
+        assert!(!NetConfig::default().commands, "P87 must be opt-in to preserve legacy packet streams");
     }
 
     #[test]

@@ -2352,6 +2352,68 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   记分板不落盘（内存态，重启清零，与队伍同形）；放置暂不推 AwardStats（后续接）；
   AwardStats value 恒 1（绝对值口径，累计后续接）；p87–p89 todo 未动。
 
+### 5.76 P87 命令声明与补全（Commands 0x10，关闭“/ 补全无声明”）
+
+- 背景：P86 只做了记分板/统计，`/ ` 补全一直无声明（客户端只显示裸 `/`，无参数
+  提示；p87–p89 各有任务，本任务只做声明与补全基础，p88–p89 不动）。Pumpkin 真源
+  本轮现拉失败（只读参照，未进仓库；本环境 DNS 不通，
+  `curl raw.githubusercontent.com/.../commands.rs` 直接 `Could not resolve host`），
+  残留：联网后重拉 `pumpkin-protocol/.../client/play/commands.rs` 全文
+  （flags/children/redirect/name/parser/props/suggestionsType 分支）+
+  `command.rs`/`brigadier.rs` parser codec（string/greedy/integer/range/entity 等
+  常用 parser id）+ `packet.rs` 生成表 `COMMANDS` 三方复核。包号先用本仓库
+  `data/777/packets.json`（`clientbound.play/commands` = 16 = `0x10`）+
+  wiki 777 Play 表同值交叉确认（不猜号），已在 `play_commands.rs` 模块头标出离线兜底。
+- 口径：wiki 26.3 `Commands` 页布局（Pumpkin 待复核，偏差已标）：
+  `VarInt 节点数 + 节点数组 + VarInt root`；节点 =
+  `flags u8`（`0x03` type 0 root/1 literal/2 argument；`0x04` executable；
+  `0x08` has redirect；`0x10` 有 suggestions；保留位须 0）+
+  `VarInt children 数 + VarInt 索引数组` +（has redirect）`VarInt redirect` +
+  （type 1/2）`name String` +（type 2）`parser String + props` +
+  （has suggestions）`suggestions String`（如 `minecraft:ask_server`）。
+  parser 白名单（最小可用）：`brigadier:bool`（无载荷）/
+  `brigadier:string`（VarInt 0 single/1 quotable/2 greedy，越界拒绝）/
+  `brigadier:integer`（u8 flags `0x01` min/`0x02` max + 可选 i32 BE）/
+  `brigadier:float`（f32 BE）/`brigadier:double`（f64 BE）/`brigadier:long`
+  （i64 BE）；`minecraft:*` 系未知 parser 整包拒绝（本服声明树只用白名单）。
+  数字 bound 用固定 BE（wiki 口径；若 Pumpkin 真值是 VarInt，真机联调以抓包为准）。
+  防炸包上限：节点数 `1..=256`、children `0..=32`、索引/redirect/root 越界、
+  负数/保留位/类型错配（root 带名、literal 带 parser、argument 缺 parser）一律整包拒绝。
+- 实现：`mc-protocol/.../play_commands.rs`（新，`CommandNodeType`/`StringArgType`/
+  `ArgParser`/`CommandNode`/`Commands` + `encode/decode_body` + framed 打包；
+  `packets/mod.rs` 注册 + 生成表回归加 1 项）+
+  `mc-commands/src/lib.rs`（真相源扩展：`CommandArg`/`CommandSpec`/
+  `BUILTIN_COMMAND_SPECS` 7 literal 定序 + `BUILTIN_COMMAND_NODE_COUNT` 15 +
+  `BUILTIN_COMMAND_NAMES` + `builtin_command_graph()`）+
+  `mc-network/src/commands.rs`（新，`commands_tree()`/`commands_body()` 15 节点；
+  root + 7 literal + 7 argument，gamerule 为 rule → value 两段链；string/integer/
+  bool 全覆盖，字串带 `ask_server` 起步；`lib.rs` 注册/重导出 + `Cargo.toml` 加
+  `mc-commands` 依赖）+ `config.rs`/`login.rs`（`commands` 开关 + Join 序列尾部
+  配方书之后直写一次 + `handshake_route.rs` 透传 + 生产 `main.rs` 开 +
+  `docs/packet-map-777.md` §17）。
+- 服务端行为（单测锁定）：Join 完成后直写一次 15 节点树（顺序固定：gamemode/
+  weather/time/say/help/op/gamerule；help 无参可裸跑，其余 literal 各连 1 段，
+  gamerule 两段；time 整数 `0..=24000` 有界，say 贪婪无建议，gamerule rule 单词+
+  建议 → value 布尔）。C2S `chat_command`（0x07）执行语义不动（play_loop 仍忽略）。
+- 单测（8 新增）：协议 4（包号 16/0x10 + 生成表一致；root+help 12B 逐字节 +
+  framed；string/greedy/bool/整数/浮点/长整 roundtrip + 建议起步；未知 type/
+  保留位/未知 parser/坏 string 子类型/坏整数 flags/空树/负数/超限/children 超限/
+  索引越界/root 越界/截断全拒绝）+ `mc-commands` 1（7 literal 定序 + 必含 6 命令 +
+  四分支 + gamerule 两段 + 15 节点）+ net 联动 2（15 节点 exact + literal 名三 pin +
+  可执行/链/建议分支；生产包体解回 exact）+ e2e（`commands.rs` 1：Join 后收到
+  0x10 且根可解、15 节点、literal 名与命令表一致、整数/贪婪/布尔链可解）。
+- 验证：`cargo test --workspace --exclude mc-server` **667 passed / 0 failed**
+  （659 + 8 = 协议 4 + commands 真相源 1 + net 联动 2 + e2e 1；并行 flake 本轮未现，
+  单跑复核通过）；`cargo test -p mc-server` 全绿（lib 27 + main 58 + admin_e2e 7 +
+  gameplay 3 + infra 1 = 96，与 P86 基线一致）；6 个 `gen --check` 全一致；
+  `check_budget.sh` 无新增 WARN（两处 WARN 均为 HEAD 历史遗留；
+  `commands.rs` 未用导入已修）；`cargo check --workspace --tests` 无本任务新增
+  warning。本环境无 live 服，真机 `/` 补全目视回归（进服 `/` 有 7 命令提示、
+  参数贪婪/整数/布尔手感）待补跑。
+- 残留：`minecraft:*` parser 全系；redirect 重定向树；`command_suggestions`
+  （0x0F）按需补全包不做；Pumpkin 真值待联网复核（包号/props bound 编码）；
+  p88–p89 todo 未动。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

@@ -371,3 +371,35 @@ displays 只 unicast 给新人（按名/(榜,人)/槽排序，空榜零包）；
 统计：挖掘真挖（FINISH_DIG 落子 air）给本人 unicast MINED + block id + 1；
 死亡重生按钮给本人 unicast CUSTOM Deaths(32) + 1；放置暂不推（后续接）。
 真机记分板目视回归待补跑（§5.75）。
+
+### §17 命令声明与补全（P87，最小可用）
+
+> 离线兜底（Pumpkin 待联网复核，未进仓库）：本环境 DNS 不通，
+> `curl raw.githubusercontent.com/.../commands.rs` 直接 `Could not resolve host`，
+> 故 Pumpkin 真源现拉失败。包号用本仓库 `data/777/packets.json`
+> （`clientbound.play/commands` = 16 = `0x10`）+ minecraft.wiki 777 Play 表同值
+> 交叉确认（不猜号）；Pumpkin `packet.rs` 的 `COMMANDS` 与
+> `commands.rs`（flags/children/redirect/name/parser/suggestions 分支、
+> brigadier parser props）待联网后重拉复核，已在
+> `play_commands.rs` 模块头标出偏差与残留。wiki 口径：
+> `VarInt 节点数 + 节点数组 + VarInt root`；节点 =
+> `flags u8`（`0x03` type 0 root/1 literal/2 argument；`0x04` 可执行；
+> `0x08` 有 redirect；`0x10` 有 suggestions；保留位须 0）+
+> `VarInt children 数 + VarInt 索引数组` +（有 redirect 时）`VarInt redirect` +
+> （type 1/2 时）`name String` +（type 2 时）`parser String + props` +
+> （有 suggestions 时）`suggestions String`。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | Commands（命令声明） | `16` = `0x10` | VarInt 节点数 + 节点数组 + VarInt root；节点见上；parser 白名单 `brigadier:bool`（无载荷）/`brigadier:string`（VarInt 0 single/1 quotable/2 greedy）/`brigadier:integer`（u8 flags `0x01` 有 min/`0x02` 有 max + 可选 i32 BE）/`float`（f32 BE）/`double`（f64 BE）/`long`（i64 BE）；`minecraft:*` 系未知 parser 整包拒绝；节点数 `1..=256`、children `0..=32`、索引越界/负数/保留位/类型错配整包拒绝 |
+
+数字 bound 口径（wiki `Float/Double/Integer/Long` 固定 BE，不是 VarInt；若 Pumpkin
+真值是 VarInt bound，真机联调以抓包为准，编解码对称，单测锁定当前形）。
+
+服务端（`commands` 开关，库默认关、生产开，既有 e2e 包流不变）：
+Join 序列尾部（配方书之后、天气直补之前，不插既有包序）：给本连接直写一次
+15 节点树（root + 7 literal + 7 argument，gamerule 为 rule → value 两段链；
+字串/整数/布尔全覆盖，字串带 `minecraft:ask_server` 起步）。
+节点由 `mc-commands::BUILTIN_COMMAND_SPECS` 生成（gamemode/weather/time/say/help/op
++ gamerule；顺序固定，exact 数三 pin）。C2S `chat_command`（0x07）执行语义不动
+（play_loop 仍忽略）。真机 `/` 补全目视回归待补跑（§5.76）。
