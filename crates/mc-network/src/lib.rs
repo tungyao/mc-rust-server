@@ -6,6 +6,7 @@ pub mod chunk_view;
 pub mod commands;
 pub mod config;
 pub mod drop_state;
+pub mod equipment;
 pub mod fluid_sync;
 pub mod framing;
 pub mod handshake_route;
@@ -47,6 +48,7 @@ pub use login_route::{
 pub use play_events::PlayEvent;
 pub use player_abilities::{abilities_body, abilities_for_mode, apply_gamemode};
 pub use player_info::{announce_leave_info, gamemode_id, refresh_latency, send_join_player_info, PLAYER_INFO_LATENCY_MS};
+pub use equipment::{broadcast_held_change, broadcast_inv_change, broadcast_single, send_join_equipment};
 pub use recipe_book::{recipe_book_add_body, recipe_book_add_entries, recipe_book_settings_body, slot_display_for_members, RECIPE_BOOK_ENTRY_COUNT};
 pub use player_visibility::{next_player_entity_id, FIRST_PLAYER_ENTITY_ID};
 pub use socket_ecs::{handoff_to_ecs, AcceptedSocket, EcsSocket, SocketEcsRuntime, SocketMode};

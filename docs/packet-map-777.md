@@ -461,3 +461,38 @@ volume/pitch 缺省 1.0；坏名/坏分类/坏坐标/非有限 volume-pitch 400�
 block 系须带 blockstate + dust 系 color/scale 缺省红/1.0；未知 id/未实现 data 型/
 缺 state/count 越界 400；`sent` 记视距内接收者数，空服 200）。
 真机音画目视回归待补跑（§5.77）。
+
+### §19 可见玩家装备同步（P89，最小可用）
+
+> Pumpkin 真源现拉（只读参照，未进仓库）：`set_equipment.rs::CSetEquipment`
+> （26.3 分支，`V_1_16+` 口径：`entity VarInt` + `equipment` 数组，每项 `slot i8` +
+> `ItemStack`；`slot` 低 7 位是槽位，高位 `0x80` 是延续位：非末项置位
+> （`slot | -128`），末项清零；读侧 `value & 0x80 == 0` 即末项终止）
+> + `pumpkin-data` 生成表 `packet.rs`（`SET_EQUIPMENT = 104`，别名
+> `ENTITY_EQUIPMENT`）+ 本仓库 `data/777/packets.json`
+> （`clientbound.play/set_equipment = 104`）+ vanilla
+> `ClientboundSetEquipmentPacket`（26.3 `0x68`，`entity + List<Pair<EquipmentSlot,
+> ItemStack>>`，`CONTINUE_MASK = -128`，`shouldContinue ? slot | -128 : slot`）+
+> vanilla `EquipmentSlot` 声明顺序（MAINHAND=0/OFFHAND=1/FEET=2/LEGS=3/CHEST=4/
+> HEAD=5/BODY=6/SADDLE=7，26.3 含鞍具共 8 个）+ wiki `Player Inventory`
+> （5-8 = head/chest/legs/feet，45 = offhand）三方确认，不猜号。
+> Slot 复用已有容器 Slot 写器（`play_entity::Slot`：count/item/组分数 +
+> potion_contents 组分 53 真载荷，P77/P83 口径）。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | SetEquipment（可见装备） | `104` = `0x68` | entity VarInt + 至少 1 项 `(slot byte, Slot)`；`slot byte = slot \| (has_next ? 0x80 : 0x00)`（Pumpkin `slot \| -128` 同口径）；Slot 见背包/实体元数据；未知槽位（`>=8`）/空数组/截断/末项后多余字节一律整包拒绝 |
+
+槽位（vanilla `EquipmentSlot` 声明顺序即值）：`0 MainHand`（选中快捷栏）/
+`1 OffHand`（背包 45）/ `2 Boots`（背包 8）/ `3 Leggings`（背包 7）/
+`4 Chestplate`（背包 6）/ `5 Helmet`（背包 5）/ `6 Body` / `7 Saddle`
+（后两者无背包槽位，仅协议保留可解；本服玩家只用前 6 个）。
+
+服务端（`equipment` 开关，库默认关、生产开，既有 e2e 包流不变）：
+换主手（C2S `0x36` 切 `selected` 后）→ 主手单项包视距扇出（含空清零）；
+穿脱盔甲/副手（窗口 0 点击改背包 5/6/7/8/45 或选中槽内容后）→ 变更槽单项包
+视距扇出（含空清零；合成/主包等非装备槽不变零包）；Join 尾部（P86 记分板
+之后、P82 能力之前）新老人互补：新人收视距内旧人当前装备（每人一个多项包，
+只含非空槽，全空零包），旧人收新人当前装备（一个多项包视距扇出，全空零包）；
+entity=对外 id（`player_visibility` 的 `next_player_entity_id`），item=真实 Slot
+快照（含数量/组分）。`BODY`/`SADDLE` 无生产发送方。真机第三人称目视回归待补跑（§5.78）。

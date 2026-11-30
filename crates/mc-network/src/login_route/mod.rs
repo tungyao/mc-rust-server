@@ -1470,11 +1470,22 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             }
             Ok((id, payload)) if id == packets::PLAY_SET_HELD_ITEM_C2S_ID => {
                 // P18 切手持：Short BE 0..=8 → 背包 selected；越界/截断只忽略不断线。
+                // P89：切主手后向视距内其它连接下发 SetEquipment(0x68, 主手单项)；
+                // 开关默认关，旧包流不变；空手照发（清零）。
                 match packets::decode_set_held_item_c2s(&payload) {
                     Ok((slot, _)) => {
                         if let Some(ds) = &opts.drops {
                             ds.with_inventory(opts.conn_id, |inv| inv.set_selected(slot));
                             debug!("play uuid={} held slot={slot}", profile.uuid);
+                            if opts.equipment {
+                                if let Some(hub) = &opts.hub {
+                                    crate::equipment::broadcast_held_change(
+                                        hub,
+                                        ds,
+                                        opts.conn_id,
+                                    );
+                                }
+                            }
                         }
                     }
                     Err(e) => debug!("play uuid={} bad set_held_item: {e}", profile.uuid),
@@ -1494,6 +1505,25 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 // 光标非空时原版无操作，只全量同步回滚预测）。
                 match packets::decode_container_click(&payload) {
                     Ok((click, _)) => {
+                        // P89：窗口 0 装备快照（穿脱盔甲/副手/主手内容变更即扇出）；
+                        // 开关默认关，旧包流不变；其它窗口不快照、不扇出。
+                        let equip_before = if opts.equipment
+                            && click.container_id == packets::PLAYER_INVENTORY_WINDOW_ID
+                        {
+                            opts.drops.as_ref().and_then(|ds| {
+                                ds.with_inventory(opts.conn_id, |inv| {
+                                    let held_idx = inv.selected_slot_index();
+                                    let mut v = Vec::with_capacity(6);
+                                    v.push((held_idx, inv.protocol_slot(held_idx)));
+                                    for &idx in &[5usize, 6, 7, 8, 45] {
+                                        v.push((idx, inv.protocol_slot(idx)));
+                                    }
+                                    v
+                                })
+                            })
+                        } else {
+                            None
+                        };
                         // P60: non-drag clicks reset this conn's drag paint state
                         // (vanilla resets quick-craft on any other click; both windows share it).
                         if click.click_type != packets::CLICK_QUICK_CRAFT {
@@ -1926,6 +1956,35 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             if let Err(e) = send_full_inventory(stream, opts, ds).await {
                                 debug!("play uuid={} click sync failed ({e}), closing", profile.uuid);
                                 break;
+                            }
+                            // P89：窗口 0 穿脱盔甲/副手/主手内容变更即视距扇出
+                            //（单槽单包，含空清零；开关默认关，旧包流不变）。
+                            if let Some(before) = equip_before {
+                                if let Some(hub) = &opts.hub {
+                                    let after_opt = ds.with_inventory(opts.conn_id, |inv| {
+                                        let held_idx = inv.selected_slot_index();
+                                        let mut v = Vec::with_capacity(6);
+                                        v.push((held_idx, inv.protocol_slot(held_idx)));
+                                        for &idx in &[5usize, 6, 7, 8, 45] {
+                                            v.push((idx, inv.protocol_slot(idx)));
+                                        }
+                                        v
+                                    });
+                                    if let Some(after) = after_opt {
+                                        for ((idx_b, slot_b), (idx_a, slot_a)) in
+                                            before.into_iter().zip(after.into_iter())
+                                        {
+                                            if idx_b != idx_a || slot_b != slot_a {
+                                                crate::equipment::broadcast_inv_change(
+                                                    hub,
+                                                    ds,
+                                                    opts.conn_id,
+                                                    idx_a,
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             ds.save_inventory(opts.conn_id, &conn_user);
                         }

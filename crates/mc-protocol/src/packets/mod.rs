@@ -20,6 +20,7 @@ pub mod play_chunk;
 pub mod play_commands;
 pub mod play_effects;
 pub mod play_entity;
+pub mod play_equipment;
 pub mod play_info;
 pub mod play_login;
 pub mod play_recipe_book;
@@ -94,6 +95,7 @@ pub use play_chunk::*;
 pub use play_commands::*;
 pub use play_effects::*;
 pub use play_entity::*;
+pub use play_equipment::*;
 pub use play_info::*;
 pub use play_login::*;
 pub use play_recipe_book::*;
@@ -166,6 +168,7 @@ mod registry_id_tests {
             (super::PLAY_SOUND_EFFECT_S2C_ID, "clientbound.play", "sound"),
             (super::PLAY_LEVEL_EVENT_S2C_ID, "clientbound.play", "level_event"),
             (super::PLAY_LEVEL_PARTICLES_S2C_ID, "clientbound.play", "level_particles"),
+            (super::PLAY_SET_EQUIPMENT_S2C_ID, "clientbound.play", "set_equipment"),
             (super::PLAY_LOGIN_PLAY_ID, "clientbound.play", "login"),
             (super::PLAY_PLAYER_POSITION_SYNC_ID, "clientbound.play", "player_position"),
             (super::PLAY_KEEPALIVE_S2C_ID, "clientbound.play", "keep_alive"),

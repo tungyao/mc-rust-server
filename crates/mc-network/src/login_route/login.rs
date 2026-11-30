@@ -80,6 +80,9 @@ pub struct PlayOptions {
     /// 进服/重生 SoundEffect 一次；后台手动触发）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub sound_particles: bool,
+    /// P89 可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 新老人互补）开关：
+    /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
+    pub equipment: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -124,6 +127,7 @@ impl PlayOptions {
             recipe_book: false,
             commands: false,
             sound_particles: false,
+            equipment: false,
         }
     }
 
@@ -237,6 +241,12 @@ impl PlayOptions {
     /// P88：打开音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音；默认关闭）。
     pub fn with_sound_particles(mut self, enabled: bool) -> Self {
         self.sound_particles = enabled;
+        self
+    }
+
+    /// P89：打开可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 互补；默认关闭）。
+    pub fn with_equipment(mut self, enabled: bool) -> Self {
+        self.equipment = enabled;
         self
     }
 
@@ -661,6 +671,14 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.scoreboard {
         if let Some(hub) = &opts.hub {
             hub.send_join_scoreboard(opts.conn_id);
+        }
+    }
+    // P89：可见装备 Join 互补（P86 记分板之后、P82 能力之前，不插既有包序；开关默认关）：
+    // 新人收视距内旧人当前装备（每人一个多项包，只含非空槽），旧人收新人当前装备
+    // （一个多项包视距扇出）；全空零包。entity=对外 id，item=真实 Slot 快照。
+    if opts.equipment {
+        if let (Some(hub), Some(drops)) = (&opts.hub, &opts.drops) {
+            crate::equipment::send_join_equipment(hub, drops, opts.conn_id);
         }
     }
     // P82：能力同步 0x41（Join 序列尾部，P81 0x47 之后、天气直补之前）：

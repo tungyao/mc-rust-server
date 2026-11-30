@@ -81,6 +81,9 @@ pub struct NetConfig {
     /// 进服/重生 SoundEffect 一次；后台手动触发）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub sound_particles: bool,
+    /// P89 可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 新老人互补）开关；
+    /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub equipment: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
@@ -137,6 +140,7 @@ impl Default for NetConfig {
             recipe_book: false,
             commands: false,
             sound_particles: false,
+            equipment: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -185,6 +189,7 @@ impl NetConfig {
             recipe_book: false,
             commands: false,
             sound_particles: false,
+            equipment: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -332,6 +337,12 @@ impl NetConfig {
         self
     }
 
+    /// P89：开启可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 互补）。
+    pub fn with_equipment(mut self, enabled: bool) -> Self {
+        self.equipment = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -423,6 +434,7 @@ mod tests {
         assert!(!cfg.player_abilities, "P82 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.recipe_book, "P83 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.sound_particles, "P88 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.equipment, "P89 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.scoreboard && !cfg.award_stats, "P86 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.commands, "P87 must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
@@ -462,6 +474,10 @@ mod tests {
         assert!(cfg.sound_particles);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).sound_particles);
         assert!(!NetConfig::default().sound_particles, "P88 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_equipment(true);
+        assert!(cfg.equipment);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).equipment);
+        assert!(!NetConfig::default().equipment, "P89 must be opt-in to preserve legacy packet streams");
     }
 
     #[test]

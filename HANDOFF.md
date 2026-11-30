@@ -2474,6 +2474,61 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   SoundEvent registry 发送（服务端恒内联）；`SoundCategory::Ui` 显示名沿 Pumpkin
   复数形；爆炸生产调用方（无 TNT 点燃/苦艾系统）；p89 todo 未动。
 
+### 5.78 P89 可见玩家装备同步实包（SetEquipment 0x68，关闭 P84–P89 队列收尾）
+
+> Pumpkin 真源现拉（只读参照，未进仓库）：`set_equipment.rs::CSetEquipment`
+> （26.3 分支，`V_1_16+` 口径：`entity VarInt` + `equipment` 数组，每项 `slot i8` +
+> `ItemStack`；`slot` 低 7 位是槽位、高位 `0x80` 是延续位：非末项置位
+> （`slot | -128`），末项清零；读侧 `value & 0x80 == 0` 即终止，空数组无终止字节
+> 必截断）+ `pumpkin-data` 生成表 `packet.rs`（`SET_EQUIPMENT = 104`，别名
+> `ENTITY_EQUIPMENT`）+ 本仓库 `data/777/packets.json`
+> （`clientbound.play/set_equipment = 104`）+ vanilla
+> `ClientboundSetEquipmentPacket`（26.3 `0x68`，`entity + List<Pair<EquipmentSlot,
+> ItemStack>>`，`CONTINUE_MASK = -128`）+ vanilla `EquipmentSlot` 声明顺序
+> （MAINHAND=0/OFFHAND=1/FEET=2/LEGS=3/CHEST=4/HEAD=5/BODY=6/SADDLE=7）+
+> wiki `Player Inventory`（5-8 = head/chest/legs/feet，45 = offhand）三方确认，不猜号。
+> Slot 复用已有容器 Slot 写器（`play_entity::Slot`：count/item/组分数 +
+> potion_contents 组分 53 真载荷，P77/P83 口径）。
+
+- 协议（`play_equipment.rs` 新文件 + `mod.rs` 注册/包号漂移测试）：
+  `EquipmentSlot` 0..=7（`>=8` 整包拒绝）+ `SetEquipment{entity, entries}`（单槽/
+  多项同编解码；首项起逐项 `slot | (has_next ? 0x80 : 0)`，Pumpkin `slot | -128`
+  同口径）+ `encode_set_equipment_packet` 组帧；解码至少 1 项，未知槽位/空数组/
+  截断/末项后多余字节（延续位提前清零的畸形）/超长延续（>8 项防 OOM）一律
+  `UnexpectedEof` 整包拒绝。背包 5/6/7/8/45 → HEAD/CHEST/LEGS/FEET/OFFHAND
+  映射按 wiki 双确认（`equipment.rs::inv_slot_to_equipment` 单测锁定）。
+- 服务端（`equipment.rs` 新文件 + `config.rs`/`handshake_route.rs`/`login.rs`/
+  `mod.rs` 落点 + `main.rs` 生产开；`equipment` 开关库默认关）：
+  换主手（C2S `0x36` 切 `selected` 后主手单项包视距扇出，含空清零）；
+  穿脱盔甲/副手（窗口 0 点击前后快照 6 槽，变更槽单槽单包视距扇出，含空清零；
+  合成/主包等非装备槽不变零包；Q 扔/放置改主手内容暂不扇出，最小可用残留）；
+  Join 尾部（P86 记分板之后、P82 能力之前）新老人互补：新人收视距内旧人当前装备
+  （每人一个多项包，只含非空槽，全空零包），旧人收新人当前装备（一个多项包
+  视距扇出，全空零包）；entity=对外 id，item=真实 Slot 快照（含数量/组分）。
+- 单测（协议 6：包号 104/0x68 + 生成表一致；槽位 0..=7 全值 + 8/127 拒绝；
+  主手单项 6B 逐字节 + 组帧 0x68；胸甲+护腿延续位（首 `0x84` 末 `0x03`）+ 空 Slot
+  清零；药水瓶组分往返；截断全拒绝 + 空数组 + 未知槽位 8/127 + 提前终止多余字节 +
+  末项置位无终止 + 超长 9 项全拒绝）+ net 联动 4（盔甲表映射；视距扇出近收远不收 +
+  本人不收；Join 新人收旧人多项包 + 旧人收新人主手 + 空/视距外零包）+ e2e 2
+  （Join 新人收旧人胸甲 + 旧人收新人主手石头；A 切主手 0→1→B 收主手泥土单项、
+  A 本人不收，A 穿胸甲（9→光标→6，拿起不动、落子才扇）→B 收胸甲单项，
+  slot/item 与服务端快照一致）。
+- 验证：`cargo test --workspace --exclude mc-server` 全绿（698 passed / 0 failed =
+  P88 基线 686 + 本轮 12：协议 6 + net 联动 4 + e2e 2；并行 flake 本轮未现）+
+  `cargo test -p mc-server` 全绿（101）+ 6 个 `gen --check` 全一致 +
+  `check_budget.sh` 无新增 WARN（`login_route/mod.rs` 2246 + `crafting.rs` 3462
+  均为 HEAD 历史遗留，本轮新文件 286/290/216 行无 WARN）。本环境无 live 服，
+  真机第三人称目视回归（换主手/穿脱盔甲它机可见、Join 新老人互见）待补跑。
+- 残留：`BODY`/`SADDLE` 无生产发送方（仅解码保留）；Q 扔/放置/拾取改主手内容暂不扇出
+  （仅 `0x36` 切换 + 窗口 0 点击两处触发，后续按需扩展）；其它窗口改背包的 held
+  联动未做；创造槽/换目标/断线无需清装备（RemoveEntities 已清整实体）。
+- P84–P89 队列收尾小结：P84 挖掘动画 0x05 + P85 Tab/队伍 + P86 记分板/统计 +
+  P87 命令声明 + P88 音效粒子 + P89 装备同步共 6 包族全部落地，均为“协议包 +
+  落点 + 单测/e2e + 文档”同口径、开关库默认关生产开、Join 尾部按 P85→P86→P89→
+  P82→P83→P87→P88 顺序不插既有包序；`tasks/p84–p89` 可全关 done，真机目视回归
+  （挖掘裂纹/Tab/记分板/命令补全/音画/第三人称装备）统一待补跑，见
+  `docs/real-machine-checklist.md` 后续补项。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；
