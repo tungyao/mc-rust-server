@@ -436,6 +436,21 @@ pub(crate) async fn apply_block_outcome<S: AsyncRead + AsyncWrite + Unpin>(
                 );
             }
         }
+        // P88：破坏/放置音效粒子（LevelEvent 2001 + block 粒子；开关默认关，
+        // 旧包流不变；本人直写 + 视距扇出，与 BlockUpdate 同口径；回滚不带效果）。
+        if opts.sound_particles && c.new_id != c.old_id {
+            let state =
+                if c.new_id == mc_world::AIR_BLOCK_ID { c.old_id } else { c.new_id } as i32;
+            let lv = crate::sound_particles::break_level_event_body(c.x, c.y, c.z, state);
+            let pt = crate::sound_particles::break_particles_body(c.x, c.y, c.z, state);
+            if let Some(hub) = &opts.hub {
+                let chunk = mc_world::chunk_of_block(c.x, c.z);
+                hub.broadcast(opts.conn_id, chunk, packets::PLAY_LEVEL_EVENT_S2C_ID, &lv);
+                hub.broadcast(opts.conn_id, chunk, packets::PLAY_LEVEL_PARTICLES_S2C_ID, &pt);
+            }
+            write_packet_any(stream, packets::PLAY_LEVEL_EVENT_S2C_ID, &lv, opts.threshold).await?;
+            write_packet_any(stream, packets::PLAY_LEVEL_PARTICLES_S2C_ID, &pt, opts.threshold).await?;
+        }
     }
     let mut ack = Vec::new();
     mc_protocol::write_varint(outcome.sequence, &mut ack);

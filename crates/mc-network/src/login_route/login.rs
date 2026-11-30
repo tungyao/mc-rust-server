@@ -76,6 +76,10 @@ pub struct PlayOptions {
     /// P87 命令声明（Join 直补 Commands 0x10，15 节点；C2S 执行语义不动）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub commands: bool,
+    /// P88 音效/粒子反馈（破坏 LevelEvent 2001 + block 粒子视距扇出；
+    /// 进服/重生 SoundEffect 一次；后台手动触发）开关：
+    /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
+    pub sound_particles: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -119,6 +123,7 @@ impl PlayOptions {
             player_abilities: false,
             recipe_book: false,
             commands: false,
+            sound_particles: false,
         }
     }
 
@@ -226,6 +231,12 @@ impl PlayOptions {
     /// P87：打开命令声明 0x10（Join 直补 15 节点；默认关闭）。
     pub fn with_commands(mut self, enabled: bool) -> Self {
         self.commands = enabled;
+        self
+    }
+
+    /// P88：打开音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音；默认关闭）。
+    pub fn with_sound_particles(mut self, enabled: bool) -> Self {
+        self.sound_particles = enabled;
         self
     }
 
@@ -667,6 +678,11 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.commands {
         send_join_commands(stream, opts).await?;
     }
+    // P88：进服提示音（SoundEffect levelup 一次；命令声明之后、天气直补之前，
+    // 不插既有包序；开关默认关，旧包流不变；只直写本人，不进 hub）。
+    if opts.sound_particles {
+        send_join_sound(stream, opts, spawn).await?;
+    }
     // P79：进服天气补发（Join 序列尾部，P78 公告之后，不插既有包序）：
     // 只在当前非晴时给**本连接**直写 GameEvent（Begin + 双 level），晴天零包
     // （客户端默认即晴），全部既有 e2e 包流一字不变。
@@ -674,6 +690,22 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     play_loop(stream, addr, profile, opts, keepalive_id, view, &world, cache, mutable, outbox).await
 }
 
+/// P88 Join 提示音直补：SoundEffect（levelup 内联，Players 分类）一次，
+/// 给本连接直写（不进 hub 合并队列）。开关默认关（旧包流逐字节不变）。
+async fn send_join_sound<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    spawn: mc_core::BlockPos,
+) -> io::Result<()> {
+    let body = crate::sound_particles::join_sound_body((
+        spawn.0 as f64 + 0.5,
+        spawn.1 as f64,
+        spawn.2 as f64 + 0.5,
+    ));
+    write_packet_any(stream, packets::PLAY_SOUND_EFFECT_S2C_ID, &body, opts.threshold).await?;
+    debug!("play join sound sync conn_id={}", opts.conn_id);
+    Ok(())
+}
 /// P83 Join 配方书直补：Settings（全关）+ Add（replace=true 全量 1185），
 /// P87 Join 命令声明直补：15 节点 Commands（0x10），内容静态，所有人相同。
 async fn send_join_commands<S: AsyncRead + AsyncWrite + Unpin>(

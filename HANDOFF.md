@@ -2414,6 +2414,66 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   （0x0F）按需补全包不做；Pumpkin 真值待联网复核（包号/props bound 编码）；
   p88–p89 todo 未动。
 
+### 5.77 P88 音效粒子反馈实包（SoundEffect 0x77 + LevelEvent 0x2F + LevelParticles 0x30）
+
+> Pumpkin 真源现拉（只读参照，未进仓库）：`sound_effect.rs::CSoundEffect`
+> （26.3 分支：IdOr + category VarInt + pos i32×3 BE + volume/pitch f32 + seed i64）
+> + `level_event.rs::CLevelEvent` / `worldevent.rs::CWorldEvent`（同布局：
+> event i32 BE + BlockPos + data i32 BE + 距离无关 bool）
+> + `particle.rs::CParticle`（26.3 分支：particle_id VarInt 在前 + data 变长 +
+> 双 bool + pos/offset/speed + count VarInt + randomization VarInt）
+> + `pumpkin-data` 生成表（`SOUND`=119/`LEVEL_EVENT`=47/`LEVEL_PARTICLES`=48）
+> + 本仓库 `data/777/packets.json` 同值 + minecraft.wiki 777 Play 表
+> （0x77/0x2F/0x30）+ wiki `World Event` 表（2001 破坏/1023 wither）+
+> wiki `Particles` 表（block 系/blockstate·dust/transition）三方确认，不猜字节。
+> 爆炸无专用 LevelEvent（真爆炸走 `Explode` 0x24，残留不做），爆炸落点用
+> 1023（wither 占位）+ global=true，偏差已标。
+
+- 协议（`play_effects.rs` 新文件 + `mod.rs` 注册/三包号漂移测试）：
+  SoundEffect（Direct 内联 `String+bool+可选 f32` / Registry `id+1`，category
+  0..=10，pos ×8 定点一次缩放）+ LevelEvent（event/pos/data/global，
+  2001 破坏 + 1023 爆炸占位常量）+ LevelParticles（id + 按 type 变长 data +
+  双 bool + pos/offset/三轴 speed（Pumpkin 单值复制）+ count VarInt +
+  randomization 0..=2；block 系 5 种 VarInt state / dust Int+Float /
+  transition Int+Int+Float / 其余 0..=127 非 data 型直通 / 未实现 data 型
+  13 种 + 越界 id 整包拒绝）。
+- 服务端（`sound_particles.rs` 新文件 + `config.rs`/`login.rs`/`handshake_route.rs`/
+  `block_edit.rs`/`mod.rs` 落点 + `main.rs` 生产开；`sound_particles` 开关库默认关）：
+  破坏/放置（实际落子且 `old != new`）→ LevelEvent 2001（data 取旧/新 state，
+  global=false）+ block 粒子（同 state，方块中心，30 粒预设），本人直写 + 视距扇出
+  （0x08 同口径，回滚不带）；爆炸 `broadcast_explosion`（1023 全服 broadcast_all，
+  暂无生产调用方，供未来/TNT）；进服/重生（传送仅此两处）→ SoundEffect levelup
+  一次（Players/1.0/1.0/seed 0，直写本人）；Join 序列尾部（命令声明之后、天气直补
+  之前）；重生在回血成功后、掉落重生前。
+  后台（`admin_effects.rs` 新文件 + `admin.rs` 路由 + `lib.rs`/`main.rs` 注册）：
+  `POST /api/effects/sound`（名或数字 id + category 缺省 7 + 必选 xyz + volume/pitch
+  缺省 1.0）/ `POST /api/effects/particles`（数字 id + 必选 xyz + count 缺省 10 +
+  block 系须带 state + dust 缺省红/1.0），按方块视距扇出，`sent` 记接收者数，
+  400 口径与 P85/P86 同形，空服 200；走 hub 直发，不受 net 开关影响。
+- 单测（协议 10：三包号 119/47/48 + 生成表一致；LevelEvent 17B 逐字节 + framed
+  0x2F + 爆炸占位尾 5B + 截断/坏 bool/负坐标往返；SoundEffect Direct 63B 逐字节
+  + 定点一次缩放 + framed 0x77 + Registry 逐字节 + range + category 越界/负数/
+  负 id/超 u16；category 0..=10 全值 + 11/负数拒绝；Particles block 54B 逐字节 +
+  framed 0x30 + dust 61B 逐字节 + transition/None roundtrip + 截断全拒绝 +
+  未知 id/未实现 12 种/负 state/截断 dust/负 count/坏 rand/坏 bool 全拒绝）
+  + net 联动 6（进服/重生包体 shape + 定点；破坏/爆炸包体 shape + 中心；
+  视距扇出近收远不收 + 本人不收 + 放置取新 + 无变化零包；爆炸全服扇出；
+  sound/particles `make_*` 400 口径各 7/6 项）+ e2e 3（进服收 levelup 0x77
+  可解；破坏一方草→本人 BlockUpdate+效果+Ack、视者收 2001（pos 一致、data=草）
+  + block 粒子（同 state、方块中心）、远端 700ms 无 0x2F/0x30；放置→视者收
+  2001（data=新石头）+ 同 state 粒子）+ admin handler 1（400×10 项 + 空服 200 +
+  近收远不收 + sent=1 + 包体可解）+ 路由冒烟 1 + admin 真链路 1（真服真面板：
+  手动音效→客户端收 0x77 可解 + 手动粒子→收 0x30 可解 + 未知粒子 400）。
+- 验证：`cargo test --workspace --exclude mc-server` 全绿（686 passed / 0 failed；
+  并行 flake 本轮未现）+ `cargo test -p mc-server` 全绿（101 = 96 + 5：
+  handler×2 + 冒烟×2 + 真链路×1）+ 6 个 `gen --check` 全一致 +
+  `check_budget.sh` 无新增 WARN（2 处均为 HEAD 历史遗留；`admin.rs` 冒烟测试已
+  移入 `admin_effects.rs` 避免新 WARN）。本环境无 live 服，真机音画目视回归
+  （破坏粒子+破坏音/进服提示音/后台手动音效粒子）待补跑。
+- 残留：`Explode` 0x24（knockback/粒子池）；item/vibration/trail 等复杂粒子 data；
+  SoundEvent registry 发送（服务端恒内联）；`SoundCategory::Ui` 显示名沿 Pumpkin
+  复数形；爆炸生产调用方（无 TNT 点燃/苦艾系统）；p89 todo 未动。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

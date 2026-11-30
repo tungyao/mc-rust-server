@@ -403,3 +403,61 @@ Join 序列尾部（配方书之后、天气直补之前，不插既有包序）
 节点由 `mc-commands::BUILTIN_COMMAND_SPECS` 生成（gamemode/weather/time/say/help/op
 + gamerule；顺序固定，exact 数三 pin）。C2S `chat_command`（0x07）执行语义不动
 （play_loop 仍忽略）。真机 `/` 补全目视回归待补跑（§5.76）。
+
+### §18 音效粒子反馈（P88，最小可用）
+
+> Pumpkin 真源现拉（只读参照，未进仓库）：`sound_effect.rs::CSoundEffect`
+> （26.3 分支：`IdOr<SoundEvent>` + category VarInt + pos i32×3 BE（×8 定点，
+> `new` 内一次缩放）+ volume/f32 + pitch/f32 + seed/i64）
+> + `level_event.rs::CLevelEvent` / `worldevent.rs::CWorldEvent`（同布局：
+> event i32 BE + BlockPos + data i32 BE + 距离无关 bool）
+> + `particle.rs::CParticle`（26.3 分支：particle_id VarInt 在前 + data 按 type
+> 变长（无长度前缀）+ important/force 双 bool + pos f64×3 + offset f32×3 +
+> speed f32×3（单 `max_speed` 复制三份）+ count VarInt + randomization VarInt）
+> + `pumpkin-data` 生成表 `packet.rs`（`SOUND`=119/`LEVEL_EVENT`=47/
+> `LEVEL_PARTICLES`=48；别名 `SOUND_EFFECT`/`EFFECT`/`PARTICLE`）
+> + 本仓库 `data/777/packets.json`（`clientbound.play/sound`=119/
+> `level_event`=47/`level_particles`=48）+ minecraft.wiki 777 Play 表
+> （`sound` 0x77/`level_event` 0x2F/`level_particles` 0x30）+
+> wiki `World Event` 事件表（2001 方块破坏/1023 wither 生成）+
+> wiki `Particles` 数据表（block 系 VarInt blockstate / dust Int+Float /
+> dust_transition Int+Int+Float / 余下见下）三方确认，不猜号。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | SoundEffect（音效） | `119` = `0x77` | IdOr SoundEvent（VarInt：0 → 直接内联 `String name + bool has_range + 可选 f32 range`；否则 `id+1` = 注册表 id）+ category VarInt（`0..=10`，Pumpkin 顺序 Master=0..=Ui=10；越界整包拒绝）+ pos i32 BE ×3（×8 定点）+ volume f32 BE + pitch f32 BE + seed i64 BE |
+| S2C | LevelEvent（世界事件） | `47` = `0x2F` | event i32 BE + BlockPos packed i64 BE（与 0x08 同 helper）+ data i32 BE + 距离无关 bool（非 0/1 拒绝） |
+| S2C | LevelParticles（粒子） | `48` = `0x30` | particle_id VarInt + data 按 type 变长（下表）+ 双 bool（override/always）+ pos f64 BE ×3 + offset f32 BE ×3 + speed f32 BE ×3 + count VarInt（负数拒绝）+ randomization VarInt（0/1/2，越界拒绝） |
+
+粒子 data 分支（wiki 26.2 版 `Particles` 页；无长度前缀，长度由 type 隐含）：
+
+| 粒子 id | data（本服） |
+|---|---|
+| `1 block` / `2 block_marker` / `36 falling_dust` / `121 dust_pillar` / `125 block_crumble` | VarInt blockstate（全局 palette id；负数拒绝） |
+| `21 dust` | Int color（0xRRGGBB）+ Float scale |
+| `22 dust_color_transition` | Int from + Int to + Float scale |
+| 其余 `0..=127` 非 data 型（如 `69 poof`） | 零字节，直通 |
+| data 型但本服未实现（geyser `7..=10` / `15 dragon_breath` / `23 effect` / `28 entity_effect` / `46 tinted_leaves` / `48 sculk_charge` / `52 flash` / `56 instant_effect` / `57 item`（Slot）/ `58 vibration` / `59 trail` / `115 shriek`） | 整包拒绝（残留，需注册表/Slot/振动源等复杂载荷） |
+| 越界（`<0` / `>127`，Pumpkin `from_id` 上界 `SulfurCubeGoo`=127） | 整包拒绝（无法定界 data） |
+
+`SoundCategory` 口径（Pumpkin 声明顺序即值）：Master 0 / Music 1 / Records 2 /
+Weather 3 / Blocks 4 / Hostile 5 / Neutral 6 / Players 7 / Ambient 8 / Voice 9 /
+Ui 10（wiki 旧表单数 record/block/player 同值，Ui 为 26.x 新增）。
+
+服务端（`sound_particles` 开关，库默认关、生产开，既有 e2e 包流不变）：
+破坏/放置（`apply_block_outcome` 实际落子时，`old != new` 才发，回滚不带）→
+LevelEvent 2001（data = 旧 blockstate（破坏）/ 新 blockstate（放置），global=false）
++ LevelParticles `block`（同 blockstate，方块中心，30 粒固定预设）——本人直写 +
+视距扇出（与 0x08 同口径）；2001 客户端自带破坏粒子+破坏音，本组为强调。
+爆炸（本服无爆炸系统-TNT 点燃/苦艾）：`broadcast_explosion`（LevelEvent 1023
+wither 占位 + global=true，全服 `broadcast_all`，与天气同口径；真爆炸走
+`Explode` 0x24，残留不做）。
+进服/重生（传送路径只有 Join 首发与重生回城两处）：SoundEffect 一次
+（`entity.player.levelup` 内联，Players 分类，音量/音高 1.0，seed 0，直写本人，
+不进 hub）。
+后台：`POST /api/effects/sound`（sound 名或数字 id + category 缺省 7 + 必选 x/y/z +
+volume/pitch 缺省 1.0；坏名/坏分类/坏坐标/非有限 volume-pitch 400）/
+`POST /api/effects/particles`（particle 数字 id + 必选 x/y/z + count 缺省 10 +
+block 系须带 blockstate + dust 系 color/scale 缺省红/1.0；未知 id/未实现 data 型/
+缺 state/count 越界 400；`sent` 记视距内接收者数，空服 200）。
+真机音画目视回归待补跑（§5.77）。

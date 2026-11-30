@@ -17,6 +17,7 @@ pub mod player_visibility;
 pub mod recipe_book;
 pub mod scoreboard;
 pub mod socket_ecs;
+pub mod sound_particles;
 pub mod status_route;
 pub mod tab_team;
 mod timer_spec;
@@ -56,6 +57,12 @@ pub use tab_team::{
 };
 pub use scoreboard::{
     DisplayView, ObjectiveView, ScoreEntry, ScoreView, ScoreboardOpError, ScoreboardState,
+};
+pub use sound_particles::{
+    EffectOpError, ANNOUNCE_PITCH, ANNOUNCE_SEED, ANNOUNCE_SOUND_CATEGORY, ANNOUNCE_VOLUME,
+    BREAK_PARTICLE_COUNT, BREAK_PARTICLE_SPREAD, BREAK_PARTICLE_SPEED, EFFECT_PARTICLE_COUNT_MAX,
+    EFFECT_PARTICLE_COUNT_MIN, EFFECT_POS_LIMIT, EFFECT_SOUND_NAME_LIMIT, JOIN_SOUND_NAME,
+    RESPAWN_SOUND_NAME,
 };
 
 use crossbeam_channel::Sender;

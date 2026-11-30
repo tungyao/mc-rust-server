@@ -2087,6 +2087,23 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     debug!("play uuid={} respawn health failed ({e}), closing", profile.uuid);
                                     break;
                                 }
+                                // P88：重生提示音（SoundEffect levelup 一次；开关默认关，
+                                // 旧包流不变；直写本人，与 Join 同音；传送路径只有此处）。
+                                if opts.sound_particles {
+                                    let body =
+                                        crate::sound_particles::respawn_sound_body(spawn_f);
+                                    if let Err(e) = write_packet_any(
+                                        stream,
+                                        packets::PLAY_SOUND_EFFECT_S2C_ID,
+                                        &body,
+                                        threshold,
+                                    )
+                                    .await
+                                    {
+                                        debug!("play uuid={} respawn sound failed ({e}), closing", profile.uuid);
+                                        break;
+                                    }
+                                }
                                 // 4. 掉落实体经 hub 广播（自己+视者；loop 尾 drain_outbox 排空，
                                 // 天然排在区块/位置包之后）。
                                 ds.respawn_spawn_drops(

@@ -1,6 +1,7 @@
 //! mc-server: Bevy App组装 + 50ms主循环，只兼容26.3/777
 //! 模块：config/resources/systems/net_thread/play/movement/persist/admin
 mod admin;
+mod admin_effects;
 mod admin_items;
 mod admin_scoreboard;
 mod admin_tab;
@@ -178,6 +179,9 @@ fn main() {
         .with_recipe_book(true)
         // P87：生产入口开启命令声明（Join 直补 Commands 0x10；旧 e2e 默认关闭）。
         .with_commands(true)
+        // P88：生产入口开启音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音；
+        // 后台手动触发；旧 e2e 默认关闭）。
+        .with_sound_particles(true)
         // P47：生产入口开启挖掘进度 0x05 广播（旧 e2e 默认关闭，包流不变）。
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。

@@ -1210,6 +1210,10 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("POST", "/api/teams") => crate::admin_tab::handle_teams_post(state, &req.body),
         ("POST", "/api/teams/members") => crate::admin_tab::handle_team_members_post(state, &req.body),
         ("GET", "/api/scoreboard") => crate::admin_scoreboard::handle_scoreboard_get(state),
+        ("POST", "/api/effects/sound") => crate::admin_effects::handle_effects_sound_post(state, &req.body),
+        ("POST", "/api/effects/particles") => {
+            crate::admin_effects::handle_effects_particles_post(state, &req.body)
+        }
         ("POST", "/api/scoreboard/objectives") => crate::admin_scoreboard::handle_objectives_post(state, &req.body),
         ("POST", "/api/scoreboard/objectives/remove") => {
             crate::admin_scoreboard::handle_objectives_remove_post(state, &req.body)
@@ -1480,6 +1484,15 @@ mod tests {
         let r = route(&post("/api/weather", r#"{"weather":"clear"}"#), &empty);
         assert_eq!(r.status, 200);
         assert_eq!(body_json(&r)["delivered"], serde_json::json!([]));
+    }
+
+    /// P88：`/api/effects/sound` + `/api/effects/particles` 路由接线冒烟
+    ///（坏 json 透过路由到 handler 得 400；完整口径见 `admin_effects` 单测）。
+    #[test]
+    fn effects_routes_are_wired() {
+        let st = test_state();
+        assert_eq!(route(&post("/api/effects/sound", "{oops"), &st).status, 400);
+        assert_eq!(route(&post("/api/effects/particles", "{oops"), &st).status, 400);
     }
 
     #[test]

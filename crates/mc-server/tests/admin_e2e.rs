@@ -769,3 +769,75 @@ async fn admin_scoreboard_endpoints_deliver_to_live_client() {
     env.shutdown.store(true, Ordering::SeqCst);
     let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
 }
+
+/// P88：后台音效/粒子端点真链路（真游戏服 + 真管理服）：join 后 POST 手动音效
+/// → 客户端收到 SoundEffect（0x77，可解）；POST 手动粒子 → 收到 LevelParticles
+///（0x30，可解）。boot 的 NetConfig 未开 sound_particles 开关，Join 流干净；
+/// 后台走 hub 直发，不受 net 开关影响（与 P85/P86 同形）。
+#[tokio::test]
+async fn admin_effects_endpoints_deliver_to_live_client() {
+    let env = boot().await;
+    let mut s = join(env.game, "FxPlayer").await;
+    let spawn = mc_world::WorldGen::new(DEFAULT_SEED).spawn_pos();
+
+    // 手动音效（内联名 + 默认分类 Players）：sent=1，本连接收到 0x77。
+    let (st, b) = http(
+        env.admin,
+        "POST",
+        "/api/effects/sound",
+        &format!(
+            r#"{{"sound":"minecraft:entity.player.levelup","x":{},"y":{},"z":{}}}"#,
+            spawn.0 as f64 + 0.5,
+            spawn.1 as f64,
+            spawn.2 as f64 + 0.5
+        ),
+    )
+    .await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(j(&b)["sent"], 1);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_SOUND_EFFECT_S2C_ID);
+    assert_eq!(id, 0x77);
+    let (v, used) = packets::SoundEffect::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!(
+        v.sound,
+        packets::SoundEventRef::Direct {
+            name: "minecraft:entity.player.levelup".into(),
+            fixed_range: None
+        }
+    );
+    assert_eq!(v.category, packets::SoundCategory::Players);
+
+    // 手动粒子（block + blockstate=石头）：收到 0x30，data 回 state。
+    let (st, b) = http(
+        env.admin,
+        "POST",
+        "/api/effects/particles",
+        &format!(
+            r#"{{"particle":1,"blockstate":1,"count":5,"x":{},"y":{},"z":{}}}"#,
+            spawn.0, spawn.1, spawn.2
+        ),
+    )
+    .await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(j(&b)["sent"], 1);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_LEVEL_PARTICLES_S2C_ID);
+    assert_eq!(id, 0x30);
+    let (p, used) = packets::LevelParticles::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!(p.particle_id, packets::PARTICLE_BLOCK);
+    assert_eq!(p.data, packets::ParticleData::BlockState { state: 1 });
+    assert_eq!(p.count, 5);
+
+    // 400 口径：未知粒子 id。
+    let (st, _) =
+        http(env.admin, "POST", "/api/effects/particles", r#"{"particle":999,"x":0,"y":64,"z":0}"#)
+            .await;
+    assert_eq!(st, 400);
+
+    env.drops.stop_global_tick();
+    env.shutdown.store(true, Ordering::SeqCst);
+    let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
+}

@@ -77,6 +77,10 @@ pub struct NetConfig {
     /// P87 命令声明（Join 直补 Commands 0x10，15 节点；C2S 执行语义不动）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub commands: bool,
+    /// P88 音效/粒子反馈（破坏 LevelEvent 2001 + block 粒子视距扇出；
+    /// 进服/重生 SoundEffect 一次；后台手动触发）开关；
+    /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub sound_particles: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
@@ -132,6 +136,7 @@ impl Default for NetConfig {
             player_abilities: false,
             recipe_book: false,
             commands: false,
+            sound_particles: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -179,6 +184,7 @@ impl NetConfig {
             player_abilities: false,
             recipe_book: false,
             commands: false,
+            sound_particles: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -320,6 +326,12 @@ impl NetConfig {
         self
     }
 
+    /// P88：开启音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音）。
+    pub fn with_sound_particles(mut self, enabled: bool) -> Self {
+        self.sound_particles = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -410,6 +422,7 @@ mod tests {
         assert!(!cfg.player_info, "P81 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.player_abilities, "P82 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.recipe_book, "P83 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.sound_particles, "P88 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.scoreboard && !cfg.award_stats, "P86 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.commands, "P87 must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
@@ -445,6 +458,10 @@ mod tests {
         assert!(cfg.commands);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).commands);
         assert!(!NetConfig::default().commands, "P87 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_sound_particles(true);
+        assert!(cfg.sound_particles);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).sound_particles);
+        assert!(!NetConfig::default().sound_particles, "P88 must be opt-in to preserve legacy packet streams");
     }
 
     #[test]
