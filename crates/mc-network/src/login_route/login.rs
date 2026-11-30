@@ -61,6 +61,12 @@ pub struct PlayOptions {
     /// P85 玩家队伍（0x6F；Join 补齐 Create + 默认队吸纳 AddPlayers，退服 RemovePlayers；
     /// 后台建队/加减员广播）开关；默认关闭，生产入口显式打开。
     pub player_team: bool,
+    /// P86 记分板（0x6C/0x70/0x64；Join 补齐 objectives/scores/displays；后台建榜设分）开关；
+    /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
+    pub scoreboard: bool,
+    /// P86 统计同步（0x03 AwardStats；挖掘/死亡等计数器变化时给本人 unicast）开关；
+    /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
+    pub award_stats: bool,
     /// P82 能力同步 0x41（Join 按当前模式直补 + `/api/gamemode` 联动真发）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub player_abilities: bool,
@@ -105,6 +111,8 @@ impl PlayOptions {
             player_info: false,
             tab_list: false,
             player_team: false,
+            scoreboard: false,
+            award_stats: false,
             player_abilities: false,
             recipe_book: false,
         }
@@ -184,6 +192,18 @@ impl PlayOptions {
     /// P85：打开玩家队伍（0x6F，需同时带 `hub`）；默认关闭。
     pub fn with_player_team(mut self, enabled: bool) -> Self {
         self.player_team = enabled;
+        self
+    }
+
+    /// P86：打开记分板（0x6C/0x70/0x64，需同时带 `hub`）；默认关闭。
+    pub fn with_scoreboard(mut self, enabled: bool) -> Self {
+        self.scoreboard = enabled;
+        self
+    }
+
+    /// P86：打开统计同步（0x03 AwardStats，需同时带 `hub`）；默认关闭。
+    pub fn with_award_stats(mut self, enabled: bool) -> Self {
+        self.award_stats = enabled;
         self
     }
 
@@ -612,6 +632,14 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.player_team {
         if let Some(hub) = &opts.hub {
             hub.send_join_teams(opts.conn_id, &profile.username);
+        }
+    }
+    // P86：记分板 Join 补齐（P85 队伍之后、P82 能力之前，不插既有包序；开关默认关）：
+    // 既有 objectives/scores/displays 只 unicast 给新人（按名/(榜,人)/槽排序），
+    // 空记分板零包。AwardStats 不补（事件驱动）。
+    if opts.scoreboard {
+        if let Some(hub) = &opts.hub {
+            hub.send_join_scoreboard(opts.conn_id);
         }
     }
     // P82：能力同步 0x41（Join 序列尾部，P81 0x47 之后、天气直补之前）：

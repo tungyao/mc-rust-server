@@ -21,6 +21,7 @@ pub mod play_entity;
 pub mod play_info;
 pub mod play_login;
 pub mod play_recipe_book;
+pub mod play_scoreboard;
 pub mod play_sync;
 pub mod play_tab;
 pub mod status;
@@ -92,6 +93,7 @@ pub use play_entity::*;
 pub use play_info::*;
 pub use play_login::*;
 pub use play_recipe_book::*;
+pub use play_scoreboard::*;
 pub use play_sync::*;
 pub use play_tab::*;
 pub use status::*;
@@ -152,6 +154,10 @@ mod registry_id_tests {
             (super::PLAY_RECIPE_BOOK_ADD_S2C_ID, "clientbound.play", "recipe_book_add"),
             (super::PLAY_RECIPE_BOOK_REMOVE_S2C_ID, "clientbound.play", "recipe_book_remove"),
             (super::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, "clientbound.play", "recipe_book_settings"),
+            (super::PLAY_SET_OBJECTIVE_S2C_ID, "clientbound.play", "set_objective"),
+            (super::PLAY_SET_SCORE_S2C_ID, "clientbound.play", "set_score"),
+            (super::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID, "clientbound.play", "set_display_objective"),
+            (super::PLAY_AWARD_STATS_S2C_ID, "clientbound.play", "award_stats"),
             (super::PLAY_LOGIN_PLAY_ID, "clientbound.play", "login"),
             (super::PLAY_PLAYER_POSITION_SYNC_ID, "clientbound.play", "player_position"),
             (super::PLAY_KEEPALIVE_S2C_ID, "clientbound.play", "keep_alive"),

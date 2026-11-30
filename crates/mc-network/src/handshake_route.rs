@@ -61,6 +61,8 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 player_info: config.player_info,
                 tab_list: config.tab_list,
                 player_team: config.player_team,
+                scoreboard: config.scoreboard,
+                award_stats: config.award_stats,
                 player_abilities: config.player_abilities,
                 recipe_book: config.recipe_book,
             };

@@ -715,3 +715,57 @@ async fn admin_tab_and_teams_endpoints_deliver_to_live_client() {
     env.shutdown.store(true, Ordering::SeqCst);
     let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
 }
+
+/// P86：后台记分板端点真链路（真游戏服 + 真管理服）：join 后 POST 建榜/设槽/设分 → 客户端
+/// 收到 0x6C + 0x64 + 0x70（均可解）；GET 复核终态。boot 的 NetConfig 未开记分板开关，
+/// Join 流干净，join 之后的首批 hub 包即本测试触发的端点广播，顺序确定。
+#[tokio::test]
+async fn admin_scoreboard_endpoints_deliver_to_live_client() {
+    let env = boot().await;
+    let mut s = join(env.game, "ScorePlayer").await;
+
+    // 建榜 obj（display Board）→ 客户端收到 Create。
+    let (st, b) = http(env.admin, "POST", "/api/scoreboard/objectives", r#"{"name":"obj","display_name":"Board"}"#).await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(j(&b)["sent"], 1);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_SET_OBJECTIVE_S2C_ID);
+    assert_eq!(id, 0x6C);
+    let (obj, used) = packets::SetObjective::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!(obj.mode, packets::ObjectiveMode::Add);
+    assert_eq!(obj.objective_name, "obj");
+    assert_eq!(obj.info.unwrap().display_name, "Board");
+
+    // 设槽 sidebar → 客户端收到 DisplayObjective（display 上屏可解）。
+    let (st, _) = http(env.admin, "POST", "/api/scoreboard/display", r#"{"slot":1,"objective":"obj"}"#).await;
+    assert_eq!(st, 200);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID);
+    assert_eq!(id, 0x64);
+    let (disp, used) = packets::DisplayObjective::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!((disp.slot, disp.objective_name.as_str()), (1, "obj"));
+
+    // 设分 ScorePlayer=7 → 客户端收到 UpdateScore。
+    let (st, _) = http(env.admin, "POST", "/api/scoreboard/scores", r#"{"objective":"obj","player":"ScorePlayer","value":7}"#).await;
+    assert_eq!(st, 200);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_SET_SCORE_S2C_ID);
+    assert_eq!(id, 0x70);
+    let (sc, used) = packets::UpdateScore::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!((sc.entity_name.as_str(), sc.value), ("ScorePlayer", 7));
+
+    // GET 复核终态。
+    let (st, b) = http(env.admin, "GET", "/api/scoreboard", "").await;
+    assert_eq!(st, 200);
+    assert_eq!(j(&b)["count"], 1);
+    assert_eq!(j(&b)["objectives"][0]["name"], "obj");
+    assert_eq!(j(&b)["objectives"][0]["scores"][0]["value"], 7);
+    assert_eq!(j(&b)["displays"][0]["slot"], 1);
+
+    env.drops.stop_global_tick();
+    env.shutdown.store(true, Ordering::SeqCst);
+    let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
+}

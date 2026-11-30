@@ -1209,6 +1209,13 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("GET", "/api/teams") => crate::admin_tab::handle_teams_get(state),
         ("POST", "/api/teams") => crate::admin_tab::handle_teams_post(state, &req.body),
         ("POST", "/api/teams/members") => crate::admin_tab::handle_team_members_post(state, &req.body),
+        ("GET", "/api/scoreboard") => crate::admin_scoreboard::handle_scoreboard_get(state),
+        ("POST", "/api/scoreboard/objectives") => crate::admin_scoreboard::handle_objectives_post(state, &req.body),
+        ("POST", "/api/scoreboard/objectives/remove") => {
+            crate::admin_scoreboard::handle_objectives_remove_post(state, &req.body)
+        }
+        ("POST", "/api/scoreboard/display") => crate::admin_scoreboard::handle_display_post(state, &req.body),
+        ("POST", "/api/scoreboard/scores") => crate::admin_scoreboard::handle_scores_post(state, &req.body),
         ("GET", "/api/time") => handle_time_get(),
         ("POST", "/api/time") => handle_time_post(state, &req.body),
         ("GET", "/api/weather") => handle_weather_get(),

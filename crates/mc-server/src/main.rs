@@ -2,6 +2,7 @@
 //! 模块：config/resources/systems/net_thread/play/movement/persist/admin
 mod admin;
 mod admin_items;
+mod admin_scoreboard;
 mod admin_tab;
 mod config;
 mod movement;
@@ -168,6 +169,9 @@ fn main() {
         // P85：生产入口开启 Tab 头尾文案（0x7D）与玩家队伍（0x6F；旧 e2e 默认关闭）。
         .with_tab_list(true)
         .with_player_team(true)
+        // P86：生产入口开启记分板（0x6C/0x70/0x64）与统计同步（0x03；旧 e2e 默认关闭）。
+        .with_scoreboard(true)
+        .with_award_stats(true)
         // P82：生产入口开启能力同步 0x41（Join 直补 + gamemode 联动；旧 e2e 默认关闭）。
         .with_player_abilities(true)
         // P83：生产入口开启配方书（Join 直补 Settings 全关 + Add 全量 1185；旧 e2e 默认关闭）。

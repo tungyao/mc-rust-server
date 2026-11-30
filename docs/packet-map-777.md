@@ -327,3 +327,47 @@ AddPlayers（含新人自己，与 P81 同形）。
 （add/remove 广播 Add/RemovePlayers，幂等零包，400 口径同形）。
 断线：先从所有队伍移除并向其它在线广播 RemovePlayers（注销前，逝者不收），
 注销后再重发 Tab（`{online}` 已是最新）。真机 Tab 目视回归待补跑（§5.74）。
+
+### §16 记分板 + 统计（P86，最小可用）
+
+> Pumpkin 真源现拉（只读参照，未进仓库）：`update_objectives.rs`
+> （`objective_name` String + `mode` u8 + 条件体：mode 0/2 才有 display component +
+> render_type VarInt + 可选 number_format；`Mode::{Add,Remove,Update}`=0/1/2，
+> `RenderType::{Integer,Hearts}`=0/1，`NumberFormat::{Blank,Styled,Fixed}`=0/1/2）
+> + `update_score.rs`（`entity_name` + `objective_name` + `value` VarInt +
+> 可选 display component + 可选 number_format，26.3 分支）+
+> `display_objective.rs`（`position` VarInt + `score_name` String，空串清槽；
+> `ScoreboardDisplaySlot` 按 `scoreboard_slot.rs` 生成表顺序 List=0/Sidebar=1/
+> BelowName=2/Team* 3..=18）+ `award_stats.rs`
+> （VarInt 人数 + 每人 `category_id` VarInt + `statistic_id` VarInt + `value`
+> VarInt；`StatisticCategory` 0..=8，见 `statistic.rs` 生成表）+
+> `packet.rs` 生成表（`SET_OBJECTIVE`=108/`SET_SCORE`=112/
+> `SET_DISPLAY_OBJECTIVE`=100/`AWARD_STATS`=3，别名 `SCOREBOARD_OBJECTIVE`/
+> `UPDATE_SCORE`/`DISPLAY_SCOREBOARD`/`STATISTICS`）+ 本仓库
+> `data/777/packets.json`（同值）+ wiki 777 Play 表三方确认，不猜号。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | SetObjective（记分板榜） | `108` = `0x6C` | objective_name String + mode u8 + 条件 info（Add/Update 才有）：display StringTag + render_type VarInt（0 integer/1 hearts）+ 可选 number_format（bool + 内容：Blank=VarInt 0/Styled=VarInt 1/Fixed=VarInt 2+StringTag）；Remove(1) 无 info；未知 mode（非 0..=2）/未知 render/number_format kind 整包拒绝 |
+| S2C | UpdateScore（记分板分） | `112` = `0x70` | entity_name String + objective_name String + value VarInt + 可选 display（bool + StringTag）+ 可选 number_format（bool + 内容，同上）；截断/坏 component 整包拒绝 |
+| S2C | DisplayObjective（记分板上屏） | `100` = `0x64` | slot VarInt（0..=18，List=0/Sidebar=1/BelowName=2）+ objective String（空串清槽）；未知槽位整包拒绝 |
+| S2C | AwardStats（统计同步） | `3` = `0x03` | VarInt 人数 + 条目数组（category VarInt + statistic VarInt + value VarInt）；未知 category（非 0..=8）/负人数整包拒绝 |
+
+number_format 口径（Pumpkin 真值，偏差已标）：Blank 只 VarInt 0；Styled 只 VarInt 1
+（Pumpkin 榜侧写 VarInt 1 + 空 NBT，协议 lib 侧 TODO 只写 VarInt 1；本服统一只写
+VarInt 1，解码同样只消费 VarInt 1，对称可逆；真机只发 Blank/Fixed/None 不受影响）；
+Fixed 为 VarInt 2 + component。component 口径沿 P78/P85（纯文本 StringTag，compound
+拒绝）。名字长度：26.3 分支无界 String（只受 codec 32767 上限），校验只在后台层
+（objective 1..=16 / entity 1..=40 / 文案 ≤256）。
+
+服务端（`scoreboard` / `award_stats` 两个开关，库默认关、生产开，既有 e2e 包流不变）：
+Join 序列尾部（P85 队伍之后、P82 能力之前，不插既有包序）：既有 objectives/scores/
+displays 只 unicast 给新人（按名/(榜,人)/槽排序，空榜零包）；AwardStats 不补
+（事件驱动）。后台：`GET /api/scoreboard`（快照）/`POST /api/scoreboard/objectives`
+（建榜广播 Create，重名/坏名/文案超长/render 越界 400）/
+`POST /api/scoreboard/objectives/remove`（删榜广播 Remove + 清槽，未知榜 400）/
+`POST /api/scoreboard/display`（设槽广播 DisplayObjective，槽越界/未知榜 400，空串清槽）/
+`POST /api/scoreboard/scores`（设分广播 UpdateScore，未知榜/坏人名/缺分 400）。
+统计：挖掘真挖（FINISH_DIG 落子 air）给本人 unicast MINED + block id + 1；
+死亡重生按钮给本人 unicast CUSTOM Deaths(32) + 1；放置暂不推（后续接）。
+真机记分板目视回归待补跑（§5.75）。

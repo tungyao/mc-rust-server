@@ -2274,6 +2274,84 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   component 不做（只纯文本）；`friendlyFlags` 位含义只透传不解释；
   `{online}` 只做字面替换，无其它模板语法；LATENCY 真 RTT 后续接（见 P81）。
 
+### 5.75 P86 记分板 + 统计同步上屏（SetObjective 0x6C + UpdateScore 0x70 + DisplayObjective 0x64 + AwardStats 0x03）
+
+- 背景：P85 只做了 Tab 头尾/队伍，记分板/统计一直在 backlog（p86–p89 各有任务，
+  本任务只做记分板 + 统计基础，p87–p89 不动）。Pumpkin 真源现拉（只读参照，
+  未进仓库）：`update_objectives.rs` 全文（objective + mode u8 + 条件体 display
+  component + render_type VarInt + 可选 number_format；`Mode` 0/1/2，
+  `RenderType` Integer=0/Hearts=1）+ `update_score.rs` 全文（entity + objective +
+  value VarInt + 可选 display + 可选 number_format，26.3 分支）+
+  `display_objective.rs` 全文（position VarInt + score_name String，空串清槽；
+  `ScoreboardDisplaySlot` 顺序 List=0/Sidebar=1/BelowName=2/Team* 3..=18）+
+  `award_stats.rs` 全文（VarInt 人数 + 每人 category VarInt + statistic VarInt +
+  value VarInt；`StatisticCategory` 0..=8，Custom=8，Deaths=32）+
+  `packet.rs` 生成表（`SET_OBJECTIVE`=108/`SET_SCORE`=112/
+  `SET_DISPLAY_OBJECTIVE`=100/`AWARD_STATS`=3，别名 `SCOREBOARD_OBJECTIVE`/
+  `UPDATE_SCORE`/`DISPLAY_SCOREBOARD`/`STATISTICS`）。`/tmp` 参照上轮已清空，
+  本轮现拉；包号另与本仓库 `data/777/packets.json`（同值）+ wiki 777 Play 表
+  交叉确认，不猜号。统计包确认是 category+stat+value 数组，按真值实现。
+  C2S 侧 `seen_recipe.rs`（P83 已落 Remove/Settings，可参考落点）已确认落点形状。
+- 口径：26.3 分支（`>=V_1_20_3` number_format + `>=V_1_20_2` VarInt slot +
+  `>=V_1_18` 无界 String）；老版本分支（1.7/1.8/1.13 前 string/render_str/
+  i8 slot/有界 16）不做，出现即按未知形状拒绝，不错位整条流。
+  component 沿 P78/P85（纯文本 StringTag，compound 拒绝）；名字长度协议层无界
+  （只受 codec 32767 上限），校验只在后台层（objective 1..=16 / entity 1..=40 /
+  文案 ≤256）。未知 mode（非 0..=2）/未知 render（非 0..1）/未知 number_format
+  kind（非 0..=2）/未知 slot（负数/>18）/未知 category（非 0..=8）/负人数一律
+  整包拒绝（P81/P82 同口径）。`NumberFormat::Styled` 统一只写 VarInt 1
+  （Pumpkin 榜侧写 VarInt 1 + 空 NBT、协议 lib 侧 TODO 只写 VarInt 1，本服统一后者，
+  解码对称，偏差已在协议头标出；真机只发 Blank/Fixed/None 不受影响）。
+  `scoreboard` / `award_stats` 两个开关（库默认关、生产开，既有 e2e 包流不变）。
+- 实现：`mc-protocol/.../play_scoreboard.rs`（`SetObjective`/`UpdateScore`/
+  `DisplayObjective`/`AwardStats` + `ObjectiveMode`/`RenderType`/`NumberFormat`/
+  `ObjectiveInfo`/`StatisticEntry` + framed helpers + `mod.rs` 生成表回归加 4 项）+
+  `mc-network/src/scoreboard.rs`（`ScoreboardState` 存 hub：objectives/scores/
+  displays 三表 `BTreeMap` 定序；`create/remove_objective`/`set_display_slot`/
+  `set_score` + `team_snapshot` 同形 `scoreboard_snapshot` + `send_join_scoreboard`/
+  `unicast_award_stats`/`mined_award_body`/`death_award_body`；刪榜清分清槽广播空串）+
+  `broadcast.rs`（只加 `scoreboards` 字段，逻辑全在 scoreboard）+
+  `config.rs`/`login.rs`（`scoreboard`/`award_stats` + Join 序列尾部 P85 队伍之后、
+  P82 能力之前 unicast 补齐既有，空榜零包；AwardStats 不补）+
+  `handshake_route.rs`（透传）+ `main.rs`（生产开）+
+  `login_route/block_edit.rs`（真挖 FINISH 落子 air → 本人 unicast MINED + block id + 1）+
+  `login_route/mod.rs`（真重生按钮 → 本人 unicast CUSTOM Deaths + 1，经 hub 队列 loop 尾排空）+
+  `mc-server/src/admin_scoreboard.rs`（新模块，从 `admin.rs` 拆出，文件预算所迫：
+  `GET /api/scoreboard` + `POST /api/scoreboard/objectives|/objectives/remove|/display|/scores`，
+  与 P78 同口径，空服 200）+ `docs/packet-map-777.md` §16。
+- 服务端行为（单测锁定）：后台建榜（name/displayname，render 缺省 0）全服广播
+  Create；设槽（0..=18，空串清槽，非空须已存在）全服广播 DisplayObjective；
+  增减分（objective 须存在，entity 1..=40）全服广播 UpdateScore（value 全 VarInt，
+  负分合法）；刪榜广播 Remove + 清掉其分 + 逐槽广播空串（顺序固定先清槽后刪榜）。
+  Join 先 unicast 补齐既有（每榜一个 Create 全量参数，按名排序；每分一个
+  UpdateScore，按 (榜,人) 排序；每槽一个 DisplayObjective，按槽排序）。
+  统计 per-player unicast：挖掘 MINED(0) + block id + 1；死亡 CUSTOM(8) +
+  Deaths(32) + 1（绝对值口径，后续接累计见残留）。后台幂等：重复建榜/未知榜等
+  400 且零包（与队伍同形）。
+- 单测（14 新增）：协议 7（包号 108/0x6C + 112/0x70 + 100/0x64 + 3/0x03 四源一致；
+  Create 18B 逐字节；Hearts + Fixed + Update + Remove + Blank/Styled 对称；
+  Score 13B 逐字节 + 负分；Display 5B 逐字节 + 空串清槽；Stats 4B 逐字节 + 空数组 +
+  多条；未知 mode/render/kind/slot/category/负人数/截断/坏 component 全拒绝）+
+  net 行为 6（建榜广播 + 校验零包 + 快照排序；设槽校验 + 清槽；设分校验；
+  刪榜清分清槽 + 顺序；Join 补齐 Create/Score/Display 定序；AwardStats 包体逐字节 +
+  unicast 隔离 + 离线 false）+ e2e（`scoreboard_stats.rs` 1：双连接，后台建榜设分→
+  两端同收 Create + Display + Score 且 display 上屏可解；C 补齐定序；真挖一次→
+  MINED 统计包到达；尸体真按重生按钮→ CUSTOM Deaths 到达）+
+  admin 路由 3（`admin_scoreboard.rs`：空快照；建榜删榜广播可解/重名零包/400 全形；
+  设槽设分广播可解/400 全形/清槽/GET 终态）+
+  admin 真链路 1（`admin_e2e.rs`：join→建榜收 0x6C→设槽收 0x64→设分收 0x70→GET 复核）。
+- 验证：`cargo test --workspace --exclude mc-server` **659 passed / 0 failed**
+  （645 + 14 = 协议 7 + net 行为 6 + e2e 1；并行 flake 本轮未现）；
+  `cargo test -p mc-server` 全绿（lib 27 + main 58 + admin_e2e 7 + gameplay 3 + infra 1
+  = 96 = 89 + 7）；6 个 `gen --check` 全一致；`check_budget.sh` 无新增 WARN
+  （`admin.rs` 1913 + `admin_scoreboard.rs` 371，其余 WARN 均为 HEAD 历史遗留）；
+  `cargo build --workspace` 无本任务新增 warning。本环境无 live 服，真机记分板
+  目视回归（进服侧栏可见、双开同步、杀/挖统计上屏）待补跑。
+- 残留：`ResetScore`（0x50 删分）不做（增减分走 UpdateScore 覆盖）；Styled 完整
+  style NBT 不做（只发 Blank/Fixed/None）；statistic_id 细分不做（只验 category）；
+  记分板不落盘（内存态，重启清零，与队伍同形）；放置暂不推 AwardStats（后续接）；
+  AwardStats value 恒 1（绝对值口径，累计后续接）；p87–p89 todo 未动。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

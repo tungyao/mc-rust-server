@@ -14,6 +14,7 @@ pub mod player_abilities;
 pub mod player_info;
 pub mod player_visibility;
 pub mod recipe_book;
+pub mod scoreboard;
 pub mod socket_ecs;
 pub mod status_route;
 pub mod tab_team;
@@ -50,6 +51,9 @@ pub use tab_team::{
     TeamEntry, TeamOpError, TeamView, TabTeamState, DEFAULT_TAB_FOOTER, DEFAULT_TAB_HEADER,
     DEFAULT_TEAM_DISPLAY, DEFAULT_TEAM_NAME, ONLINE_PLACEHOLDER, TAB_TEXT_MAX_CHARS,
     render_tab_text,
+};
+pub use scoreboard::{
+    DisplayView, ObjectiveView, ScoreEntry, ScoreView, ScoreboardOpError, ScoreboardState,
 };
 
 use crossbeam_channel::Sender;

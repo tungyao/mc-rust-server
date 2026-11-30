@@ -1971,6 +1971,17 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                     Ok((action, _)) if action == packets::CLIENT_COMMAND_RESPAWN => {
                         if let (Some(ds), Some(mw)) = (opts.drops.as_ref(), mutable) {
                             if let Some(prep) = ds.respawn_prepare(opts.conn_id, mw) {
+                                // P86：死亡一次下发 AwardStats（CUSTOM Deaths(32)+1，给本人；
+                                // 开关默认关，旧包流不变；经 hub 队列，loop 尾与掉落一起排空）。
+                                if opts.award_stats {
+                                    if let Some(hub) = &opts.hub {
+                                        hub.unicast(
+                                            opts.conn_id,
+                                            packets::PLAY_AWARD_STATS_S2C_ID,
+                                            crate::broadcast::BroadcastHub::death_award_body(),
+                                        );
+                                    }
+                                }
                                 let spawn_f = (
                                     prep.spawn.0 as f64 + 0.5,
                                     prep.spawn.1 as f64,

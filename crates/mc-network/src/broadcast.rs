@@ -166,6 +166,9 @@ pub struct BroadcastHub {
     /// P85：Tab 头尾文案模板 + 队伍表（状态与逻辑见 `tab_team::TabTeamState`，
     /// 本文件只存字段；`broadcast_tab_list` / 队伍扇出走 `tab_team.rs`）。
     pub(crate) tab_teams: crate::tab_team::TabTeamState,
+    /// P86：记分板 objectives/scores/displays（状态与逻辑见 `scoreboard::ScoreboardState`，
+    /// 本文件只存字段；扇出走 `scoreboard.rs`）。
+    pub(crate) scoreboards: crate::scoreboard::ScoreboardState,
 }
 
 impl std::fmt::Debug for BroadcastHub {
@@ -187,6 +190,7 @@ impl BroadcastHub {
             dig_targets: RwLock::new(HashMap::new()),
             player_known: RwLock::new(HashMap::new()),
             tab_teams: crate::tab_team::TabTeamState::default(),
+            scoreboards: crate::scoreboard::ScoreboardState::default(),
             chat_last_ms: AtomicU64::new(0),
             chat_min_interval_ms: AtomicU64::new(DEFAULT_CHAT_MIN_INTERVAL_MS),
         }

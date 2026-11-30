@@ -425,6 +425,17 @@ pub(crate) async fn apply_block_outcome<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
         }
+        // P86：挖掘一次下发 AwardStats（MINED + 被挖 block id + 1，给本人 unicast；
+        // 开关默认关，旧包流不变；放置暂不推，后续接）。
+        if opts.award_stats && c.new_id == mc_world::AIR_BLOCK_ID && c.old_id != c.new_id {
+            if let Some(hub) = &opts.hub {
+                hub.unicast(
+                    opts.conn_id,
+                    packets::PLAY_AWARD_STATS_S2C_ID,
+                    crate::broadcast::BroadcastHub::mined_award_body(c.old_id),
+                );
+            }
+        }
     }
     let mut ack = Vec::new();
     mc_protocol::write_varint(outcome.sequence, &mut ack);

@@ -64,6 +64,12 @@ pub struct NetConfig {
     pub tab_list: bool,
     /// P85 玩家队伍（0x6F）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub player_team: bool,
+    /// P86 记分板（0x6C/0x70/0x64；Join 补齐 objectives/scores/displays；后台建榜设分）开关；
+    /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub scoreboard: bool,
+    /// P86 统计同步（0x03 AwardStats；挖掘/死亡等计数器变化时给本人 unicast）开关；
+    /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub award_stats: bool,
     /// P82 能力同步 0x41（Join 直补 + gamemode 联动）开关；默认 false，生产入口显式打开。
     pub player_abilities: bool,
     /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185）开关；默认 false，生产入口显式打开。
@@ -118,6 +124,8 @@ impl Default for NetConfig {
             player_info: false,
             tab_list: false,
             player_team: false,
+            scoreboard: false,
+            award_stats: false,
             player_abilities: false,
             recipe_book: false,
             tool_rules: false,
@@ -162,6 +170,8 @@ impl NetConfig {
             player_info: false,
             tab_list: false,
             player_team: false,
+            scoreboard: false,
+            award_stats: false,
             player_abilities: false,
             recipe_book: false,
             tool_rules: false,
@@ -275,6 +285,18 @@ impl NetConfig {
         self
     }
 
+    /// P86：开启记分板（0x6C/0x70/0x64，需同时 `.with_hub(...)`）；默认关闭保持旧包流。
+    pub fn with_scoreboard(mut self, enabled: bool) -> Self {
+        self.scoreboard = enabled;
+        self
+    }
+
+    /// P86：开启统计同步（0x03 AwardStats，需同时 `.with_hub(...)`）；默认关闭保持旧包流。
+    pub fn with_award_stats(mut self, enabled: bool) -> Self {
+        self.award_stats = enabled;
+        self
+    }
+
     /// P82：开启能力同步 0x41（Join 直补 + gamemode 联动，需同时 `.with_hub(...)`）。
     pub fn with_player_abilities(mut self, enabled: bool) -> Self {
         self.player_abilities = enabled;
@@ -377,6 +399,7 @@ mod tests {
         assert!(!cfg.player_info, "P81 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.player_abilities, "P82 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.recipe_book, "P83 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.scoreboard && !cfg.award_stats, "P86 must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
     }
 
@@ -400,6 +423,12 @@ mod tests {
         let cfg = NetConfig::default().with_recipe_book(true);
         assert!(cfg.recipe_book);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).recipe_book);
+        let cfg = NetConfig::default().with_scoreboard(true).with_award_stats(true);
+        assert!(cfg.scoreboard && cfg.award_stats);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).scoreboard);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).award_stats);
+        assert!(!NetConfig::default().scoreboard && !NetConfig::default().award_stats,
+            "P86 must be opt-in to preserve legacy packet streams");
     }
 
     #[test]
