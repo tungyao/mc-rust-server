@@ -1,0 +1,93 @@
+//! broadcast 事件层：进退服公告/天气扇出自由函数与视距判定辅助（P25/P51/P78/P79）。
+
+use mc_core::ChunkPos;
+
+use super::hub::BroadcastHub;
+
+/// unix 毫秒（P78 聊天节流门时钟；回拨时 saturating，不误杀）。
+pub(super) fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// P78 进服公告：`"<name> joined the game"` SystemChat 全服扇出（本人不收）。
+/// 调用方保证 Join 序列已完成（不插 Join 包序）；开关由 `PlayOptions.chat_broadcast` 控制。
+pub fn announce_join(hub: &BroadcastHub, conn_id: u64, username: &str) {
+    let mut body = Vec::new();
+    mc_protocol::packets::SystemChat::join(username).encode_body(&mut body);
+    hub.broadcast_all(Some(conn_id), mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, &body);
+}
+
+/// P79 天气 GameEvent 扇出（`0x27`，u8 reason + f32 BE；Pumpkin 源码确认）。
+///
+/// 天气是全局状态，不按视距过滤（与 `broadcast_all` 同口径，全服在线都收）。
+/// 包序列固定 3 包（level 二值，不做渐变）：
+/// - `Clear` → `[EndRaining(2, 0.0), RainLevel(7, 0.0), ThunderLevel(8, 0.0)]`；
+/// - `Rain` → `[BeginRaining(1, 0.0), RainLevel(7, 1.0), ThunderLevel(8, 0.0)]`；
+/// - `Thunder` → `[BeginRaining(1, 0.0), RainLevel(7, 1.0), ThunderLevel(8, 1.0)]`。
+pub fn weather_bodies(weather: mc_world::world_time::Weather) -> Vec<Vec<u8>> {
+    use mc_world::world_time::Weather as W;
+    let events: [mc_protocol::packets::GameEvent; 3] = match weather {
+        W::Clear => [
+            mc_protocol::packets::GameEvent::end_raining(),
+            mc_protocol::packets::GameEvent::rain_level(0.0),
+            mc_protocol::packets::GameEvent::thunder_level(0.0),
+        ],
+        W::Rain => [
+            mc_protocol::packets::GameEvent::begin_raining(),
+            mc_protocol::packets::GameEvent::rain_level(1.0),
+            mc_protocol::packets::GameEvent::thunder_level(0.0),
+        ],
+        W::Thunder => [
+            mc_protocol::packets::GameEvent::begin_raining(),
+            mc_protocol::packets::GameEvent::rain_level(1.0),
+            mc_protocol::packets::GameEvent::thunder_level(1.0),
+        ],
+    };
+    events.iter().map(|e| {
+        let mut body = Vec::new();
+        e.encode_body(&mut body);
+        body
+    }).collect()
+}
+
+/// P79：把 `weather` 对应的 3 个 GameEvent 发给全服所有在线连接。
+/// 返回成功排队（3 包全部 `try_send` 成功）的 conn_id 列表（已排序；
+/// 调用方如 `/api/weather` 记 `delivered`，与 `/api/time` 同形）。
+/// 对端已走只跳过（`unicast` 失败返回 false），绝不阻塞判定线程。
+pub fn broadcast_weather(hub: &BroadcastHub, weather: mc_world::world_time::Weather) -> Vec<u64> {
+    let bodies = weather_bodies(weather);
+    let mut delivered: Vec<u64> = hub
+        .conn_ids()
+        .into_iter()
+        .filter(|id| {
+            bodies.iter().all(|b| {
+                hub.unicast(*id, mc_protocol::packets::PLAY_GAME_EVENT_ID, b.clone())
+            })
+        })
+        .collect();
+    delivered.sort_unstable();
+    delivered
+}
+
+/// P78 退服公告：`"<name> left the game"` SystemChat 全服扇出（逝者不收）。
+/// 调用方在 `hub.unregister` 之前调（退出路径唯一清理点，见 `enter_play_with_options`）。
+pub fn announce_quit(hub: &BroadcastHub, conn_id: u64, username: &str) {
+    let mut body = Vec::new();
+    mc_protocol::packets::SystemChat::quit(username).encode_body(&mut body);
+    hub.broadcast_all(Some(conn_id), mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, &body);
+}
+
+/// 玩家实体的视距区块判定与方块/掉落同口径（供 player_visibility 复用）。
+pub(crate) fn chunk_of_pos(pos: (f64, f64, f64)) -> ChunkPos {
+    // 与 `ChunkView::chunk_of_block` 同口径（floor + div_euclid），非有限坐标钳制。
+    let bx = pos.0.floor().clamp(-30_000_000.0, 30_000_000.0) as i32;
+    let bz = pos.2.floor().clamp(-30_000_000.0, 30_000_000.0) as i32;
+    ChunkPos(bx.div_euclid(16), bz.div_euclid(16))
+}
+
+pub(crate) fn chunk_in_view(center: ChunkPos, radius: i32, chunk: ChunkPos) -> bool {
+    (chunk.0 - center.0).abs() <= radius && (chunk.1 - center.1).abs() <= radius
+}

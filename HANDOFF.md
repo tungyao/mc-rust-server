@@ -2529,6 +2529,45 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   （挖掘裂纹/Tab/记分板/命令补全/音画/第三人称装备）统一待补跑，见
   `docs/real-machine-checklist.md` 后续补项。
 
+### 5.79 P90 broadcast.rs 按域拆目录模块（纯重构，零行为变更）
+
+> `crates/mc-network/src/broadcast.rs`（1213 行）按域拆成目录模块，
+> 原文件收敛为门面（模块声明 + `pub use` 重导出）。无逻辑/包号/并发语义变更，
+> 外部 `crate::broadcast::{BroadcastHub, ...}` 与 `mc_network::broadcast::...`
+> 路径全部可用，`lib.rs` 的 `pub mod broadcast;` / `pub use broadcast::{...}` 不动。
+
+- 新模块划分（`crates/mc-network/src/broadcast/`，注释随各自函数搬迁）：
+  `types.rs`（`QueuedPacket`/`GameMode`/`MergeKey`/`PendingOutbox`/`HubConn`/
+  `OnlineEntry`/`PlayerEntityState` + `ADMIN_KICK`/`DEFAULT_*` 常量；`HubConn`/
+  `PendingOutbox` 字段与 `MergeKey` 为 `pub(super)`，仅子树内可见）；
+  `hub.rs`（`BroadcastHub` struct + `Debug` + `new` + 注册/快照/查找/注销/
+  `conn_pos`/`conn_ids`/`update_pos`/`gamemode`/`len`/`contains`；
+  `tab_teams`/`scoreboards` 字段保持 `pub(crate)`，其余字段 `pub(super)`）；
+  `presence.rs`（P43 在场：`enable_player`/`player_state(s)`/`update_player_pose`/
+  `is/mark/unmark/known_ids` + P84 挖掘目标 `set/take/cancel_dig_overlay`）；
+  `fanout.rs`（`recipients_in_view`/`unicast`/`kick`/`broadcast`/`broadcast_all`/
+  聊天节流门 `try/set/chat_min_interval` + P54 A3 `throttle/max_queue/stats`/
+  `queue/drain_throttled`；`unix_millis` 经 `super::events` 引用）；
+  `events.rs`（`unix_millis`（`pub(super)`）/`announce_join`/`announce_quit`/
+  `weather_bodies`/`broadcast_weather` + `pub(crate)` 的
+  `chunk_of_pos`/`chunk_in_view`，供 `equipment`/`player_visibility` 复用）；
+  `tests.rs`（原 `mod tests` 整体搬迁，`use super::*` 指向门面不变，
+  另加 `use mc_core::ChunkPos` 一行——原经父模块 `use` 由 glob 带入，
+  门面不保留会导致非 test 构建 unused 警告）。
+- 跨模块同 `impl BroadcastHub` 需字段可见性：已有 `scoreboard.rs` 跨模块
+  `impl BroadcastHub`（`mined/death_award_body`）先例；门面重导出保证
+  API 零变更（`DEFAULT_BROADCAST_MAX_QUEUE` 等常量路径不变，
+  `BroadcastHub::DEFAULT_MAX_QUEUE` 关联常量仍在 `hub.rs`）。
+- 验证：`cargo test --workspace --exclude mc-server` 全绿（698 passed / 0 failed，
+  与 P89 基线逐数一致，无搬迁计数差异）+ `cargo test -p mc-server` 全绿
+  （101 = 60+29+8+3+1）+ 6 个 `gen --check` 全一致 +
+  `check_budget.sh` 无新增 WARN（仍为基线 2 处；broadcast.rs 1213 行门面化，
+  新文件均远小于阈值）+ 全 workspace `cargo check` 警告 diff 为空（29 条，
+  逐行与基线一致；`--tests` 的 `furnace.rs raw` 警告经 stash 确认为基线既有）。
+  门面 `broadcast.rs` 自身 rustfmt-clean；子模块内搬迁代码与原文件逐字节一致
+  （原文件本就有 54 处 rustfmt 偏离，属仓库既有风格，不碰）。
+- 残留：无；p91（drop_state 拆分）保持 todo 未动。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

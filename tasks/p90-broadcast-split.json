@@ -1,0 +1,24 @@
+{
+  "id": "p90-broadcast-split",
+  "title": "拆分broadcast.rs按域成模块",
+  "status": "done",
+  "owner": "main",
+  "priority": "p1",
+  "deps": [],
+  "branch": "",
+  "created": "2026-11-30T07:58:35+00:00",
+  "updated": "2026-11-30T08:07:25+00:00",
+  "detail": "纯重构：broadcast.rs(1213行)拆为broadcast/目录模块types/hub/presence/fanout/events/tests+门面重导出，API零变更；698+mc-server 101全绿+6 gen一致+预算无新增WARN+check警告diff为空",
+  "files": [
+    "crates/mc-network/src/broadcast.rs",
+    "crates/mc-network/src/broadcast/types.rs",
+    "crates/mc-network/src/broadcast/hub.rs",
+    "crates/mc-network/src/broadcast/presence.rs",
+    "crates/mc-network/src/broadcast/fanout.rs",
+    "crates/mc-network/src/broadcast/events.rs",
+    "crates/mc-network/src/broadcast/tests.rs",
+    "HANDOFF.md",
+    "MEMORY.md",
+    "tasks/p90-broadcast-split.json"
+  ]
+}
