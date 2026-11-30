@@ -15,7 +15,7 @@ pub mod socket_ecs;
 pub mod status_route;
 mod timer_spec;
 
-pub use broadcast::{GameMode, OnlineEntry, PlayerEntityState, ADMIN_KICK_PACKET_ID, BroadcastHub, QueuedPacket};
+pub use broadcast::{GameMode, OnlineEntry, PlayerEntityState, ADMIN_KICK_PACKET_ID, BroadcastHub, QueuedPacket, DEFAULT_CHAT_MIN_INTERVAL_MS, announce_join, announce_quit};
 pub use chunk_cache::{
     encode_chunk_data_body, encode_chunk_data_body_mutable, ChunkCache, ChunkCacheStats,
     DEFAULT_CHUNK_CACHE_CAPACITY,

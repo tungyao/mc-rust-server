@@ -49,6 +49,9 @@ pub struct PlayOptions {
     pub player_visibility: bool,
     /// P47 挖掘动画 0x05 广播开关（默认关闭，旧 e2e 包流不变）。
     pub destroy_stage: bool,
+    /// P78 聊天广播（SystemChat join/quit 公告）开关：默认关闭保持既有 e2e 包流，
+    /// 生产 server.toml 入口显式打开；`/api/say` 走 hub 直发，不受此开关影响。
+    pub chat_broadcast: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -77,6 +80,7 @@ impl PlayOptions {
             fluid: None,
             player_visibility: false,
             destroy_stage: false,
+            chat_broadcast: false,
             tool_rules: false,
             xp_merge: false,
             hunger_detail: false,
@@ -136,6 +140,12 @@ impl PlayOptions {
     /// P47：打开挖掘进度广播（需同时带 `hub`）。
     pub fn with_destroy_stage(mut self, enabled: bool) -> Self {
         self.destroy_stage = enabled;
+        self
+    }
+
+    /// P78：打开聊天广播（join/quit SystemChat 公告，需同时带 `hub`）；默认关闭。
+    pub fn with_chat_broadcast(mut self, enabled: bool) -> Self {
+        self.chat_broadcast = enabled;
         self
     }
 
@@ -397,6 +407,10 @@ pub async fn enter_play_with_options<S: AsyncRead + AsyncWrite + Unpin>(
     }
     // P21 广播通道与 Disconnect 同点清理：覆盖所有退出路径，不留幽灵通道。
     if let Some(hub) = &opts.hub {
+        // P78：退服公告先于注销（逝者不收、其它在线全收；开关默认关，旧包流不变）。
+        if opts.chat_broadcast {
+            crate::broadcast::announce_quit(hub, conn_id, &profile.username);
+        }
         // P43：先把本玩家从视者视野移除（RemoveEntities + unmark），再注销通道；
         // 顺序反了会拿不到对外实体 id、留下幽灵玩家实体。
         if opts.player_visibility {
@@ -501,6 +515,13 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
         }
         rx
     });
+    // P78：进服公告发给其它在线连接（本人不收；Join 序列已完成，不插包序）。
+    // 开关默认关（旧 e2e 包流不变），生产入口显式打开。
+    if opts.chat_broadcast {
+        if let Some(hub) = &opts.hub {
+            crate::broadcast::announce_join(hub, opts.conn_id, &profile.username);
+        }
+    }
     play_loop(stream, addr, profile, opts, keepalive_id, view, &world, cache, mutable, outbox).await
 }
 

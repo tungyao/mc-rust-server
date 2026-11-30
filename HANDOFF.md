@@ -1888,6 +1888,46 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   背包按 holder 原样存发（酿造会话解码仍回退 water，P74 残留③口径不变）；`fuel_accepts` 仍仅烈焰粉
  （jar 新增 BREWING_FUEL 待同步，P74 残留④）；harness 读包竞态（P74 ⑤）不动。
 
+### 5.67 P78 聊天广播（SystemChat 实包，SystemChat 路径解 p32 blocked）
+
+- 背景：p32 因“等 777 聊天包抓包”长期 blocked。本任务改走开源源码逆向：
+  Pumpkin（Rust 开源服，master 支持 V_26_3=777，只读参照，未提交进仓库）
+  `system_chat_message.rs` + 包号表 `pumpkin-data/.../packet.rs`（V_26_3 与本仓库
+  jar 包号逐项一致）+ 本仓库 `data/777/packets.json` + wiki 777 Play 表三方确认。
+- 口径：SystemChat = TextComponent（网络 NBT，无名 tag）+ overlay bool；
+  26.3（>=1.20.3）component 走 NBT（Pumpkin `write_component` 真源：`encode_for_version`
+  即 NbtTag 序列化字节）；纯文本无样式时是 StringTag（`0x08 + u16be len + utf8`，
+  与 OpenScreen 标题同形，真机已校准无空根名）；包号 **124（0x7C）**；
+  overlay=false 进聊天框、true 进 actionbar。刻意不用 PlayerChatMessage
+  （要签名/session 密钥，见 Pumpkin `player_chat_message.rs`，本任务不做）。
+  p32 原任务保持 blocked 不动，后续可关 p32（SystemChat 路径已解 blocked）。
+- 实现：`mc-protocol/src/packets/play_chat.rs`（新，`PLAY_SYSTEM_CHAT_S2C_ID` 由
+  `mc-registry` 生成表编译期派生 + `SystemChat{chat/actionbar/join/quit}` +
+  `encode/decode_body` + `encode_system_chat_packet`；`packets/mod.rs` 注册 +
+  `registry_id_tests` 表追加 `system_chat`）+ `mc-network/src/broadcast.rs`
+  （`broadcast_all` 全服扇出不按视距过滤 + `chat_last_ms/chat_min_interval_ms`
+  节流门默认 1000ms + `announce_join/announce_quit`）+ `login.rs`
+  （`PlayOptions.chat_broadcast` 开关库默认关 + join 注册后公告 + 退出清理点注销前公告；
+  `NetConfig.chat_broadcast` + `handshake_route` 透传 + 生产 `main.rs` 开）+
+  `mc-server/src/admin.rs`（`/api/say` 与 `/api/broadcast` 同 handler 真发包：
+  纯文本 ≤256 字符 + overlay 可选，400/429 口径；`reason()` 补 429；模块头 M3 注释更新）+
+  `admin_page.html` 广播卡片去 501 文案 + `docs/packet-map-777.md` §9。
+- 单测（7 新增）：`play_chat` 4（包号 124 + 纯文本逐字节 `08 00 02 68 69 00`/
+  overlay 末字节 01 + 空串 + roundtrip/framed + join/quit 文案 + 非 String/截断/非法 bool 拒绝）；
+  `broadcast` 2（`broadcast_all` 全服扇出/视距外可达/本人不收/注销不收；
+  节流门默认 1000ms/首放行紧跟拒绝/0 不限）；`admin` 1（say 双端收到 124 可解 +
+  400 三项 + 连续 429 + 别名同门 + 0 间隔放行 overlay=true 末字节 01）。
+  e2e（`mc-network/tests/chat_broadcast.rs` 1）：双连接 socket（B 进服 A 收到 join 公告
+  124 可解 + `broadcast_all` say 两端同收 + B 退服 A 收到 quit 公告 + Disconnect 恰好一次）。
+  `admin_e2e` M3 断言由 501 升级为真收包（broadcast 200 + 客户端收到 SystemChat "hi"）。
+- 验证：`cargo test --workspace --exclude mc-server` **575 passed / 0 failed**
+  （568 + 7；mc-network 158 lib + chat_broadcast 等各集成；连续两轮全绿，并行 flake 本轮未现）；
+  `cargo test -p mc-server` 全绿（lib 21 + 集成 52/5/3/1）；6 个 `gen_*.py --check` 全一致；
+  `check_budget.sh` 无新增 WARN（旧 `mod.rs`/`crafting.rs` 两 WARN 不变；新文件均 <2000 行）。
+  本环境无 live 服，真机聊天展示（客户端聊天框/actiobar 目视）回归待有服补跑。
+- 残留：PlayerChat/C2S 聊天（签名链无抓包真值，不猜字节；客户端发聊天包服务端按未知包忽略，
+  不断线）；p79–p83 各有任务，todo 不动；p32 保持 blocked（后续可关，见上）。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

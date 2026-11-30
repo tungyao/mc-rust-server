@@ -8,13 +8,14 @@
 //! 持锁期间不碰网络/磁盘；`hub.snapshot` 先快照、丢锁后再 `unicast`；
 //! `save_to_dir` 调用时调用方不持任何锁。
 //!
-//! M3 范围（计划 §6.4 fallback）：`clientbound.play/disconnect` 与 `system_chat` 在
-//! `crates/mc-protocol` 尚无 S2C 编码器（包 ID 虽在数据表里，包体 NBT 无抓包真值），
-//! 不许猜字节——
+//! M3 范围（计划 §6.4 fallback）：`clientbound.play/disconnect` 尚无 S2C 编码器
+//! （包 ID 虽在数据表里，包体 NBT 无抓包真值），不许猜字节——
 //! - 踢人走"admin 指令通道"备选：`BroadcastHub::kick` 经 outbox 发踢人信号，
 //!   `play_loop` 下个节拍主动退出，走与断线一致的清理路径（无需踢出包）；
-//! - 广播（系统消息）无可靠编码器，本轮只返回 501 + TODO，不发包。
-//! TODO(P25-followup): 抓包核对 777 `system_chat` 包体后实现 `/api/broadcast` 真发包。
+//! - P78 广播已落地：`system_chat` S2C 编码器见 `mc-protocol/src/packets/play_chat.rs`
+//!   （包 ID 124 + 无名 NBT component + overlay，Pumpkin 源码 + 数据表 + wiki 三方确认；
+//!   刻意不用 PlayerChatMessage，见该文件头注释）。`/api/broadcast` 与 `/api/say` 同 handler
+//!   真发包；进服/退服公告由 net 侧 `chat_broadcast` 开关控制（生产开）。
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -131,6 +132,7 @@ fn reason(status: u16) -> &'static str {
         200 => "OK",
         400 => "Bad Request",
         404 => "Not Found",
+        429 => "Too Many Requests",
         500 => "Internal Server Error",
         501 => "Not Implemented",
         _ => "Error",
@@ -693,6 +695,46 @@ fn handle_kick(state: &AdminState, body: &[u8]) -> AdminResponse {
     }
 }
 
+/// P78 聊天广播请求体：纯文本 + overlay（false=聊天框，true=actionbar）。
+#[derive(Deserialize)]
+struct SayReq {
+    text: String,
+    #[serde(default)]
+    overlay: bool,
+}
+
+/// P78 聊天最大长度（字符数；vanilla 玩家消息上限 256，NBT String 是 u16 长度，256 远小于上限）。
+pub const SAY_MAX_CHARS: usize = 256;
+
+/// P78 `/api/broadcast` 与 `/api/say` 共用 handler：SystemChat 全服扇出（`broadcast_all`，
+/// 不按视距过滤；join/quit 公告走 net 侧开关，不走这里）。
+/// 节流：`BroadcastHub::try_chat_gate` 按 `chat_min_interval_ms`（默认 1000ms）限频，
+/// 过快返回 429（防刷屏）；空文本/超长/坏 json 返回 400。
+fn handle_say(state: &AdminState, body: &[u8]) -> AdminResponse {
+    let req: SayReq = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => return AdminResponse::err(400, "bad json"),
+    };
+    let text = req.text.trim();
+    if text.is_empty() {
+        return AdminResponse::err(400, "empty text");
+    }
+    if text.chars().count() > SAY_MAX_CHARS {
+        return AdminResponse::err(400, "text too long (max 256 chars)");
+    }
+    if !state.hub.try_chat_gate() {
+        return AdminResponse::err(429, "too many broadcasts, slow down");
+    }
+    let mut pkt = Vec::new();
+    mc_protocol::packets::SystemChat { text: text.to_string(), overlay: req.overlay }
+        .encode_body(&mut pkt);
+    state.hub.broadcast_all(None, mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, &pkt);
+    AdminResponse::json(
+        200,
+        serde_json::json!({"ok": true, "sent": state.hub.len(), "text": text, "overlay": req.overlay}),
+    )
+}
+
 fn handle_save(state: &AdminState) -> AdminResponse {
     // 沿用 autosave 语义：无脏 chunk 不碰盘。
     if state.mutable.dirty_len() == 0 {
@@ -1162,10 +1204,7 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("POST", "/api/gamemode") => handle_gamemode(state, &req.body),
         ("POST", "/api/kick") => handle_kick(state, &req.body),
         ("POST", "/api/save") => handle_save(state),
-        ("POST", "/api/broadcast") => AdminResponse::err(
-            501,
-            "broadcast TODO: no verified system_chat S2C encoder for 777, refusing to guess bytes",
-        ),
+        ("POST", "/api/say") | ("POST", "/api/broadcast") => handle_say(state, &req.body),
         _ => AdminResponse::err(404, "not found"),
     }
 }
@@ -1324,13 +1363,56 @@ mod tests {
         );
         let r = route(&post("/api/give", r#"{"username":"somebody","item":"stone","count":1}"#), &st);
         assert_eq!(r.status, 400, "name match must be case-sensitive");
-        // kick/broadcast/save 的离线与降级语义。
+        // kick 的离线语义；say/broadcast 真发包（P78，不再 501）。
         let r = route(&post("/api/kick", r#"{"username":"Nobody"}"#), &st);
         assert_eq!(r.status, 400);
         let r = route(&post("/api/broadcast", r#"{"text":"hi"}"#), &st);
-        assert_eq!(r.status, 501, "broadcast has no verified encoder, must stay disabled");
+        assert_eq!(r.status, 200);
+        assert_eq!(body_json(&r)["ok"], true);
         let r = route(&get("/api/inventory?username=Nobody"), &st);
         assert_eq!(r.status, 400);
+    }
+
+    #[test]
+    fn say_delivers_system_chat_to_all_and_throttles() {
+        let st = test_state();
+        let (atx, arx) = crossbeam_channel::unbounded();
+        let (btx, brx) = crossbeam_channel::unbounded();
+        st.hub.register_with_name(31, atx, 2, (0.0, 64.0, 0.0), "A".into(), "127.0.0.1:31".into());
+        st.hub.register_with_name(32, btx, 2, (0.0, 64.0, 0.0), "B".into(), "127.0.0.1:32".into());
+        // 坏 json / 空文本 / 超长一律 400（校验在节流门之前，不过门也不消耗额度）。
+        assert_eq!(route(&post("/api/say", "{oops"), &st).status, 400);
+        assert_eq!(route(&post("/api/say", r#"{"text":"  "}"#), &st).status, 400);
+        let long = "x".repeat(257);
+        assert_eq!(route(&post("/api/say", &format!(r#"{{"text":"{long}"}}"#)), &st).status, 400);
+        // 首条：200，两端都收到 SystemChat（包号 124，包体可解，overlay=false）。
+        let r = route(&post("/api/say", r#"{"text":"hello"}"#), &st);
+        assert_eq!(r.status, 200);
+        let v = body_json(&r);
+        assert_eq!(v, serde_json::json!({"ok": true, "sent": 2, "text": "hello", "overlay": false}));
+        for rx in [&arx, &brx] {
+            let pkt = rx.try_recv().expect("say must broadcast_all to every conn");
+            assert_eq!(pkt.id, mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID);
+            assert_eq!(mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, 124);
+            let (chat, used) = mc_protocol::packets::SystemChat::decode_body(&pkt.body).unwrap();
+            assert_eq!(used, pkt.body.len());
+            assert_eq!((chat.text.as_str(), chat.overlay), ("hello", false));
+        }
+        // 紧接着第二条：429（默认 1000ms 节流，防刷屏）；别名 /api/broadcast 同门。
+        assert_eq!(route(&post("/api/say", r#"{"text":"again"}"#), &st).status, 429);
+        assert_eq!(route(&post("/api/broadcast", r#"{"text":"again"}"#), &st).status, 429);
+        assert!(arx.try_recv().is_err() && brx.try_recv().is_err(), "throttled say must not emit");
+        // 间隔清零后放行；overlay=true 走 actionbar（末字节 01）。
+        st.hub.set_chat_min_interval_ms(0);
+        let r = route(&post("/api/broadcast", r#"{"text":"up","overlay":true}"#), &st);
+        assert_eq!(r.status, 200);
+        for rx in [&arx, &brx] {
+            let pkt = rx.try_recv().unwrap();
+            assert_eq!(pkt.id, 124);
+            let (chat, _) = mc_protocol::packets::SystemChat::decode_body(&pkt.body).unwrap();
+            assert_eq!((chat.text.as_str(), chat.overlay), ("up", true));
+            assert_eq!(*pkt.body.last().unwrap(), 0x01);
+        }
     }
 
     #[test]

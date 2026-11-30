@@ -14,6 +14,7 @@ pub mod vanilla_config_777;
 #[path = "../nbt.rs"]
 pub mod nbt;
 pub mod play_block;
+pub mod play_chat;
 pub mod play_chunk;
 pub mod play_entity;
 pub mod play_login;
@@ -80,6 +81,7 @@ pub use handshake::*;
 pub use login::*;
 pub use nbt::*;
 pub use play_block::*;
+pub use play_chat::*;
 pub use play_chunk::*;
 pub use play_entity::*;
 pub use play_login::*;
@@ -132,6 +134,7 @@ mod registry_id_tests {
             (super::PLAY_PICKUP_ITEM_S2C_ID, "clientbound.play", "take_item_entity"),
             (super::PLAY_SET_CONTAINER_CONTENT_S2C_ID, "clientbound.play", "container_set_content"),
             (super::PLAY_SET_CONTAINER_SLOT_S2C_ID, "clientbound.play", "container_set_slot"),
+            (super::PLAY_SYSTEM_CHAT_S2C_ID, "clientbound.play", "system_chat"),
             (super::PLAY_LOGIN_PLAY_ID, "clientbound.play", "login"),
             (super::PLAY_PLAYER_POSITION_SYNC_ID, "clientbound.play", "player_position"),
             (super::PLAY_KEEPALIVE_S2C_ID, "clientbound.play", "keep_alive"),

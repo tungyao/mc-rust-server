@@ -239,9 +239,19 @@ async fn admin_give_kick_save_flow() {
     assert!(path.exists(), "save must flush overrides to disk");
     let back = MutableWorld::load_from_dir(&env.world_dir, DEFAULT_SEED).unwrap();
     assert_eq!(back.get(7, 200, 7), mc_world::STONE_BLOCK_ID);
-    // M3：broadcast 无真值编码器，保持 501。
+    // M3+ P78：broadcast 真发包 → 客户端收到 SystemChat（124，可解）。
     let (st, _) = http(env.admin, "POST", "/api/broadcast", r#"{"text":"hi"}"#).await;
-    assert_eq!(st, 501);
+    assert_eq!(st, 200);
+    let mut got_chat = None;
+    for _ in 0..8 {
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        if id == packets::PLAY_SYSTEM_CHAT_S2C_ID {
+            got_chat = Some(packets::SystemChat::decode_body(&payload).unwrap().0);
+            break;
+        }
+    }
+    let chat = got_chat.expect("client must receive the broadcast SystemChat");
+    assert_eq!((chat.text.as_str(), chat.overlay), ("hi", false));
 
     // M3：kick → 客户端连接关闭 + online 清零（统一清理路径）。
     let (st, b) = http(env.admin, "POST", "/api/kick", r#"{"username":"E2EPlayer"}"#).await;

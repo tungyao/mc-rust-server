@@ -51,6 +51,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 fluid: config.fluid.clone(),
                 player_visibility: config.player_visibility,
                 destroy_stage: config.destroy_stage,
+                chat_broadcast: config.chat_broadcast,
                 tool_rules: config.tool_rules,
                 xp_merge: config.xp_merge,
                 hunger_detail: config.hunger_detail,

@@ -128,6 +128,10 @@ pub struct PlayerEntityState {
     pub pitch: f32,
 }
 
+/// P78 聊天广播节流默认：两次成功广播的最短间隔（毫秒，防刷屏）。
+/// 只约束服务端入口（`/api/say`、管理后台群发）；join/quit 公告是服务端事件，不限。
+pub const DEFAULT_CHAT_MIN_INTERVAL_MS: u64 = 1000;
+
 /// 全服共享的广播 hub（`Arc` 进 `NetConfig`/`PlayOptions`）。
 pub struct BroadcastHub {
     conns: RwLock<HashMap<u64, HubConn>>,
@@ -140,6 +144,10 @@ pub struct BroadcastHub {
     merged_blocks: AtomicU64,
     /// P43：`owner_conn_id → 该玩家对外的实体快照`；只在开关打开时登记。
     players: RwLock<HashMap<u64, PlayerEntityState>>,
+    /// P78：上次成功聊天广播的 unix millis（`/api/say` 防刷屏节流门）；join/quit 公告不走这里。
+    chat_last_ms: AtomicU64,
+    /// P78：两次成功聊天广播的最短间隔（毫秒，默认 1000，可调；0 = 不限）。
+    chat_min_interval_ms: AtomicU64,
     /// P43：`viewer_conn_id → 已发给该视者的玩家实体 id`（独立的 known 集，
     /// 绝不复用 `DropState::known`，后者只跟踪 item/orb，差集兜底会误删玩家）。
     player_known: RwLock<HashMap<u64, HashSet<i32>>>,
@@ -162,6 +170,8 @@ impl BroadcastHub {
             merged_blocks: AtomicU64::new(0),
             players: RwLock::new(HashMap::new()),
             player_known: RwLock::new(HashMap::new()),
+            chat_last_ms: AtomicU64::new(0),
+            chat_min_interval_ms: AtomicU64::new(DEFAULT_CHAT_MIN_INTERVAL_MS),
         }
     }
 
@@ -453,6 +463,51 @@ impl BroadcastHub {
         }
     }
 
+    // --- P78 聊天广播（SystemChat 全服扇出，不按视距过滤） ---
+
+    /// 向除 `except` 外的**所有在线连接**各排一份（`None` = 包括自己在内全发）。
+    ///
+    /// 聊天/join/quit 公告全服可见，不走视距过滤（与 `broadcast` 的区块视距语义不同）。
+    /// 读锁内只拷贝发送端，丢锁后再 `try_send`（判定线程永不阻塞，锁粒度同 `broadcast`）。
+    pub fn broadcast_all(&self, except: Option<u64>, id: i32, body: &[u8]) {
+        let targets: Vec<crossbeam_channel::Sender<QueuedPacket>> = {
+            let guard = self.conns.read().unwrap_or_else(|p| p.into_inner());
+            guard
+                .iter()
+                .filter(|(cid, _)| Some(**cid) != except)
+                .map(|(_, c)| c.tx.clone())
+                .collect()
+        };
+        for tx in targets {
+            let _ = tx.try_send(QueuedPacket { id, body: body.to_vec() });
+        }
+    }
+
+    /// P78 聊天节流门（`/api/say` 防刷屏）：距上次成功广播不足
+    /// `chat_min_interval_ms` 返回 `false`（调用方回 429）；否则更新时刻并返回 `true`。
+    /// 间隔为 0 时恒通过。时钟用 unix millis；多线程竞争下至多多放行一次，不少放行。
+    pub fn try_chat_gate(&self) -> bool {
+        let min = self.chat_min_interval_ms.load(Ordering::Relaxed);
+        if min == 0 {
+            return true;
+        }
+        let now = unix_millis();
+        let last = self.chat_last_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < min {
+            return false;
+        }
+        self.chat_last_ms.store(now, Ordering::Relaxed);
+        true
+    }
+
+    /// 两次成功聊天广播的最短间隔（毫秒）；0 = 不限（测试/单机用）。
+    pub fn set_chat_min_interval_ms(&self, ms: u64) {
+        self.chat_min_interval_ms.store(ms, Ordering::Relaxed);
+    }
+
+    pub fn chat_min_interval_ms(&self) -> u64 {
+        self.chat_min_interval_ms.load(Ordering::Relaxed)
+    }
     // --- P54 A3：广播限流（默认关；纯服务端参数） ---
 
     pub fn throttle_enabled(&self) -> bool {
@@ -543,6 +598,30 @@ impl BroadcastHub {
         }
         out
     }
+}
+
+/// unix 毫秒（P78 聊天节流门时钟；回拨时 saturating，不误杀）。
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// P78 进服公告：`"<name> joined the game"` SystemChat 全服扇出（本人不收）。
+/// 调用方保证 Join 序列已完成（不插 Join 包序）；开关由 `PlayOptions.chat_broadcast` 控制。
+pub fn announce_join(hub: &BroadcastHub, conn_id: u64, username: &str) {
+    let mut body = Vec::new();
+    mc_protocol::packets::SystemChat::join(username).encode_body(&mut body);
+    hub.broadcast_all(Some(conn_id), mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, &body);
+}
+
+/// P78 退服公告：`"<name> left the game"` SystemChat 全服扇出（逝者不收）。
+/// 调用方在 `hub.unregister` 之前调（退出路径唯一清理点，见 `enter_play_with_options`）。
+pub fn announce_quit(hub: &BroadcastHub, conn_id: u64, username: &str) {
+    let mut body = Vec::new();
+    mc_protocol::packets::SystemChat::quit(username).encode_body(&mut body);
+    hub.broadcast_all(Some(conn_id), mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, &body);
 }
 
 /// 玩家实体的视距区块判定与方块/掉落同口径（供 player_visibility 复用）。
@@ -818,5 +897,42 @@ mod tests {
         hub.broadcast(1, ChunkPos(0, 0), 0x01, &[3]);
         assert_eq!(hub.throttle_stats(), (2, 1, 0));
         assert_eq!(hub.drain_throttled(2).len(), 2);
+    }
+
+    /// P78：`broadcast_all` 全服扇出（不按视距过滤；`except` 本人不收）。
+    #[test]
+    fn broadcast_all_reaches_everyone_except_sender_regardless_of_distance() {
+        let (hub, arx, brx) = hub_with((0.0, 64.0, 0.0), (1.0, 64.0, 0.0));
+        // 远端 C 在视距外：`broadcast` 到不了，`broadcast_all` 必须到。
+        let (ctx, crx) = crossbeam_channel::unbounded();
+        hub.register(3, ctx, 2, (600.5, 73.0, 700.5));
+        let id = mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID;
+        hub.broadcast_all(Some(1), id, &[9, 9]);
+        assert!(arx.try_recv().is_err(), "sender must not receive its own announcement");
+        assert_eq!(brx.try_recv().unwrap().body, vec![9, 9]);
+        assert_eq!(crx.try_recv().unwrap().id, id, "chat ignores view distance");
+        // None = 全发（含调用者自己，/api/say 口径）。
+        hub.broadcast_all(None, id, &[7]);
+        assert!(arx.try_recv().is_ok());
+        assert!(brx.try_recv().is_ok());
+        assert!(crx.try_recv().is_ok());
+        // 已注销的连接收不到。
+        hub.unregister(3);
+        hub.broadcast_all(None, id, &[7]);
+        assert!(crx.try_recv().is_err());
+    }
+
+    /// P78：聊天节流门默认 1000ms；首放行、紧跟拒绝、间隔 0 恒放行。
+    #[test]
+    fn chat_gate_defaults_to_1s_and_zero_disables() {
+        let hub = BroadcastHub::new();
+        assert_eq!(hub.chat_min_interval_ms(), DEFAULT_CHAT_MIN_INTERVAL_MS);
+        assert_eq!(DEFAULT_CHAT_MIN_INTERVAL_MS, 1000);
+        assert!(hub.try_chat_gate(), "first broadcast passes");
+        assert!(!hub.try_chat_gate(), "immediate second broadcast is throttled");
+        hub.set_chat_min_interval_ms(0);
+        assert_eq!(hub.chat_min_interval_ms(), 0);
+        assert!(hub.try_chat_gate());
+        assert!(hub.try_chat_gate(), "interval 0 never throttles");
     }
 }

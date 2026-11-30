@@ -56,6 +56,8 @@ pub struct NetConfig {
     pub player_visibility: bool,
     /// P47 挖掘动画 0x05 广播开关；默认 false 保持既有 e2e 包流逐字节不变，生产入口显式打开。
     pub destroy_stage: bool,
+    /// P78 聊天广播（join/quit SystemChat 公告）开关；默认 false，生产入口显式打开。
+    pub chat_broadcast: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
@@ -102,6 +104,7 @@ impl Default for NetConfig {
             fluid: None,
             player_visibility: false,
             destroy_stage: false,
+            chat_broadcast: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -140,6 +143,7 @@ impl NetConfig {
             fluid: None,
             player_visibility: false,
             destroy_stage: false,
+            chat_broadcast: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -224,6 +228,12 @@ impl NetConfig {
     /// P47：开启挖掘进度广播（需同时 `.with_hub(...)`）；默认关闭保持旧包流。
     pub fn with_destroy_stage(mut self, enabled: bool) -> Self {
         self.destroy_stage = enabled;
+        self
+    }
+
+    /// P78：开启聊天广播（join/quit SystemChat 公告，需同时 `.with_hub(...)`）。
+    pub fn with_chat_broadcast(mut self, enabled: bool) -> Self {
+        self.chat_broadcast = enabled;
         self
     }
 

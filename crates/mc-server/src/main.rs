@@ -160,6 +160,8 @@ fn main() {
         .with_fluid(Arc::clone(&fluid))
         // P43：生产入口开启玩家实体互见（旧入口/既有 e2e 仍走默认关闭）。
         .with_player_visibility(true)
+        // P78：生产入口开启聊天广播（join/quit SystemChat 公告；旧 e2e 默认关闭）。
+        .with_chat_broadcast(true)
         // P47：生产入口开启挖掘进度 0x05 广播（旧 e2e 默认关闭，包流不变）。
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。

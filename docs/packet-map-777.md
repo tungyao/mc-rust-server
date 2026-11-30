@@ -164,3 +164,21 @@ ITEM 注册表共 1658 项，ENTITY_TYPE 共 161 项。
 `DropState::known` 隔离。`Ack`(0x04) 仍只回操作者本人，绝不进 hub 队列。
 未做：`player_info_update`(0x47) 的名字/tab 列表/皮肤（bitmask 无抓包验证，不猜字节）、
 `block_destruction`(0x05) 挖掘进度动画。
+
+## 9. Play 聊天广播（P78 新增，26.3/777）
+
+> 来源：本页 Play 包表（clientbound `system_chat` 124）+ 开源服 Pumpkin
+> （master，V_26_3=777）`system_chat_message.rs` 的 `write_packet_data` 真源 +
+> 本仓库 `data/777/packets.json`（`clientbound.play/system_chat` = 124）三方确认。
+> 刻意不用 PlayerChatMessage（要签名/session 密钥，见 Pumpkin
+> `player_chat_message.rs` 的 global_index/signature/salt/previous_messages，本任务不做）。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | System Chat（聊天框/announce） | `124` = `0x7C` | 无名 NBT component + overlay Bool（u8 0/1）；纯文本无样式时 component=StringTag（`0x08 + u16be len + utf8`，与 OpenScreen 标题同形，见 `play_entity.rs` 真机校准）；overlay=false 进聊天框、true 进 actionbar |
+| — | Player Chat（S2C `player_chat`=66 / C2S 相关） | — | P78 不做（签名链无抓包真值，不猜字节；p32 原 blocked 路径保持不动） |
+
+服务端（`chat_broadcast` 开关，库默认关、生产开，既有 e2e 包流不变）：
+join 公告 `"<name> joined the game"`、quit 公告 `"<name> left the game"`（vanilla 口径，
+`broadcast_all` 全服扇出、不按视距过滤、本人不收）；`/api/say` 与 `/api/broadcast`
+同 handler（纯文本 ≤256 字符 + overlay 可选，默认 1000ms 节流、超频 429）。

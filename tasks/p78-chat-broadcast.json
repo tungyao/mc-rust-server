@@ -1,0 +1,29 @@
+{
+  "id": "p78-chat-broadcast",
+  "title": "聊天广播：SystemChat实包解p32",
+  "status": "done",
+  "owner": "main",
+  "priority": "p0",
+  "deps": [],
+  "branch": "",
+  "created": "2026-11-30T02:37:18+00:00",
+  "updated": "2026-11-30T02:54:19+00:00",
+  "detail": "SystemChat实包解p32 blocked：包号124+无名NBT component+overlay（Pumpkin源码+数据表+wiki三方确认，刻意不用PlayerChat）；join/quit公告（chat_broadcast开关库默认关生产开）+/api/say与/api/broadcast同handler（256字符+1000ms节流429）；单测7+e2e1（双连接socket收124可解）；575 passed+gen全一致+预算无新增WARN；live实测待补跑；p32保持blocked后续可关",
+  "files": [
+    "crates/mc-protocol/src/packets/play_chat.rs",
+    "crates/mc-protocol/src/packets/mod.rs",
+    "crates/mc-network/src/broadcast.rs",
+    "crates/mc-network/src/lib.rs",
+    "crates/mc-network/src/config.rs",
+    "crates/mc-network/src/handshake_route.rs",
+    "crates/mc-network/src/login_route/login.rs",
+    "crates/mc-network/tests/chat_broadcast.rs",
+    "crates/mc-server/src/admin.rs",
+    "crates/mc-server/src/main.rs",
+    "crates/mc-server/src/admin_page.html",
+    "crates/mc-server/tests/admin_e2e.rs",
+    "docs/packet-map-777.md",
+    "HANDOFF.md",
+    "MEMORY.md"
+  ]
+}
