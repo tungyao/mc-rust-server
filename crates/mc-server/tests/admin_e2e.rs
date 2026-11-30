@@ -480,6 +480,42 @@ async fn admin_tools_recipes_gamemode_and_enchant_flow() {
     assert_eq!(online["online"][0]["gamemode"], "creative");
     assert!(online["online"][0]["pos"].is_array(), "old fields must remain");
 
+    // P82：切创造后客户端收到 0x41（flags 含 0x04 允许飞 + 0x08 创造）；
+    // 切回生存再收 0x41（flags 0x00，飞行位清零）。
+    let mut got_creative = false;
+    for _ in 0..40 {
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        if id == packets::PLAY_PLAYER_ABILITIES_S2C_ID {
+            let (a, used) = packets::PlayerAbilities::decode_body(&payload).unwrap();
+            assert_eq!(used, payload.len());
+            assert_eq!(a.flags, 0x0D);
+            assert_eq!((a.flying_speed, a.field_of_view), (0.05, 0.1));
+            got_creative = true;
+            break;
+        }
+    }
+    assert!(got_creative, "creative switch must deliver PlayerAbilities 0x41");
+    let (st, _) = http(
+        env.admin,
+        "POST",
+        "/api/gamemode",
+        r#"{"username":"ModePlayer","gamemode":"survival"}"#,
+    )
+    .await;
+    assert_eq!(st, 200);
+    let mut got_survival = false;
+    for _ in 0..40 {
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        if id == packets::PLAY_PLAYER_ABILITIES_S2C_ID {
+            let (a, used) = packets::PlayerAbilities::decode_body(&payload).unwrap();
+            assert_eq!(used, payload.len());
+            assert_eq!(a.flags, 0x00);
+            got_survival = true;
+            break;
+        }
+    }
+    assert!(got_survival, "survival switch must deliver PlayerAbilities 0x41 with flags 0");
+
     // 附魔开关：响应和在线表同步；再用 /api/give 发放镐子（旧端点不变）。
     let (st, b) = http(
         env.admin,

@@ -89,7 +89,8 @@ journal（恒开/窗口 10000）、天气状态（只更新服务端+面板，�
 **未完成 / 已知风险**：`p32` 聊天 blocked（等 777 聊天包抓包；SystemChat 路径 P78 已解，
 PlayerChat 签名链仍缺）；配方书（recipe book）未做——缺 `RecipeDisplayId` /
 `RecipeDisplayEntry` / `RecipeBookSettings` codec 与包 ID，硬做等于猜字节（§5.39）；
-天气 level 无渐变、seed 派生昼夜循环未做；飞行/创造槽未做（需抓包）；Tab 皮肤签名链/
+天气 level 无渐变、seed 派生昼夜循环未做；创造槽未做（需抓包）；飞行 0x41 已在 P82 落地
+（Pumpkin 源码确认，§5.71）；Tab 皮肤签名链/
 INITIALIZE_CHAT/DISPLAY_NAME/PRIORITY/HAT 未做（见 §5.70）；
 `Respawn 0x54` 已在 P62 落地（死亡等按钮+区块重发），不再是未完成。
 已知 flake：`p27_bonemeal` 与 `timer_persist leaf_decay` 并行负载偶发失败，隔离/单跑全过；
@@ -2063,6 +2064,48 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   本环境无 live 服，真机 Tab 目视回归（客户端 Tab 列表名字/延迟条）待补跑。
 - 残留：LATENCY 固定值（真 RTT 后续接）；INITIALIZE_CHAT / DISPLAY_NAME / PRIORITY / HAT
   均不发；皮肤签名链不做（空 properties）；p82–p83 各有任务，todo/untracked 不动。
+
+### 5.71 P82 能力同步实包（PlayerAbilities 0x41，关闭“飞行 0x41 未验证”）
+
+- 背景：创造/飞行此前只有服务端内存模式（P47 `hub.gamemode`），客户端从未收到能力包
+  （`broadcast.rs:42` 记“0x41 包体未抓包验证不猜字节”，见 §1.1/§5.30）。本任务改走开源源码逆向：
+  Pumpkin（Rust 开源服，master 支持 V_26_3=777，只读参照、未提交进仓库）
+  `player_abilities.rs` 全文（`i8 flags` + `f32 BE flying_speed` + `f32 BE field_of_view`；
+  flags `0x01` 无敌 / `0x02` 正在飞 / `0x04` 允许飞 / `0x08` 创造；
+  默认 `flying_speed` 0.05、`fov` 0.1）+ 本仓库 `data/777/packets.json`
+  （`player_abilities`=65）+ wiki 777 Play 表三方确认。
+- 口径：包号 **65（0x41）**（`PLAY_PLAYER_ABILITIES_S2C_ID` 由生成表编译期派生，不手写）；
+  包体 9 字节（flags + f32 BE + f32 BE）；创造下发 `0x0D`（无敌+允许飞+创造，
+  `0x02` 正在飞由客户端自己置位、服务端从不主动置位）、生存下发 `0x00`
+  （飞行中切生存先清 `0x02` 即落到此值）；flags 仅低 4 位有效，
+  高位出现解码拒绝（与 P81 未实现位整包拒绝同口径，二选一已锁定：拒绝）。
+  服务端仍做权威校验（飞行位只影响客户端表现，移动/挖掘判定不动；
+  C2S SB 40 上报忽略，不断线）。
+- 实现：`mc-protocol/src/packets/play_abilities.rs`（新，`PlayerAbilities` + `encode/decode_body`
+  + framed 打包；`packets/mod.rs` 注册 + 注册表测试追加 `player_abilities`）+
+  `mc-network/src/player_abilities.rs`（新，`abilities_for_mode/abilities_body` +
+  `apply_gamemode` 模式内存 + 0x41 原子联动，离线 false）+ `login.rs`
+  （`PlayOptions.player_abilities` 开关库默认关 + Join 序列完成（P81 0x47 之后、天气直补之前）
+  按当前模式给本连接直补一次 + 落盘恢复的模式已在 hub 注册后生效，同 P81 口径；
+  `NetConfig.player_abilities` + `handshake_route` 透传 + 生产 `main.rs` 开）+
+  `mc-server/src/admin.rs`（`/api/gamemode` 改走 `apply_gamemode`，响应形状不变）+
+  `docs/packet-map-777.md` §12。
+- 单测（13 新增）：`play_abilities` 协议 6（包号 65 + 表一致 + flags/默认值 + 创造体逐字节
+  `0D 3D4CCCD 3DCCCCD` 共 9B + 生存体逐字节 `00 …` + roundtrip/framed + trunc/高位拒绝 +
+  低 4 位全组合合法）；`player_abilities` 联动 3（模式→包体逐字节 + 切换内存+发包+隔离 +
+  离线 false 零包）；`config` 2 处断言（默认关 + builder 透传）。
+  e2e（`mc-network/tests/player_abilities.rs` 1 + `mc-server/tests/admin_e2e.rs` 扩展）：
+  Join 直补生存 0x00 逐字节 + 切创造收 0x41（flags `0x0D` 含 `0x04`/`0x08`）+
+  切回生存收 0x41（flags `0x00`）；后台联动（creative→`0x0D`→survival→`0x00`）走真实 HTTP。
+- 验证：`cargo test --workspace --exclude mc-server` **610 passed / 0 failed**
+  （600 + 10；mc-protocol 110 + mc-network lib 168 + player_abilities e2e；
+  并行 flake 本轮未现）；
+  `cargo test -p mc-server` 全绿（lib 22 + 集成 53/5/3/1；admin_e2e 含后台 gamemode→0x41 联动断言）；6 个 `gen_*.py --check` 全一致；
+  `check_budget.sh` 无新增 WARN（新文件均 <2000 行，未碰 `login_route/mod.rs`）；
+  `cargo check --workspace --tests` 无本任务新增 warning。
+  本环境无 live 服，真机飞行/疾速挖掘目视回归（双击空格起飞、创造疾速挖掘手感）待补跑。
+- 残留：LATENCY 仍固定值（P81）；C2S 飞行上报不做服务端校验（权威即忽略）；
+  p83 配方书有任务，todo/untracked 不动。
 
 ## 8. Git 状态 / 提交注意
 

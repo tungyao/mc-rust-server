@@ -55,6 +55,9 @@ pub struct PlayOptions {
     /// P81 玩家列表 Tab（0x47 全服 + 0x46 移除）开关：默认关闭保持既有 e2e 包流，
     /// 生产入口显式打开；与 P43 实体互见独立（只用 hub 快照，不依赖对外实体 id）。
     pub player_info: bool,
+    /// P82 能力同步 0x41（Join 按当前模式直补 + `/api/gamemode` 联动真发）开关：
+    /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
+    pub player_abilities: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -91,6 +94,7 @@ impl PlayOptions {
             stats: false,
             craft_session_persist: true,
             player_info: false,
+            player_abilities: false,
         }
     }
 
@@ -156,6 +160,12 @@ impl PlayOptions {
     /// P81：打开玩家列表 Tab（0x47/0x46，需同时带 `hub`）；默认关闭。
     pub fn with_player_info(mut self, enabled: bool) -> Self {
         self.player_info = enabled;
+        self
+    }
+
+    /// P82：打开能力同步 0x41（Join 直补 + gamemode 联动，需同时带 `hub`）；默认关闭。
+    pub fn with_player_abilities(mut self, enabled: bool) -> Self {
+        self.player_abilities = enabled;
         self
     }
 
@@ -548,11 +558,31 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
             );
         }
     }
+    // P82：能力同步 0x41（Join 序列尾部，P81 0x47 之后、天气直补之前）：
+    // 按当前 hub 模式给**本连接**直写一次（创造 0x0D / 生存 0x00 + 默认速度；
+    // 落盘恢复的模式已在 hub 注册后生效，见上 `apply_persisted_settings`）。
+    if opts.player_abilities {
+        send_join_abilities(stream, opts).await?;
+    }
     // P79：进服天气补发（Join 序列尾部，P78 公告之后，不插既有包序）：
     // 只在当前非晴时给**本连接**直写 GameEvent（Begin + 双 level），晴天零包
     // （客户端默认即晴），全部既有 e2e 包流一字不变。
     send_join_weather(stream, opts).await?;
     play_loop(stream, addr, profile, opts, keepalive_id, view, &world, cache, mutable, outbox).await
+}
+
+/// P82 Join 能力直补：读 hub 当前模式（缺 hub/旧入口按生存处理，零包风险无），
+/// 给本连接直写一个 0x41（创造 `0x0D` / 生存 `0x00` + 默认速度）。
+/// 开关默认关（旧包流逐字节不变）；只直写自己，不进 hub 合并队列。
+async fn send_join_abilities<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+) -> io::Result<()> {
+    let mode = opts.hub.as_ref().map(|h| h.gamemode(opts.conn_id)).unwrap_or_default();
+    let body = crate::player_abilities::abilities_body(mode);
+    write_packet_any(stream, packets::PLAY_PLAYER_ABILITIES_S2C_ID, &body, opts.threshold).await?;
+    debug!("play join abilities sync conn_id={} mode={:?}", opts.conn_id, mode);
+    Ok(())
 }
 
 /// P79 Join 天气补发：读 `DropState.world_time` 的当前天气（缺 drops/旧入口

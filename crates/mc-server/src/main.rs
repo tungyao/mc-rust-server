@@ -164,6 +164,8 @@ fn main() {
         .with_chat_broadcast(true)
         // P81：生产入口开启玩家列表 Tab（0x47/0x46；旧 e2e 默认关闭，包流不变）。
         .with_player_info(true)
+        // P82：生产入口开启能力同步 0x41（Join 直补 + gamemode 联动；旧 e2e 默认关闭）。
+        .with_player_abilities(true)
         // P47：生产入口开启挖掘进度 0x05 广播（旧 e2e 默认关闭，包流不变）。
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。

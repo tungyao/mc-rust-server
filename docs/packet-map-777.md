@@ -228,3 +228,19 @@ Join 序列完成后新人补旧人（旧人条目打成**一个** 0x47 只发�
 （actions=`0x1D`=ADD+MODE+LISTED+LATENCY）全服扇出（含新人自己，P78 公告之后、
 天气直补之前，不插包序）；KeepAlive 回显刷新 LATENCY（只带 `0x10` 单分支，
 固定值 50ms，真 RTT 后续接）；断线先发 0x46 再注销（逝者不收，与 0x4E 互不冲突）。
+
+## 12. Play 能力同步（P82 新增，26.3/777）
+
+> 来源：本页 Play 包表（clientbound `player_abilities` 65）+ 开源服 Pumpkin
+> （master，V_26_3=777）`player_abilities.rs` 全文（`i8 flags` + `f32 BE flying_speed` +
+> `f32 BE field_of_view`；flags `0x01` 无敌 / `0x02` 正在飞 / `0x04` 允许飞 /
+> `0x08` 创造；默认 `flying_speed` 0.05、`fov` 0.1）+ 本仓库 `data/777/packets.json` 三方确认。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | Player Abilities（飞行/创造） | `65` = `0x41` | i8 flags + f32 BE + f32 BE，共 9B；创造 `0x0D`（无敌+允许飞+创造）、生存 `0x00`；flags 仅低 4 位有效，高位出现解码拒绝（P81 同口径） |
+
+服务端（`player_abilities` 开关，库默认关、生产开，既有 e2e 包流不变）：
+Join 序列尾部（P81 0x47 之后、天气直补之前）按当前模式给本连接直补一次；
+`/api/gamemode` 切换后联动真发（创造 `0x0D` / 生存 `0x00`，飞行中切生存先清 `0x02`）；
+服务端仍做权威校验（飞行位只影响客户端表现，移动/挖掘判定不动；C2S SB 40 上报忽略）。

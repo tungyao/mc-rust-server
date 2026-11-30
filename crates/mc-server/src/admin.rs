@@ -359,6 +359,8 @@ struct KickReq {
 
 /// P47：工具附魔开关（`none` / `fortune` / `silk_touch`），按连接设置，仅当前会话。
 /// P47 游戏模式切换请求（username 或 conn_id + survival|creative）。
+/// P82：切换成功后经 `mc_network::apply_gamemode` 联动真发 0x41（创造 `0x0D` /
+/// 生存 `0x00`）；模式内存先生效，投递只影响即时显示。
 #[derive(Debug, Deserialize)]
 struct GamemodeReq {
     username: Option<String>,
@@ -394,7 +396,7 @@ fn handle_gamemode(state: &AdminState, body: &[u8]) -> AdminResponse {
         Ok(v) => v,
         Err(e) => return AdminResponse::err(400, e),
     };
-    if !state.hub.set_gamemode(conn, mode) {
+    if !mc_network::apply_gamemode(&state.hub, conn, mode) {
         return AdminResponse::err(400, format!("offline conn {conn}"));
     }
     persist_gamemode(state, conn, &user, mode);

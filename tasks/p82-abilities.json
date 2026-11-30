@@ -1,0 +1,29 @@
+{
+  "id": "p82-abilities",
+  "title": "能力：PlayerAbilities 0x41飞行创造",
+  "status": "done",
+  "owner": "main",
+  "priority": "p0",
+  "deps": [],
+  "branch": "",
+  "created": "2026-11-30T02:37:18+00:00",
+  "updated": "2026-11-30T04:06:36+00:00",
+  "detail": "PlayerAbilities 0x41实包：Pumpkin真值i8 flags+f32BE+f32BE；创造0x0D/生存0x00；Join尾部直补+后台gamemode联动真发；单测13+e2e2；610 passed+mc-server全绿+6 gen一致+预算无新增WARN；live飞行目视待补跑",
+  "files": [
+    "crates/mc-protocol/src/packets/play_abilities.rs",
+    "crates/mc-protocol/src/packets/mod.rs",
+    "crates/mc-network/src/player_abilities.rs",
+    "crates/mc-network/src/lib.rs",
+    "crates/mc-network/src/broadcast.rs",
+    "crates/mc-network/src/login_route/login.rs",
+    "crates/mc-network/src/config.rs",
+    "crates/mc-network/src/handshake_route.rs",
+    "crates/mc-server/src/main.rs",
+    "crates/mc-server/src/admin.rs",
+    "crates/mc-network/tests/player_abilities.rs",
+    "crates/mc-server/tests/admin_e2e.rs",
+    "docs/packet-map-777.md",
+    "HANDOFF.md",
+    "MEMORY.md"
+  ]
+}

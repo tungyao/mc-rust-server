@@ -39,7 +39,9 @@ pub struct QueuedPacket {
 }
 
 /// P47 游戏模式：默认生存；创造模式即时破坏不扣物品、放置不消耗手持。
-/// 飞行未做（Player Abilities 0x41 包体未抓包验证，不猜字节，见 HANDOFF）。
+/// P82 飞行能力已落地（Player Abilities 0x41 真发包，见 `player_abilities`）：
+/// 创造下发 flags `0x0D`（无敌+允许飞+创造）、生存下发 `0x00`；服务端仍做权威校验
+/// （飞行位只影响客户端表现，移动/挖掘判定不动）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GameMode {
     #[default]

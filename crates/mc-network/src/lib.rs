@@ -10,6 +10,7 @@ pub mod framing;
 pub mod handshake_route;
 pub mod login_route;
 pub mod play_events;
+pub mod player_abilities;
 pub mod player_info;
 pub mod player_visibility;
 pub mod socket_ecs;
@@ -38,6 +39,7 @@ pub use login_route::{
     notify_login_success, PlayOptions,
 };
 pub use play_events::PlayEvent;
+pub use player_abilities::{abilities_body, abilities_for_mode, apply_gamemode};
 pub use player_info::{announce_leave_info, gamemode_id, refresh_latency, send_join_player_info, PLAYER_INFO_LATENCY_MS};
 pub use player_visibility::{next_player_entity_id, FIRST_PLAYER_ENTITY_ID};
 pub use socket_ecs::{handoff_to_ecs, AcceptedSocket, EcsSocket, SocketEcsRuntime, SocketMode};
