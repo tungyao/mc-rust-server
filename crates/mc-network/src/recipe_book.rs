@@ -1,9 +1,9 @@
 //! recipe_book: P83 配方书 Join 下发 + P92 空书修复（只兼容 26.3/777）。
 //!
 //! 口径（最小可用，字段含义见 `mc_protocol::packets::{play_recipe_book, play_update_recipes}`）：
-//! Join 完成后直写三个包：UpdateRecipes（0x88 全量 1185）→ Add（0x4B replace 全量）
-//! → Settings（crafting_open=true，其余关）。内容对所有连接相同，直接走本人 socket
-//! 直写，不进 hub 合并队列（与 P82 0x41 同形）。
+//! Join 完成后直写三个包：UpdateRecipes（0x88 全量 1185）→ Add（0x4B 空 replace，
+//! 2026-11-30 真机回退）→ Settings（crafting_open=true，其余关）。内容对所有连接相同，
+//! 直接走本人 socket 直写，不进 hub 合并队列（与 P82 0x41 同形）。
 //!
 //! 生成规则（`0311` 起草，二选一已锁定，不两种混用；P92 补分类/组真值）：
 //! - 条目来源：`mc_world::crafting::RECIPES` 全量（1185 条，`check_recipes.py`
@@ -84,7 +84,10 @@ fn slot_for_cell(cell: i32) -> SlotDisplay {
     slot_for_need(cell)
 }
 
-/// 由 1185 表构造完整 Add（`replace=true`；调用方编码或检查）。
+/// 由 1185 表构造完整 Add（`replace=true`）。
+///
+/// 当前不上路线（Join 发空 Add，见 `recipe_book_add_body`）：保留给 P93 真格式
+/// 直接复用，单测继续 pin 住表→展示映射。
 pub fn recipe_book_add_entries() -> RecipeBookAdd {
     let mut entries = Vec::with_capacity(mc_world::crafting::RECIPES.len());
     for r in mc_world::crafting::RECIPES {
@@ -125,10 +128,16 @@ pub fn recipe_book_add_entries() -> RecipeBookAdd {
     RecipeBookAdd { replace: true, entries }
 }
 
-/// Join 下发的 Add 包体（`replace=true` + 1185 条）。
+/// Join 下发的 Add 包体。
+///
+/// 2026-11-30 真机证伪：旧 1185 条自定格式被原版解码器拒绝（`No value with id 11`，
+/// 直接断线），在 P93 按 jar 真值（entries 先行 + `RecipeDisplayEntry` 完整形）重写
+/// codecs 之前，只发空 Add（`replace=true` + 0 条目，体 `[0x00, 0x01]`）。
+/// 配方书回到 P83 前的空白行为，先保证能进服。1185 构建器
+/// （`recipe_book_add_entries`）保留给 P93 直接复用，单测继续 pin 住表映射。
 pub fn recipe_book_add_body() -> Vec<u8> {
     let mut body = Vec::new();
-    recipe_book_add_entries().encode_body(&mut body);
+    RecipeBookAdd { replace: true, entries: Vec::new() }.encode_body(&mut body);
     body
 }
 
@@ -170,11 +179,15 @@ pub fn update_recipes_entries() -> UpdateRecipes {
     UpdateRecipes { recipes }
 }
 
-/// Join 下发的 UpdateRecipes 包体（1185 条）。
+/// Join 下发的 UpdateRecipes 包体。
+///
+/// 2026-11-30 真机证伪：旧 1185 条 DynamicRecipe 自定形被原版拒绝
+///（`IdentifierException: ... minecraft:\u0004`；真 `update_recipes` 是
+/// `(itemSets map, stonecutterRecipes set)`，见 `play_update_recipes` 头部）。
+/// 在 P93 按真值实现之前，只发空真形 `[0x00, 0x00]`。1185 构建器
+///（`update_recipes_entries`）保留给 P93 直接复用，单测继续 pin 住表映射。
 pub fn update_recipes_body() -> Vec<u8> {
-    let mut body = Vec::new();
-    update_recipes_entries().encode_body(&mut body);
-    body
+    mc_protocol::packets::empty_update_recipes_body()
 }
 
 #[cfg(test)]
@@ -308,14 +321,20 @@ mod tests {
     }
 
     #[test]
-    fn full_1185_add_body_decodes_exactly() {
-        // 生产包体自洽：解回条目数 1185 + 精确消费 + 首条名一致。
+    fn join_add_body_is_empty_replace_while_builder_still_covers_1185() {
+        // Join 上路线体：空 Add（replace=true + 0 条目），精确消费。
+        // 真机已证伪 1185 自定格式（`No value with id 11` 断线），P93 真格式前保底可解。
         let body = recipe_book_add_body();
+        assert_eq!(body, vec![0x00, 0x01]);
         let (got, used) = Add::decode_body(&body).unwrap();
         assert_eq!(used, body.len());
         assert!(got.replace);
-        assert_eq!(got.entries.len(), 1185);
-        assert_eq!(got.entries[0].name, mc_world::crafting::RECIPES[0].name);
+        assert!(got.entries.is_empty());
+        // 构建器保留给 P93：1185 表→展示映射仍全量 pin（不上路线）。
+        let add = recipe_book_add_entries();
+        assert!(add.replace);
+        assert_eq!(add.entries.len(), 1185);
+        assert_eq!(add.entries.len(), RECIPE_BOOK_ENTRY_COUNT);
         // Settings 生产包体：P92 crafting_open=true（[1,0,0,0,0,0,0,0]）。
         assert_eq!(recipe_book_settings_body(), vec![1, 0, 0, 0, 0, 0, 0, 0]);
     }
@@ -336,7 +355,10 @@ mod tests {
     }
 
     #[test]
-    fn update_recipes_covers_1185_with_true_categories_and_groups() {
+    fn join_update_body_is_empty_true_shape_while_builder_still_covers_1185() {
+        // Join 上路线体：空真形 `[0x00, 0x00]`（空 map + 空 set；真机证伪旧 1185 自定形后回退）。
+        assert_eq!(update_recipes_body(), vec![0x00, 0x00]);
+        // 构建器保留给 P93：1185 表映射仍全量 pin（不上路线）。
         assert_eq!(mc_world::crafting::RECIPES.len(), 1185);
         assert_eq!(UPDATE_RECIPES_ENTRY_COUNT, 1185);
         let ur = update_recipes_entries();
@@ -376,10 +398,11 @@ mod tests {
             .count();
         assert_eq!(shaped_n, 827);
         assert_eq!(shaped_seen, shaped_n);
-        // 生产包体自洽：解回 1185 + 精确消费。
-        let body = update_recipes_body();
-        let (got, used) = UR::decode_body(&body).unwrap();
-        assert_eq!(used, body.len());
+        // 构建器自洽（不上路线）：自编码解回 1185 + 精确消费。
+        let mut enc = Vec::new();
+        ur.encode_body(&mut enc);
+        let (got, used) = UR::decode_body(&enc).unwrap();
+        assert_eq!(used, enc.len());
         assert_eq!(got.recipes.len(), 1185);
     }
 

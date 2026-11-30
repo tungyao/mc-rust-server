@@ -737,7 +737,8 @@ async fn send_join_commands<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 /// P83 Join 配方书直补 + P92 空书修复：UpdateRecipes（0x88 全量 1185）→ Add
-///（0x4B replace 全量）→ Settings（0x4D crafting_open=true，其余关），
+///（0x4B 空 replace，2026-11-30 真机证伪 1185 自定格式后回退，见 recipe_book.rs）
+/// → Settings（0x4D crafting_open=true，其余关），
 /// P92 包序 pin（见 `join_recipe_book_packet_order`），不插既有包序。
 ///
 /// 给本连接直写三次（内容静态，所有人相同；不进 hub 合并队列）。
@@ -761,7 +762,7 @@ async fn send_join_recipe_book<S: AsyncRead + AsyncWrite + Unpin>(
     write_packet_any(stream, packets::PLAY_RECIPE_BOOK_ADD_S2C_ID, &add, opts.threshold).await?;
     let settings = crate::recipe_book::recipe_book_settings_body();
     write_packet_any(stream, packets::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, &settings, opts.threshold).await?;
-    debug!("play join recipe book sync conn_id={} entries={}", opts.conn_id, crate::recipe_book::RECIPE_BOOK_ENTRY_COUNT);
+    debug!("play join recipe book sync conn_id={} add_entries=0(table {} held for P93)", opts.conn_id, crate::recipe_book::RECIPE_BOOK_ENTRY_COUNT);
     Ok(())
 }
 /// 给本连接直写一个 0x41（创造 `0x0D` / 生存 `0x00` + 默认速度）。

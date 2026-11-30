@@ -2670,6 +2670,75 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   差异见 `play_recipe_book.rs` 头部，真机联调以抓包为准；furnace 系 UpdateRecipes
   最小形（无 cookingtime/experience）生产无条目，仅合成覆盖。
 
+### 5.82 recipe_book_add 真机断线回退（空 Add 保底，P93 真格式待做）
+
+> 用户原版 26.3 进服即断线：`debug/disconnect-2026-11-30_22.57.32-client.txt`，
+> `DecoderException: Failed to decode packet 'clientbound/minecraft:recipe_book_add'`，
+> `Caused by: IllegalArgumentException: No value with id 11`
+> （`IdMap.byIdOrThrow`，客户端把本服某字节当注册表 id 读）。
+> 根因（P83/P92 残留）：本服 Add 是自定格式（replace 先行 + name/category/display/
+> flags 条目），与原版完全错位——客户端按真序读 `count=1`（本服 replace 字节），
+> 随即把 `acacia_boat` 的名长 11 当注册表 id 读而崩溃。
+> jar 真值（`26.3.jar`，`javap -c` 直读，未混淆，未入库）：
+> `ClientboundRecipeBookAddPacket = (entries: List<Entry>, replace: bool)`，
+> 线序 **[entries...][replace]**；`Entry = (RecipeDisplayEntry, flags u8)`；
+> `RecipeDisplayEntry = (RecipeDisplayId VarInt, display 类型派发,
+> group OptionalVarInt, category 注册表id, craftingRequirements optional(list))`；
+> display/slot 均为类型注册表派发（各带 craftingStation 等完整字段）。
+> `RecipeBookSettings` 经 jar 实证为 4×TypeSettings = 8 bool（crafting/furnace/
+> blast/smoker 各开+过滤），与 Pumpkin 全文一致，0x4D 保持不动。
+
+- 协议（`play_recipe_book.rs`）：`RecipeBookAdd` 编解码翻为真序
+  [entries][replace]（旧 replace 先行已修正）；模块头记录 jar 真值 + 证伪过程；
+  旧自定形 type id 表降为"P93 参考，不再上路"；最小体逐字节向量与 splice 索引、
+  `neg`/shaped_bad 向量同步跟随新序；空 Add 体 `[0x00, 0x01]` 单测 pin。
+- 服务端（`recipe_book.rs` + `login.rs`）：Join 只发空 Add（replace=true + 0 条目），
+  配方书回到 P83 前空白行为，先保证能进服；1185 构建器保留给 P93 直接复用，
+  其表映射单测（1185/category 四页/shaped 827/composite 口径）一字不动；
+  `RECIPE_BOOK_ENTRY_COUNT` 仍为表规模，Join 日志改为打印实际发送数 0。
+- e2e（`tests/recipe_book.rs`）：Add 断言改为 replace=true + 0 条目；
+  Add 内容/分类/分布断言删除（以 UpdateRecipes 为准保留），包序 pin 不变。
+- 验证：`mc-protocol` 8 + `mc-network` lib 7 + e2e 1 全绿；新二进制重启 live 服，
+  `live_play smoke` PASS（Join 通路回归）；`Add` 体 `[0x00, 0x01]` 按真序精确消费。
+  **待用户用原版客户端重进服确认**（不再断线为通过标准）。
+- 残留（P93）：按 jar 真值重写 Add codecs（display/slot 类型注册表 id + 各完整形 +
+  category 注册表 id + Ingredient codec + group/requirements），恢复 1185 下发；
+  `place_ghost_recipe` 0x40 仍未做；`docs/packet-map-777.md` §13 已同步更新。
+
+### 5.83 update_recipes 真形 + commands parser 注册表 id（真机连环断线续修，未提交）
+
+> 背景：§5.82 空 Add 修复后用户重进，客户端改报
+> `DecoderException: Failed to decode packet 'clientbound/minecraft:update_recipes'`，
+> `Caused by: IdentifierException: Non [a-z0-9/._-] character in path of location:
+> minecraft:\u0004`（`debug/disconnect-2026-11-30_23.15.08-client.txt`）。
+> 本服 0x88 是 1185 条 DynamicRecipe 自定格式，原版 26.3 的真 `update_recipes`
+> 根本不是条目表——jar 真值（`26.3.jar`，`javap -c` 直读）：
+> `ClientboundUpdateRecipesPacket = (itemSets: Map<ResourceKey<RecipePropertySet>,
+> RecipePropertySet>, stonecutterRecipes: SingleInputSet)`，
+> 线序 [map][set]，全空即 `[0x00, 0x00]`（map `ByteBufCodecs.map` 空计数 +
+> `SingleInputSet.noRecipeCodec` 的 list 空计数，各 1 个 VarInt 0）。
+> 旧 1185 格式把 `count=1185` 当 map 条目数喂给客户端，首个 key 的 Identifier
+> 解析读到槽位 type 字节 `0x04` 即崩溃。22:57 首报只崩 0x4B 而 0x88 幸免，
+> 系旧二进制 Join 尚未含 0x88（以字节对齐反推，真机以抓包为准），不是解码器宽容。
+
+- 协议（`play_update_recipes.rs`）：新增 `empty_update_recipes_body()`（`[0x00, 0x00]`
+  单测 pin）；1185 构建器/自洽单测保留给 P93（display/slot 映射是真格式配料载荷基础）。
+- 服务端（`recipe_book.rs` + e2e）：Join 0x88 改发空真形；e2e 改断言 2 字节精确相等，
+  表映射断言改走构建器（不上路线）；`login.rs` 注释同步。
+- commands 顺手校准（同次真机窗口的下一嫌疑，P87 自标离线兜底；jar 同源实证）：
+  parser 不是 String 而是 `COMMAND_ARGUMENT_TYPE` 注册表 VarInt id
+  （`ArgumentTypeInfos.bootstrap` 注册顺序：bool=0/float=1/double=2/integer=3/long=4/string=5）；
+  props 与旧实现一致（bool 无载荷、string `writeEnum` 序号、数字系 flags+BE 界值），
+  旧代码把 parser 名直写即错位。`play_commands.rs` 编解码翻为 VarInt id +
+  名↔id 全 pin 单测 + reject 向量同步；net 联动/e2e 全绿；`packet-map §17` 翻正。
+- 验证：`mc-protocol`（update_recipes 5 + commands 5）+ `mc-network` lib（recipe_book 7 +
+  commands 2）+ e2e（recipe_book + commands）全绿；新二进制重启 live 服，
+  `live_play smoke` PASS。**待用户用原版客户端重进服确认**（0x88→0x4B→0x4D→0x10→0x77
+  逐个过包；若再断线，按新报告包名继续按 jar 真值对齐）。
+- 残留（P93）：itemSets/stonecutterRecipes 真内容（切石机 UI 配方展示、配方书解锁态）、
+  Add 真格式，均需 display/slot/category/Ingredient 全套注册表实现；`minecraft:*`
+  parser 全系仍拒绝；`docs/packet-map-777.md` §13/§17 已同步。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

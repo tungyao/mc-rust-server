@@ -255,21 +255,31 @@ Join 序列尾部（P81 0x47 之后、天气直补之前）按当前模式给本
 > notification / `0x02` highlight；category id 0..12）+
 > `recipe_book_settings.rs`（8 bool，crafting 开/过滤、furnace 开/过滤、blast 开/过滤、
 > smoker 开/过滤）+ `recipe_book_remove.rs` 全文 + 本仓库 `data/777/packets.json` 三方确认。
-> Add/Remove 包体是本服最小自定格式（Pumpkin 完整版要物品注册表 + NBT + HolderSet，
-> 本服暂不实现；偏差已在 `play_recipe_book.rs` 模块头标出：Add 的 replace 本服先行、
-> Pumpkin 殿后；Remove 本服用条目名、Pumpkin 用 display-id）。
+> Add 包体：**2026-11-30 真机证伪** —— 旧自定格式（replace 先行 + name/category/display/
+> flags 条目）被原版解码器拒绝（`DecoderException: Failed to decode packet
+> 'clientbound/minecraft:recipe_book_add'`，`Caused by: IllegalArgumentException:
+> No value with id 11`）。jar 真值（`26.3.jar`，`javap -c` 直读，未混淆）：
+> `ClientboundRecipeBookAddPacket = (entries: List<Entry>, replace: bool)`，
+> 线序 **[entries...][replace]**（replace 殿后）；`Entry = (contents: RecipeDisplayEntry,
+> flags: u8)`；`contents = (id: RecipeDisplayId VarInt, display: 类型注册表派发,
+> group: OptionalVarInt, category: category注册表id,
+> craftingRequirements: optional(list(Ingredient)))`。
+> 在 P93 按此重写 codecs 之前，Join 只发空 Add（`replace=true` + 0 条目）保底可解；
+> 1185 构建器保留给 P93 直接复用。
+>
+> 旧类型 id 口径（Pumpkin 参照，已证伪，仅供 P93 重写参考，不再上路）：
+> display 0 shapeless / 1 shaped / 2 furnace；slot 0 empty / 1 any_fuel /
+> 4 item / 5 item_stack / 10 composite；entry flags `0x01` / `0x02`；category 0..12。
 
 | 方向 | 包 | 777 ID | 线格式（本服实现） |
 |---|---|---|---|
-| S2C | Recipe Book Settings（配方书开关） | `77` = `0x4D` | 8 bool（Pumpkin 顺序，见上）；本服 Join 只发全关（8×`0x00`） |
-| S2C | Recipe Book Add（配方书条目） | `75` = `0x4B` | replace bool + VarInt 人数 + 条目数组（name String + category VarInt + display VarInt + flags u8 + 按 type 的 displays）；未知 display/slot 类型、category 越界、flags 高位一律整包拒绝 |
-| S2C | Recipe Book Remove（配方书移除） | `76` = `0x4C` | VarInt 人数 + 条目名 String 数组（服务端当前不下发，编解码先行） |
+| S2C | Recipe Book Settings（配方书开关） | `77` = `0x4D` | 8 bool（Pumpkin 顺序 + jar `RecipeBookSettings` 4×TypeSettings 实证，见下）；本服 Join 发 crafting_open=true、其余关（P92） |
+| S2C | Recipe Book Add（配方书条目） | `75` = `0x4B` | VarInt 条目数 + 条目数组 + replace bool（**真序 entries 先行**）；当前只发空 Add（`[0x00, 0x01]`，replace=true + 0 条目），1185 构建器保留给 P93 |
+| S2C | Recipe Book Remove（配方书移除） | `76` = `0x4C` | VarInt 人数 + 条目名 String 数组（服务端当前不下发，编解码先行；Pumpkin 侧是 display-id 数组，偏差见协议头） |
 
 服务端（`recipe_book` 开关，库默认关、生产开，既有 e2e 包流不变）：
-Join 序列尾部（P82 0x41 之后、天气直补之前）给本连接直写 Settings 全关 + Add
-（`replace=true`，条目由 1185 表生成：shaped→type 1 带 cells 宽高、shapeless→type 0；
-tag 料走 Pumpkin 同款 composite 口径、多成员不展开首成员；category 统一填 3、
-flags 全 0；炉子系 type 2 生产包 0 条、编解码支持）。真机配方书目视回归待补跑。
+Join 序列尾部（P82 0x41 之后、天气直补之前）给本连接直写 UpdateRecipes 0x88 全量
+1185 + 空 Add 0x4B + Settings 0x4D。真机配方书目视回归待补跑（P93 真格式后补）。
 
 ## 14. Play 挖掘动画广播（P84 新增，26.3/777）
 
@@ -372,29 +382,32 @@ displays 只 unicast 给新人（按名/(榜,人)/槽排序，空榜零包）；
 死亡重生按钮给本人 unicast CUSTOM Deaths(32) + 1；放置暂不推（后续接）。
 真机记分板目视回归待补跑（§5.75）。
 
-### §17 命令声明与补全（P87，最小可用）
+### §17 命令声明与补全（P87，最小可用；2026-11-30 jar 真值校准 parser id）
 
-> 离线兜底（Pumpkin 待联网复核，未进仓库）：本环境 DNS 不通，
-> `curl raw.githubusercontent.com/.../commands.rs` 直接 `Could not resolve host`，
-> 故 Pumpkin 真源现拉失败。包号用本仓库 `data/777/packets.json`
-> （`clientbound.play/commands` = 16 = `0x10`）+ minecraft.wiki 777 Play 表同值
-> 交叉确认（不猜号）；Pumpkin `packet.rs` 的 `COMMANDS` 与
-> `commands.rs`（flags/children/redirect/name/parser/suggestions 分支、
-> brigadier parser props）待联网后重拉复核，已在
-> `play_commands.rs` 模块头标出偏差与残留。wiki 口径：
-> `VarInt 节点数 + 节点数组 + VarInt root`；节点 =
-> `flags u8`（`0x03` type 0 root/1 literal/2 argument；`0x04` 可执行；
+> jar 真值（`26.3.jar`，`javap -c` 直读，未混淆）：`ClientboundCommandsPacket.Entry.write`
+> = flags u8 + children VarInt 数组 +（`0x08` 时）redirect VarInt + stub；
+> `ArgumentNodeStub.write` = name String + `serializeCap` +（`0x10` 时）suggestion Identifier；
+> `serializeCap` = `COMMAND_ARGUMENT_TYPE` 注册表 VarInt id +
+> `ArgumentTypeInfo.serializeToNetwork`（props）。
+> 注册顺序（`ArgumentTypeInfos.bootstrap`，id 即注册下标）：`brigadier:bool`=0 /
+> `brigadier:float`=1 / `brigadier:double`=2 / `brigadier:integer`=3 /
+> `brigadier:long`=4 / `brigadier:string`=5 / `entity`=6 …。
+> props 与旧实现一致（jar 实证：bool 无载荷；string `writeEnum` 序号；
+> 数字系 flags u8 + BE 定长界值）。旧代码曾把 parser 名当 String 直写，
+> 原版按 VarInt 读注册表 id 即错位——2026-11-30 已修正（见 `play_commands.rs` 头部）。
+> 包号用本仓库 `data/777/packets.json`（`clientbound.play/commands` = 16 = `0x10`）+
+> minecraft.wiki 777 Play 表同值交叉确认（不猜号）。
+> 节点 = `flags u8`（`0x03` type 0 root/1 literal/2 argument；`0x04` 可执行；
 > `0x08` 有 redirect；`0x10` 有 suggestions；保留位须 0）+
 > `VarInt children 数 + VarInt 索引数组` +（有 redirect 时）`VarInt redirect` +
-> （type 1/2 时）`name String` +（type 2 时）`parser String + props` +
-> （有 suggestions 时）`suggestions String`。
+> （type 1/2 时）`name String` +（type 2 时）`parser VarInt 注册表 id + props` +
+> （有 suggestions 时）`suggestions Identifier`。
 
 | 方向 | 包 | 777 ID | 线格式（本服实现） |
 |---|---|---|---|
-| S2C | Commands（命令声明） | `16` = `0x10` | VarInt 节点数 + 节点数组 + VarInt root；节点见上；parser 白名单 `brigadier:bool`（无载荷）/`brigadier:string`（VarInt 0 single/1 quotable/2 greedy）/`brigadier:integer`（u8 flags `0x01` 有 min/`0x02` 有 max + 可选 i32 BE）/`float`（f32 BE）/`double`（f64 BE）/`long`（i64 BE）；`minecraft:*` 系未知 parser 整包拒绝；节点数 `1..=256`、children `0..=32`、索引越界/负数/保留位/类型错配整包拒绝 |
+| S2C | Commands（命令声明） | `16` = `0x10` | VarInt 节点数 + 节点数组 + VarInt root；节点见上；parser 为注册表 VarInt id（bool=0/float=1/double=2/integer=3/long=4/string=5）+ props：bool 无载荷 / string VarInt 序号（0 single/1 quotable/2 greedy）/ integer u8 flags（`0x01` min/`0x02` max）+ i32 BE（float f32/double f64/long i64 同形）；`minecraft:*` 系未知 id 整包拒绝；节点数 `1..=256`、children `0..=32`、索引越界/负数/保留位/类型错配整包拒绝 |
 
-数字 bound 口径（wiki `Float/Double/Integer/Long` 固定 BE，不是 VarInt；若 Pumpkin
-真值是 VarInt bound，真机联调以抓包为准，编解码对称，单测锁定当前形）。
+数字 bound 口径（jar `writeInt/writeFloat/writeDouble/writeLong` 固定 BE，单测锁定）。
 
 服务端（`commands` 开关，库默认关、生产开，既有 e2e 包流不变）：
 Join 序列尾部（配方书之后、天气直补之前，不插既有包序）：给本连接直写一次

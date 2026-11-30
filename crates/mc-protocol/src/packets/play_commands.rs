@@ -14,17 +14,22 @@
 //!   `VarInt children 数 + VarInt 索引数组` +
 //!   （has redirect 时）`VarInt redirect` +
 //!   （type 1/2 时）`name String` +
-//!   （type 2 时）`parser String + 按 parser 的 props` +
+//!   （type 2 时）`parser VarInt（COMMAND_ARGUMENT_TYPE 注册表 id）+ 按 info 的 props` +
 //!   （has suggestions 时）`suggestions String`（如 `minecraft:ask_server`）。
-//! - parser 白名单（本服最小可用；未知 parser 整包拒绝）：
-//!   `brigadier:bool`（无载荷）/ `brigadier:string`（VarInt 0 single / 1 quotable /
-//!   2 greedy，越界拒绝）/ `brigadier:integer`（u8 flags `0x01` 有 min / `0x02`
-//!   有 max，保留位拒绝 + 可选 i32 BE min/max）/ `brigadier:float`（同形，f32 BE）/
-//!   `brigadier:double`（同形，f64 BE）/ `brigadier:long`（同形，i64 BE）。
-//!   `minecraft:*` 系（entity/block_pos/item_stack …）暂不实现，出现即拒绝
-//!   （本服声明树只用白名单内 parser，不触发；后续按 Pumpkin 真值扩展）。
-//!   数字 bound 用固定 BE（wiki `Float/Double/Integer/Long` 口径），不是 VarInt；
-//!   若 Pumpkin 真值是 VarInt bound，真机联调以抓包为准（编解码对称，单测锁定当前形）。
+//! - parser 白名单（本服最小可用；jar 真值，2026-11-30 `javap -c` 直读 `26.3.jar`，
+//!   旧 String 口径已证伪）：argument 节点载荷 = `name String` + `parser VarInt`
+//!   （`COMMAND_ARGUMENT_TYPE` 注册表 id，`ArgumentTypeInfos.bootstrap` 注册顺序）+
+//!   按 info 的 props + （flags `0x10` 时）`suggestions Identifier`。
+//!   注册顺序（id 即注册下标）：`brigadier:bool`=0 / `brigadier:float`=1 /
+//!   `brigadier:double`=2 / `brigadier:integer`=3 / `brigadier:long`=4 /
+//!   `brigadier:string`=5 / `entity`=6 …（本服白名单只用 0/3/5，`minecraft:*` 系拒绝）。
+//!   旧代码把 parser 名当 String 直写，原版按 VarInt 读注册表 id 即错位崩溃。
+//! - parser props（jar 真值，与旧实现一致，无需改动）：bool 无载荷；
+//!   string = `writeEnum`（VarInt 序号 0 single / 1 quotable / 2 greedy）；
+//!   integer/float/double/long = flags u8（`0x01` min / `0x02` max）+ BE 定长界值
+//!   （`writeInt/writeFloat/writeDouble/writeLong`）。
+//! - 建议：`minecraft:ask_server` 走 Identifier 线形（与 String 同字节），flags `0x10`
+//!   成立时必写；literal 只有名 String；root 无 stub（与旧实现一致）。
 //! - 防炸包上限：节点数 `0..=256`、每节点 children 数 `0..=32`、children/redirect/
 //!   root 索引须落在 `[0, 节点数)`；负数/越界/保留 flag 位/类型错配（root 带名、
 //!   literal 带 parser、argument 缺 parser）一律整包拒绝。空树（0 节点）拒绝
@@ -132,6 +137,18 @@ impl ArgParser {
         }
     }
 
+    /// `COMMAND_ARGUMENT_TYPE` 注册表 id（jar `ArgumentTypeInfos.bootstrap` 注册顺序真值）。
+    pub fn registry_id(&self) -> i32 {
+        match self {
+            Self::Bool => 0,
+            Self::Float { .. } => 1,
+            Self::Double { .. } => 2,
+            Self::Integer { .. } => 3,
+            Self::Long { .. } => 4,
+            Self::String(_) => 5,
+        }
+    }
+
     fn encode_props(&self, out: &mut Vec<u8>) {
         match *self {
             Self::Bool => {}
@@ -203,26 +220,26 @@ impl ArgParser {
         }
     }
 
-    fn decode_props(id: &str, buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+    fn decode_props(id: i32, buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
         match id {
-            PARSER_BRIGADIER_BOOL => Ok((Self::Bool, 0)),
-            PARSER_BRIGADIER_STRING => {
+            0 => Ok((Self::Bool, 0)),
+            5 => {
                 let (t, n) = read_varint(buf)?;
                 Ok((Self::String(StringArgType::decode(t)?), n))
             }
-            PARSER_BRIGADIER_INTEGER => {
+            3 => {
                 let (p, n) = Self::decode_integer_props(buf)?;
                 Ok((p, n))
             }
-            PARSER_BRIGADIER_FLOAT => {
+            1 => {
                 let (p, n) = Self::decode_float_props(buf)?;
                 Ok((p, n))
             }
-            PARSER_BRIGADIER_DOUBLE => {
+            2 => {
                 let (p, n) = Self::decode_double_props(buf)?;
                 Ok((p, n))
             }
-            PARSER_BRIGADIER_LONG => {
+            4 => {
                 let (p, n) = Self::decode_long_props(buf)?;
                 Ok((p, n))
             }
@@ -413,7 +430,7 @@ impl CommandNode {
             encode_string(name, out);
         }
         if let Some(parser) = &self.parser {
-            encode_string(parser.id(), out);
+            write_varint(parser.registry_id(), out);
             parser.encode_props(out);
         }
         if let Some(s) = &self.suggestions {
@@ -468,9 +485,9 @@ impl CommandNode {
         };
         let parser = match node_type {
             CommandNodeType::Argument => {
-                let (id, n) = decode_string(&buf[off..])?;
+                let (id, n) = read_varint(&buf[off..])?;
                 off += n;
-                let (p, m) = ArgParser::decode_props(&id, &buf[off..])?;
+                let (p, m) = ArgParser::decode_props(id, &buf[off..])?;
                 off += m;
                 Some(p)
             }
@@ -574,6 +591,29 @@ mod tests {
         assert_eq!(PLAY_COMMANDS_S2C_ID, 16);
         assert_eq!(PLAY_COMMANDS_S2C_ID, 0x10);
         assert_eq!(mc_registry::packet_id_in("clientbound.play", "commands"), Some(16));
+    }
+
+    #[test]
+    fn parser_registry_ids_match_jar_bootstrap_order() {
+        assert_eq!(
+            (
+                ArgParser::Bool.registry_id(),
+                ArgParser::Float { min: None, max: None }.registry_id(),
+                ArgParser::Double { min: None, max: None }.registry_id(),
+                ArgParser::Integer { min: None, max: None }.registry_id(),
+                ArgParser::Long { min: None, max: None }.registry_id(),
+                ArgParser::String(StringArgType::GreedyPhrase).registry_id(),
+            ),
+            (0, 1, 2, 3, 4, 5)
+        );
+        assert_eq!(
+            (
+                ArgParser::Bool.id(),
+                ArgParser::String(StringArgType::SingleWord).id(),
+                ArgParser::Integer { min: None, max: None }.id(),
+            ),
+            (PARSER_BRIGADIER_BOOL, PARSER_BRIGADIER_STRING, PARSER_BRIGADIER_INTEGER)
+        );
     }
 
     #[test]
@@ -696,15 +736,16 @@ mod tests {
         let mut bad_flag = body.clone();
         bad_flag[1] |= 0x20;
         assert!(Commands::decode_body(&bad_flag).is_err());
-        // 未知 parser：把 "help" literal 改成 argument 形（手工拼一个未知 parser 节点）。
+        // 未知 parser：把 "help" literal 改成 argument 形（parser id 6 = entity，
+        // 注册表真值存在但白名单外，照样整包拒绝）。
         let mut unknown_parser = Vec::new();
         write_varint(2, &mut unknown_parser);
         // root
         unknown_parser.extend_from_slice(&[0x00, 0x01, 0x01]);
-        // argument "x" + parser "minecraft:entity"（白名单外）
+        // argument "x" + parser id 6（entity，白名单外）
         unknown_parser.extend_from_slice(&[0x06, 0x00]);
         encode_string("x", &mut unknown_parser);
-        encode_string("minecraft:entity", &mut unknown_parser);
+        write_varint(6, &mut unknown_parser);
         unknown_parser.push(0x00);
         unknown_parser.extend_from_slice(&[0x00]);
         assert!(Commands::decode_body(&unknown_parser).is_err());
@@ -714,7 +755,7 @@ mod tests {
         bad_string.extend_from_slice(&[0x00, 0x01, 0x01]);
         bad_string.extend_from_slice(&[0x06, 0x00]);
         encode_string("a", &mut bad_string);
-        encode_string(PARSER_BRIGADIER_STRING, &mut bad_string);
+        write_varint(5, &mut bad_string);
         write_varint(3, &mut bad_string);
         bad_string.extend_from_slice(&[0x00]);
         assert!(Commands::decode_body(&bad_string).is_err());
@@ -724,7 +765,7 @@ mod tests {
         bad_int.extend_from_slice(&[0x00, 0x01, 0x01]);
         bad_int.extend_from_slice(&[0x06, 0x00]);
         encode_string("a", &mut bad_int);
-        encode_string(PARSER_BRIGADIER_INTEGER, &mut bad_int);
+        write_varint(3, &mut bad_int);
         bad_int.push(0x04);
         bad_int.extend_from_slice(&[0x00]);
         assert!(Commands::decode_body(&bad_int).is_err());

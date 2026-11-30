@@ -18,9 +18,19 @@
 //! - 本包是 26.3 客户端渲染配方书的前置全量（P83 只发了 Add/Settings 故空书）；
 //!   Join 时先发 0x88 再发 0x4B（顺序单测 pin 住），Settings 把 crafting_open 翻 true。
 //!
-//! 偏差声明：26.3 wiki 的 `update_recipes` 另有 Property Sets / Stonecutter
-//! 新结构；本服按任务口径先发“1185 全量 DynamicRecipe”最小可用，真机复验
-//! 若原版 26.3 仍空书则后续按抓包对齐（见 HANDOFF §5.81 残留）。
+//! 偏差声明（2026-11-30 真机证伪，已回退，见下）：26.3 真 `update_recipes`
+//! 是 `(itemSets: Map<ResourceKey<RecipePropertySet>, RecipePropertySet>,
+//! stonecutterRecipes: SingleInputSet)`（jar `ClientboundUpdateRecipesPacket`
+//! `javap -c` 直读：`ByteBufCodecs.map(ResourceKey.streamCodec,
+//! RecipePropertySet.STREAM_CODEC)` + `SingleInputSet.noRecipeCodec()` 的 composite；
+//! 后者 = 条目 list（空即 `0x00`）），根本没有“1185 条 DynamicRecipe”——P92 的 Pumpkin
+//! 参照（`codec/recipe.rs` DynamicRecipe）是旧版形状。旧 1185 格式把 `count=1185`
+//! 当 map 条目数喂给客户端，首个 key 的 Identifier 解析读到槽位 type 字节 `0x04`
+//! 即崩溃（`IdentifierException: ... minecraft:\u0004`）。
+//! 在 P93 按真值实现 itemSets/stonecutterRecipes 之前，Join 只发空真形
+//! `[0x00, 0x00]`（空 map + 空 set，精确消费），与 P92 前（不发 0x88）等价。
+//! `UpdateRecipe/UpdateRecipes` 1185 构建器保留给 P93 直接复用（display/slot
+//! 映射仍是真格式的配料载荷基础），单测继续 pin 住。
 
 use crate::packets::codec::{decode_string, encode_packet, encode_string};
 use crate::packets::play_recipe_book::{
@@ -31,6 +41,13 @@ use crate::{read_varint, write_varint, ProtocolError};
 /// S2C UpdateRecipes：`update_recipes`（777 clientbound play = 136 = 0x88）。
 pub const PLAY_UPDATE_RECIPES_S2C_ID: i32 =
     super::packet_id("clientbound.play", "update_recipes");
+
+/// Join 下发的空真形包体：空 itemSets map + 空 stonecutter set = `[0x00, 0x00]`
+///（jar `ClientboundUpdateRecipesPacket.STREAM_CODEC` 真值；两种 codec 空容器
+/// 均为单个 `0x00` VarInt；客户端精确消费，无需 display/slot 注册表）。
+pub fn empty_update_recipes_body() -> Vec<u8> {
+    vec![0x00, 0x00]
+}
 
 /// recipe type 0：无序（shapeless）。
 pub const UPDATE_RECIPE_SHAPELESS: i32 = 0;
@@ -207,6 +224,12 @@ mod tests {
         assert_eq!(PLAY_UPDATE_RECIPES_S2C_ID, 0x88);
         assert_eq!(mc_registry::packet_id_in("clientbound.play", "update_recipes"), Some(136));
         assert_eq!((UPDATE_RECIPE_SHAPELESS, UPDATE_RECIPE_SHAPED, UPDATE_RECIPE_FURNACE), (0, 1, 2));
+    }
+
+    #[test]
+    fn empty_true_shape_body_is_two_zero_bytes() {
+        // Join 上路线体：空 itemSets map + 空 stonecutter set（jar 真值）。
+        assert_eq!(empty_update_recipes_body(), vec![0x00, 0x00]);
     }
 
     #[test]

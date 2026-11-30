@@ -8,18 +8,27 @@
 //!   8 bool，顺序 crafting_open/filtering、furnace_open/filtering、
 //!   blast_furnace_open/filtering、smoker_open/filtering。本服 Join 只发全关
 //!  （`default_closed`，8×`0x00`）。
-//! - Add/Remove 包体是本服**最小自定格式**（Pumpkin 的完整 `CRecipeBookAdd` 要走
-//!   物品注册表 + `ItemStackTemplateSerializer` NBT + HolderSet craftingRequirements，
-//!   本服暂不实现）：`replace` bool 先行 + 条目数组；条目 =
-//!   name String + category VarInt + display VarInt + flags u8 + 按 type 的 displays。
-//!   **顺序注意**：Pumpkin 线上是 `[count][entries...][replace]`（replace 殿后），
-//!   本服按任务口径 `replace` 先行。真机联调时以抓包为准，此处已标出偏差。
-//! - 类型 id 表（与 Pumpkin `recipe_book_add.rs` 常量同值，解码时逐个校验）：
+//! - Add/Remove 包体：**2026-11-30 真机已证伪** —— 原版 `recipe_book_add` 解码器
+//!   拒绝本服格式（`DecoderException: Failed to decode packet
+//!   'clientbound/minecraft:recipe_book_add'`，`Caused by: IllegalArgumentException:
+//!   No value with id 11`，见 `debug/disconnect-2026-11-30_*.log`）。
+//!   jar 真值（`26.3.jar`，`javap -c` 直读，未混淆）：
+//!   `ClientboundRecipeBookAddPacket = (entries: List<Entry>, replace: bool)`，
+//!   线序 **[entries...][replace]**（replace 殿后，本服旧格式写反而是错的）；
+//!   `Entry = (contents: RecipeDisplayEntry, flags: u8)`（**无 name、无 category 裸字段**）；
+//!   `RecipeDisplayEntry = (id: RecipeDisplayId VarInt, display: RecipeDisplay 类型派发,
+//!   group: OptionalVarInt, category: category注册表id, craftingRequirements:
+//!   optional(list(Ingredient)))`；display/slot 均为类型注册表派发（各带 craftingStation
+//!   等完整字段），不是裸 VarInt id。本服旧格式（replace 先行 + name/category/display/flags
+//!   自定形）在第一条目即错位，客户端把 `acacia_boat` 的名长 11 当注册表 id 读而崩溃。
+//!   在 P93 按以上真值重写 codecs 之前，**Join 只发空 Add（replace=true + 0 条目，
+//!   体 `[0x00, 0x01]`，任意布局下精确消费且可解）**，配方书回到 P83 前的空白行为，
+//!   先保证能进服。`recipe_book_add_entries()` 1185 构建器保留（P93 真格式的表→展示
+//!   映射直接复用，单测继续 pin 住 1185/分类分布）。
+//! - 类型 id id 表（旧 Pumpkin 口径，已证伪，仅供 P93 重写参考，不再上路）：
 //!   display 0 shapeless / 1 shaped / 2 furnace；slot 0 empty / 1 any_fuel /
 //!   4 item / 5 item_stack / 10 composite；entry flags `0x01` notification /
-//!   `0x02` highlight（replace=true 时全 0，见 Pumpkin `entry_flags`）；
-//!   category 0..12（crafting building/redstone/equipment/misc=0..3，furnace
-//!   food/blocks/misc=4..6，blast 7/8，smoker food 9，campfire 12）。
+//!   `0x02` highlight；category 0..12。
 //! - 未知 display/slot 类型、越界 category（>12）、flags 非低 2 位一律整包拒绝
 //!   （P81/P82 同口径：形状跳不过，报错不断流错位）。本拒绝只作用本服解码与测试，
 //!   不改变 Pumpkin/原版行为。
@@ -314,7 +323,8 @@ impl RecipeBookEntry {
     }
 }
 
-/// S2C RecipeBookAdd（0x4B）：replace + 条目数组（replace 先行，本服口径）。
+/// S2C RecipeBookAdd（0x4B）：条目数组 + replace（**真序 entries 先行、replace 殿后**，
+/// jar `ClientboundRecipeBookAddPacket.STREAM_CODEC` 真值；2026-11-30 前曾写反，已修正）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeBookAdd {
     pub replace: bool,
@@ -323,18 +333,15 @@ pub struct RecipeBookAdd {
 
 impl RecipeBookAdd {
     pub fn encode_body(&self, out: &mut Vec<u8>) {
-        write_bool(self.replace, out);
         write_varint(self.entries.len() as i32, out);
         for e in &self.entries {
             e.encode_body(out);
         }
+        write_bool(self.replace, out);
     }
 
     pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
-        let (replace, mut off) =
-            read_bool(buf).map_err(|_| ProtocolError::UnexpectedEof)?;
-        let (count, m) = read_varint(&buf[off..])?;
-        off += m;
+        let (count, mut off) = read_varint(buf)?;
         if count < 0 {
             return Err(ProtocolError::UnexpectedEof);
         }
@@ -344,6 +351,9 @@ impl RecipeBookAdd {
             off += m;
             entries.push(e);
         }
+        let (replace, m) =
+            read_bool(&buf[off..]).map_err(|_| ProtocolError::UnexpectedEof)?;
+        off += m;
         Ok((Self { replace, entries }, off))
     }
 }
@@ -571,6 +581,7 @@ mod tests {
     fn add_minimal_body_is_byte_exact() {
         // replace=true + 1 条（name "ab"，category 3，shapeless，flags 0，
         // 1 料 item(4,id=1)，产物 item_stack(5,id=2,count=1)），共 14B。
+        // 真序：[count][entries...][replace]（jar 真值；旧格式曾把 replace 放首字节）。
         let v = RecipeBookAdd {
             replace: true,
             entries: vec![RecipeBookEntry {
@@ -586,8 +597,8 @@ mod tests {
         let mut body = Vec::new();
         v.encode_body(&mut body);
         assert_eq!(body, vec![
-            0x01, 0x01, 0x02, b'a', b'b', 0x03, 0x00, 0x00,
-            0x01, 0x04, 0x01, 0x05, 0x02, 0x01,
+            0x01, 0x02, b'a', b'b', 0x03, 0x00, 0x00,
+            0x01, 0x04, 0x01, 0x05, 0x02, 0x01, 0x01,
         ]);
         let (got, used) = RecipeBookAdd::decode_body(&body).unwrap();
         assert_eq!(used, body.len());
@@ -648,11 +659,12 @@ mod tests {
         let (got, used) = RecipeBookAdd::decode_body(&body).unwrap();
         assert_eq!(used, body.len());
         assert_eq!(got, v);
-        // 空 Add（replace=false + 0 条）roundtrip。
-        let empty = RecipeBookAdd { replace: false, entries: vec![] };
+        // 空 Add（replace=true + 0 条目）：Join 下发形状，体 `[0x00, 0x01]`。
+        // 原版按真序 [count=0][replace] 精确消费（P93 真格式落地前保底可解）。
+        let empty = RecipeBookAdd { replace: true, entries: vec![] };
         let mut eb = Vec::new();
         empty.encode_body(&mut eb);
-        assert_eq!(eb, vec![0x00, 0x00]);
+        assert_eq!(eb, vec![0x00, 0x01]);
         assert_eq!(RecipeBookAdd::decode_body(&eb).unwrap().0, empty);
     }
 
@@ -676,10 +688,10 @@ mod tests {
         // 未知 display type（3 / 99）：整包拒绝。
         for bad_ty in [3i32, 6, 99, -1] {
             let mut b = body.clone();
-            // display type 字节位置：replace(1) + count(1) + namelen(1) + "x"(1) + category(1) = 5。
+            // display type 字节位置：count(0) + namelen(1) + "x"(2) + category(3) = 4。
             let mut tmp = Vec::new();
             write_varint(bad_ty, &mut tmp);
-            b.splice(5..6, tmp);
+            b.splice(4..5, tmp);
             assert!(RecipeBookAdd::decode_body(&b).is_err(), "display {bad_ty}");
         }
         // 未知 slot type（2 / 3 / 6 / 99）：整包拒绝。
@@ -687,12 +699,12 @@ mod tests {
             let mut b = body.clone();
             let mut tmp = Vec::new();
             write_varint(bad_slot, &mut tmp);
-            // slot type 字节位置：首个 ingredient 的 type（索引 8）。
-            b.splice(8..9, tmp);
+            // slot type 字节位置：首个 ingredient 的 type（索引 7）。
+            b.splice(7..8, tmp);
             assert!(RecipeBookAdd::decode_body(&b).is_err(), "slot {bad_slot}");
         }
         // category 越界（13 / -1）与 flags 高位（0x04 / 0xFF）整包拒绝。
-        for (idx, bad) in [(4u8, 13i32), (4, -1)] {
+        for (idx, bad) in [(3u8, 13i32), (3, -1)] {
             let mut b = body.clone();
             let mut tmp = Vec::new();
             write_varint(bad, &mut tmp);
@@ -701,18 +713,18 @@ mod tests {
         }
         for bad_flag in [0x04u8, 0x08, 0xFF] {
             let mut b = body.clone();
-            b[6] = bad_flag; // flags 字节位置
+            b[5] = bad_flag; // flags 字节位置
             assert!(RecipeBookAdd::decode_body(&b).is_err(), "flags {bad_flag:#04x}");
         }
         // item_stack count=0、空 composite、定形边长越界、负人数：全部拒绝。
         assert!(SlotDisplay::decode_body(&[0x05, 0x01, 0x00]).is_err());
         assert!(SlotDisplay::decode_body(&[0x0A, 0x00]).is_err());
         // 拼一个“宽=4”的 shaped 条目（display 1 + w 4，超 3x3 上界）。
-        let mut shaped_bad = vec![0x01, 0x01];
+        let mut shaped_bad = vec![0x01];
         shaped_bad.extend_from_slice(&[0x01, b'y', 0x03, 0x01, 0x00]);
         shaped_bad.extend_from_slice(&[0x04, 0x00, 0x00, 0x00, 0x00, 0x00]);
         assert!(RecipeBookAdd::decode_body(&shaped_bad).is_err());
-        let mut neg = vec![0x01];
+        let mut neg = Vec::new();
         write_varint(-1, &mut neg);
         assert!(RecipeBookAdd::decode_body(&neg).is_err());
         // 逐字节截断全部拒绝（末字节除外，已在全长覆盖）。
