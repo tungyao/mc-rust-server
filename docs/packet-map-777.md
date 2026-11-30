@@ -244,3 +244,28 @@ Join 序列完成后新人补旧人（旧人条目打成**一个** 0x47 只发�
 Join 序列尾部（P81 0x47 之后、天气直补之前）按当前模式给本连接直补一次；
 `/api/gamemode` 切换后联动真发（创造 `0x0D` / 生存 `0x00`，飞行中切生存先清 `0x02`）；
 服务端仍做权威校验（飞行位只影响客户端表现，移动/挖掘判定不动；C2S SB 40 上报忽略）。
+
+## 13. Play 配方书（P83 新增，26.3/777）
+
+> 来源：本页 Play 包表（clientbound `recipe_book_add` 75 / `recipe_book_remove` 76 /
+> `recipe_book_settings` 77）+ 开源服 Pumpkin（master，V_26_3=777）
+> `recipe_book_add.rs`（display type id 0 shapeless / 1 shaped / 2 furnace；slot type id
+> 0 empty / 1 any_fuel / 4 item / 5 item_stack / 10 composite；entry flags `0x01`
+> notification / `0x02` highlight；category id 0..12）+
+> `recipe_book_settings.rs`（8 bool，crafting 开/过滤、furnace 开/过滤、blast 开/过滤、
+> smoker 开/过滤）+ `recipe_book_remove.rs` 全文 + 本仓库 `data/777/packets.json` 三方确认。
+> Add/Remove 包体是本服最小自定格式（Pumpkin 完整版要物品注册表 + NBT + HolderSet，
+> 本服暂不实现；偏差已在 `play_recipe_book.rs` 模块头标出：Add 的 replace 本服先行、
+> Pumpkin 殿后；Remove 本服用条目名、Pumpkin 用 display-id）。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | Recipe Book Settings（配方书开关） | `77` = `0x4D` | 8 bool（Pumpkin 顺序，见上）；本服 Join 只发全关（8×`0x00`） |
+| S2C | Recipe Book Add（配方书条目） | `75` = `0x4B` | replace bool + VarInt 人数 + 条目数组（name String + category VarInt + display VarInt + flags u8 + 按 type 的 displays）；未知 display/slot 类型、category 越界、flags 高位一律整包拒绝 |
+| S2C | Recipe Book Remove（配方书移除） | `76` = `0x4C` | VarInt 人数 + 条目名 String 数组（服务端当前不下发，编解码先行） |
+
+服务端（`recipe_book` 开关，库默认关、生产开，既有 e2e 包流不变）：
+Join 序列尾部（P82 0x41 之后、天气直补之前）给本连接直写 Settings 全关 + Add
+（`replace=true`，条目由 1185 表生成：shaped→type 1 带 cells 宽高、shapeless→type 0；
+tag 料走 Pumpkin 同款 composite 口径、多成员不展开首成员；category 统一填 3、
+flags 全 0；炉子系 type 2 生产包 0 条、编解码支持）。真机配方书目视回归待补跑。

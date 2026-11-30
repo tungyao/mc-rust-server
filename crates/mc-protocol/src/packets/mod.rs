@@ -20,6 +20,7 @@ pub mod play_chunk;
 pub mod play_entity;
 pub mod play_info;
 pub mod play_login;
+pub mod play_recipe_book;
 pub mod play_sync;
 pub mod status;
 
@@ -89,6 +90,7 @@ pub use play_chunk::*;
 pub use play_entity::*;
 pub use play_info::*;
 pub use play_login::*;
+pub use play_recipe_book::*;
 pub use play_sync::*;
 pub use status::*;
 
@@ -143,6 +145,9 @@ mod registry_id_tests {
             (super::PLAY_PLAYER_INFO_UPDATE_S2C_ID, "clientbound.play", "player_info_update"),
             (super::PLAY_PLAYER_INFO_REMOVE_S2C_ID, "clientbound.play", "player_info_remove"),
             (super::PLAY_PLAYER_ABILITIES_S2C_ID, "clientbound.play", "player_abilities"),
+            (super::PLAY_RECIPE_BOOK_ADD_S2C_ID, "clientbound.play", "recipe_book_add"),
+            (super::PLAY_RECIPE_BOOK_REMOVE_S2C_ID, "clientbound.play", "recipe_book_remove"),
+            (super::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, "clientbound.play", "recipe_book_settings"),
             (super::PLAY_LOGIN_PLAY_ID, "clientbound.play", "login"),
             (super::PLAY_PLAYER_POSITION_SYNC_ID, "clientbound.play", "player_position"),
             (super::PLAY_KEEPALIVE_S2C_ID, "clientbound.play", "keep_alive"),

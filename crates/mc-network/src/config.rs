@@ -62,6 +62,8 @@ pub struct NetConfig {
     pub player_info: bool,
     /// P82 能力同步 0x41（Join 直补 + gamemode 联动）开关；默认 false，生产入口显式打开。
     pub player_abilities: bool,
+    /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185）开关；默认 false，生产入口显式打开。
+    pub recipe_book: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
@@ -111,6 +113,7 @@ impl Default for NetConfig {
             chat_broadcast: false,
             player_info: false,
             player_abilities: false,
+            recipe_book: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -152,6 +155,7 @@ impl NetConfig {
             chat_broadcast: false,
             player_info: false,
             player_abilities: false,
+            recipe_book: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -257,6 +261,12 @@ impl NetConfig {
         self
     }
 
+    /// P83：开启配方书（Join 直补 Settings + Add 全量）；默认关闭保持旧包流。
+    pub fn with_recipe_book(mut self, enabled: bool) -> Self {
+        self.recipe_book = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -346,6 +356,7 @@ mod tests {
         assert!(!cfg.chat_broadcast, "P78 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.player_info, "P81 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.player_abilities, "P82 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.recipe_book, "P83 must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
     }
 
@@ -360,6 +371,9 @@ mod tests {
         let cfg = NetConfig::default().with_player_abilities(true);
         assert!(cfg.player_abilities);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).player_abilities);
+        let cfg = NetConfig::default().with_recipe_book(true);
+        assert!(cfg.recipe_book);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).recipe_book);
     }
 
     #[test]

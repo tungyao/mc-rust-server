@@ -2780,6 +2780,12 @@ fn tag_members(tag_id: i32) -> &'static [i32] {
     CRAFT_TAGS.get((-tag_id - 1) as usize).copied().unwrap_or(&[])
 }
 
+/// P83 配方书下发：标签成员表的运行时只读视图（与 [`need_accepts`] 同索引口径，
+/// 负数 id = `-(index+1)`；正数/越界一律空集）。`crafting.rs` 手写区，非生成区。
+pub fn tag_members_of(tag_id: i32) -> &'static [i32] {
+    tag_members(tag_id)
+}
+
 /// P60 vanilla 形状匹配核心（`match_recipe`/`match_recipe_9` 共用）。
 ///
 /// 网格行序（2×2 idx = y*2+x；3×3 idx = y*3+x）：

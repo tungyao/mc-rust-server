@@ -60,6 +60,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 craft_session_persist: config.craft_session_persist,
                 player_info: config.player_info,
                 player_abilities: config.player_abilities,
+                recipe_book: config.recipe_book,
             };
             handle_login_with_options(stream, addr, &tx, opts).await?;
         }

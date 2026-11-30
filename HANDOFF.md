@@ -2107,6 +2107,65 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
 - 残留：LATENCY 仍固定值（P81）；C2S 飞行上报不做服务端校验（权威即忽略）；
   p83 配方书有任务，todo/untracked 不动。
 
+### 5.72 P83 配方书实包（RecipeBookAdd 0x4B/Remove 0x46/Settings 0x4D，关闭“配方书硬做等于猜字节”）
+
+- 背景：配方书此前完全不发（客户端配方书空白）。本任务改走开源源码逆向：
+  Pumpkin（master，V_26_3=777，只读参照、未提交进仓库）
+  `recipe_book_add.rs`（display type id 0 shapeless / 1 shaped / 2 furnace；slot
+  type id 0 empty / 1 any_fuel / 4 item / 5 item_stack / 10 composite；entry flags
+  `0x01` notification / `0x02` highlight；category id 0..12）+
+  `recipe_book_settings.rs` 全文（8 bool：crafting 开/过滤、furnace 开/过滤、
+  blast 开/过滤、smoker 开/过滤）+ `recipe_book_remove.rs` 全文 +
+  本仓库 `data/777/packets.json`（`recipe_book_add`=75/`remove`=76/`settings`=77，
+  `place_ghost_recipe`=64 未做）三方确认。
+- 口径（最小可用，不是全特性；偏差已在 `play_recipe_book.rs` 模块头标出）：
+  Add/Remove 包体是本服最小自定格式（Pumpkin 完整版要物品注册表 + NBT +
+  HolderSet craftingRequirements，本服暂不实现）：Add = `replace` bool 先行 +
+  条目数组（条目 = name String + category VarInt + display VarInt + flags u8 +
+  按 type 的 displays）；注意 Pumpkin 线上是 `[count][entries...][replace]`
+  （replace 殿后），本服按任务口径先行，真机联调以抓包为准。Remove =
+  条目名数组（Pumpkin 侧是 display-id VarInt 数组，本服可读性用人名；服务端
+  当前不下发，编解码先行）。Settings 8 bool 按 Pumpkin 顺序，Join 只发全关。
+- 生成规则（`0311` 起草，二选一已锁定，不两种混用）：条目由 1185 表生成
+  （`check_recipes.py` 复核 0 缺失 0 重复，去重后数 = 原数）；shaped→type 1
+  （宽高取 cells 去边包络，行序逐格，空缺填 Empty），shapeless→type 0
+  （needs 逐条目一格，count>1 不展开，展示用）；炉子系 type 2 生产包 0 条
+  （编解码支持，合成条目覆盖）；tag 料走 Pumpkin 同款 composite 口径
+  （多成员成 Composite，**不展开首成员**；单成员退化 Item；不可解析填 Empty）；
+  category 统一填 3（表无 vanilla category 字段，细分后续接）；flags 全 0
+  （replace 全量）；条目名 `Recipe.name` 原样。物品 id 与本服 Slot 同口径
+  （`mc_registry::ITEMS` 生成表），与 Pumpkin `item.id` 未逐项核对。
+- 实现：`mc-protocol/src/packets/play_recipe_book.rs`（新，Settings/Add/Remove +
+  `encode/decode_body` + framed 打包；`packets/mod.rs` 注册 + 注册表测试追加
+  3 包号）+ `mc-world/src/crafting.rs`（手写区追加 `tag_members_of` 只读视图，
+  生成区不动）+ `mc-network/src/recipe_book.rs`（新，Settings 全关包体 +
+  1185 条 Add 构造 + tag composite 口径；`lib.rs` 注册/重导出）+ `login.rs`
+  （`PlayOptions.recipe_book` 开关库默认关 + Join 序列尾部（P82 0x41 之后、
+  天气直补之前）给本连接直写 Settings + Add）+ `NetConfig.recipe_book` +
+  `handshake_route` 透传 + 生产 `main.rs` 开 + `docs/packet-map-777.md` §13。
+- 单测（13 新增）：`play_recipe_book` 协议 7（包号 75/76/77 + 表一致 + 类型 id
+  表 + Settings 全关逐字节 `00×8` + 顺序位置敏感 + Add 最小体逐字节 14B +
+  全 display/slot 形状 roundtrip + framed + 未知 display/slot·category 越界·
+  flags 高位·截断/负数/零 count/空 composite/边长越界全部拒绝；
+  Remove roundtrip + framed + 拒绝）；`recipe_book` 联动 5
+  （1185 exact 三 pin + 首条表序 + flags 全 0/category 全 3/名非空 +
+  shaped 分布 = 表 + acacia_door 2×3 包络 + acacia_planks composite 非首成员 +
+  空/单/多成员口径 pin + 生产包体解回 exact）；`config` 3 处断言（两构造默认关 +
+  builder 透传）。
+  e2e（`mc-network/tests/recipe_book.rs` 1）：Join 后收到 0x4D（8×`0x00` 全关，
+  精确消费）+ 0x4B（`replace=true` + 条目数 1185 三 pin + 首条表序 + 全条目
+  flags 0/category 3 + shaped 分布与表一致）。
+- 验证：`cargo test --workspace --exclude mc-server` **623 passed / 0 failed**
+  （610 + 13；mc-network lib 173 含联动 5，e2e 单跑复核通过；并行 flake 本轮未现）；
+  `cargo test -p mc-server` 全绿（lib 22 + 集成 53/5/3/1，与 P82 基线一致）；
+  6 个 `gen_*.py --check` 全一致；`check_budget.sh` 无新增 WARN（两处 WARN 均为
+  HEAD 历史遗留行数）；`cargo build` 无本任务新增 warning。
+  本环境无 live 服，真机配方书目视回归（配方书面板条目渲染/过滤开关手感）待补跑。
+- 残留：category 细分（全填 3，后续接 vanilla category 字段需扩展 codegen）；
+  `place_ghost_recipe`（0x40）/`update_recipes`（0x88）不做；Add 的 replace 先行
+  与 Pumpkin 顺序差异待真机抓包确认；Remove 服务端不下发；物品 id 与 Pumpkin
+  `item.id` 未逐项核对。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

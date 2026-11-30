@@ -58,6 +58,9 @@ pub struct PlayOptions {
     /// P82 能力同步 0x41（Join 按当前模式直补 + `/api/gamemode` 联动真发）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub player_abilities: bool,
+    /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185；内容静态不走 hub）开关：
+    /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
+    pub recipe_book: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -95,6 +98,7 @@ impl PlayOptions {
             craft_session_persist: true,
             player_info: false,
             player_abilities: false,
+            recipe_book: false,
         }
     }
 
@@ -166,6 +170,12 @@ impl PlayOptions {
     /// P82：打开能力同步 0x41（Join 直补 + gamemode 联动，需同时带 `hub`）；默认关闭。
     pub fn with_player_abilities(mut self, enabled: bool) -> Self {
         self.player_abilities = enabled;
+        self
+    }
+
+    /// P83：打开配方书（Join 直补 Settings + Add 全量；默认关闭）。
+    pub fn with_recipe_book(mut self, enabled: bool) -> Self {
+        self.recipe_book = enabled;
         self
     }
 
@@ -564,6 +574,10 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.player_abilities {
         send_join_abilities(stream, opts).await?;
     }
+    // P83：配方书（Settings 全关 + Add replace=true 全量 1185；开关默认关，旧包流不变）。
+    if opts.recipe_book {
+        send_join_recipe_book(stream, opts).await?;
+    }
     // P79：进服天气补发（Join 序列尾部，P78 公告之后，不插既有包序）：
     // 只在当前非晴时给**本连接**直写 GameEvent（Begin + 双 level），晴天零包
     // （客户端默认即晴），全部既有 e2e 包流一字不变。
@@ -571,7 +585,21 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     play_loop(stream, addr, profile, opts, keepalive_id, view, &world, cache, mutable, outbox).await
 }
 
-/// P82 Join 能力直补：读 hub 当前模式（缺 hub/旧入口按生存处理，零包风险无），
+/// P83 Join 配方书直补：Settings（全关）+ Add（replace=true 全量 1185），
+///
+/// 给本连接直写两次（内容静态，所有人相同；不进 hub 合并队列）。
+/// 开关默认关（旧包流逐字节不变）。
+async fn send_join_recipe_book<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+) -> io::Result<()> {
+    let settings = crate::recipe_book::recipe_book_settings_body();
+    write_packet_any(stream, packets::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, &settings, opts.threshold).await?;
+    let add = crate::recipe_book::recipe_book_add_body();
+    write_packet_any(stream, packets::PLAY_RECIPE_BOOK_ADD_S2C_ID, &add, opts.threshold).await?;
+    debug!("play join recipe book sync conn_id={} entries={}", opts.conn_id, crate::recipe_book::RECIPE_BOOK_ENTRY_COUNT);
+    Ok(())
+}
 /// 给本连接直写一个 0x41（创造 `0x0D` / 生存 `0x00` + 默认速度）。
 /// 开关默认关（旧包流逐字节不变）；只直写自己，不进 hub 合并队列。
 async fn send_join_abilities<S: AsyncRead + AsyncWrite + Unpin>(
