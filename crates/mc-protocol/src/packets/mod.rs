@@ -27,6 +27,7 @@ pub mod play_recipe_book;
 pub mod play_scoreboard;
 pub mod play_sync;
 pub mod play_tab;
+pub mod play_update_recipes;
 pub mod status;
 
 // ---------------------------------------------------------------------------
@@ -102,6 +103,7 @@ pub use play_recipe_book::*;
 pub use play_scoreboard::*;
 pub use play_sync::*;
 pub use play_tab::*;
+pub use play_update_recipes::*;
 pub use status::*;
 
 #[cfg(test)]
@@ -160,6 +162,7 @@ mod registry_id_tests {
             (super::PLAY_RECIPE_BOOK_ADD_S2C_ID, "clientbound.play", "recipe_book_add"),
             (super::PLAY_RECIPE_BOOK_REMOVE_S2C_ID, "clientbound.play", "recipe_book_remove"),
             (super::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, "clientbound.play", "recipe_book_settings"),
+            (super::PLAY_UPDATE_RECIPES_S2C_ID, "clientbound.play", "update_recipes"),
             (super::PLAY_SET_OBJECTIVE_S2C_ID, "clientbound.play", "set_objective"),
             (super::PLAY_SET_SCORE_S2C_ID, "clientbound.play", "set_score"),
             (super::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID, "clientbound.play", "set_display_objective"),

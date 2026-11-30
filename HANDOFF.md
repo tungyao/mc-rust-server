@@ -2608,6 +2608,68 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   `cargo check` 警告 diff 为空（29 条，逐行与基线一致）。
 - 残留：无。
 
+### 5.81 P92 配方书空书修复（UpdateRecipes 0x88 全量 + 真实分类 + crafting_open）
+
+> 用户真机回报：右键工作台 3x3 界面能开，但配方书（绿书）为空。
+> 根因（P83 残留，见 `play_recipe_book.rs:29`）：P83 只发了 RecipeBookAdd
+> （解锁态 0x4B）+ Settings（0x4D），没发 UpdateRecipes（0x88=136，
+> `data/777/packets.json` 实测值）全量配方注册表同步——原版客户端没有明细
+> 渲染不出条目。另 P83 把 1185 条 category 全填 3（misc），crafting 台
+> building/redstone/equipment 页会全空。
+> 背景（Pumpkin 为准；`/tmp` 参照现拉只读、不进仓库）：现拉
+> `pumpkin-protocol/.../play/update_recipes.rs`（raw_data 透传）+
+> 同仓 `codec/recipe.rs`（DynamicRecipe 编码）全文 +
+> `recipe_book_add.rs`（display/slot/category/flags 真值 + station/group/
+> requirements 完整形）+ pumpkin-data `generated/packet.rs` 的 UPDATE_RECIPES
+> 与我们 `packets.json`（update_recipes=136）交叉确认；26.3 wiki 的
+> `update_recipes` 另有 Property Sets / Stonecutter 新结构，本服按任务口径先发
+> “1185 条 DynamicRecipe”最小可用（见下残留）。
+
+- 协议（`play_update_recipes.rs` 新文件 + `mod.rs` 注册/包号漂移测试）：
+  `PLAY_UPDATE_RECIPES_S2C_ID`=136=0x88（生成表派生）；`UpdateRecipe`
+  0 shapeless / 1 shaped（宽高 + w*h 格，1..=3 越界拒绝）/ 2 furnace
+  （配料 + 产物最小形；生产 1185 无炉子条目，合成测试覆盖）；
+  每条 = `type VarInt` + `group String` + `category VarInt`（0..12 越界拒绝，
+  与 Add 同界）+ 按 type 载荷 + `result SlotDisplay`（复用 Add 槽位 0/1/4/5/10，
+  未知 slot 整包拒绝）；`UpdateRecipes` = VarInt 条数 + 逐条；
+  未知 type/负条数/负人数/截断一律 `UnexpectedEof` 整包拒绝（P81/P82 同口径）。
+  单测 4：包号 0x88 + 生成表一致 + type 锚点；最小 shapeless 12B 逐字节 +
+  framed 0x88；三形 roundtrip + 空全量；未知 type/category/slot + 负数 +
+  定形越界 + 逐字节截断全拒绝。
+- 服务端（1185 表真实分类/组 + Join 三包序 + Settings 开盖）：
+  `gen_recipes.py` 从 `data/777/full/recipes/*.json` 补读 `category`/`group`
+  真值（二选一已锁定，不另起数据源；缺 category 默 3 misc，缺 group 默 ""；
+  building 0 / redstone 1 / equipment 2 / misc 3，food→3/blocks→0 按 Pumpkin
+  crafting 口径；分布 493/120/108/464 exact pin，四页非全零）；
+  `Recipe` 新增 `category: i32` + `group: &'static str`，`ENTRY_RE` 兼容旧 6 组
+  （迁移默认 3/""），vanilla 对齐时用真值刷新旧全 3；
+  `recipe_book.rs` 的 Add/UpdateRecipes 共用 `slot_for_need/cell`（composite 口径
+  不变）+ 真实 category/group，`update_recipes_entries/body` 全量 1185，
+  `join_recipe_book_packet_order` = [0x88,0x4B,0x4D] 单测 pin；
+  `RecipeBookSettings::default_crafting_open`（[1,0,0,0,0,0,0,0]，filtering 全关）
+  供 Join，`default_closed` 保留（旧单测仍过）；
+  `login.rs` 的 `send_join_recipe_book` 改三连发（先 0x88 再 0x4B 再 0x4D，
+  `debug_assert` 钉包序，不插 P82 0x41/天气包序，开关默认关旧包流不变）。
+- 单测/e2e：协议 4 + net 联动 7（Add 全表 exact + category 四页 exact +
+  shaped 827 + acacia_door/button/planks 真值；UpdateRecipes 全表 exact +
+  distribution + 首条表序 + 解回 1185；包序 [0x88,0x4B,0x4D] pin；
+  Settings 开盖 [1,0...] pin）+ e2e 1
+  （Join 收 0x88 1185 + 0x4B 1185 + 0x4D 开盖，Add/Update category/group 与表一致，
+  四页 493/120/108/464 exact pin，shaped 827）。
+- 验证：`cargo test --workspace --exclude mc-server` 全绿（705 passed / 0 failed =
+  P91 基线 698 + 本轮 7；e2e 含 recipe_book 新三包序一次过）+
+  `cargo test -p mc-server` 全绿（101）+ 6 个 `gen --check` 全一致 +
+  `check_recipes.py` 1185/0/0/0 + shapes 1185 一致 +
+  `check_budget.sh` 无新增 WARN（仍基线 2 处：`login_route/mod.rs` 2246 +
+  `crafting.rs` 3467，行数漂移无新文件 WARN）。本环境无 live 服，
+  修复后请用户真机复验（配方书四页非空 + 绿书默认展开），任务 detail 注明待用户确认关闭。
+- 残留（其它不动）：`place_ghost_recipe` 0x40 未做；26.3 wiki 新 `update_recipes`
+  （Property Sets + Stonecutter）与本服最小可用 DynamicRecipe 差异未对齐——若真机
+  仍空书/断线，按抓包对齐；Add 真完整形（display_id/station/group OptionalVarInt/
+  requirements holderset/replace 殿后）与本服最小自定形（replace 先行/名 key）
+  差异见 `play_recipe_book.rs` 头部，真机联调以抓包为准；furnace 系 UpdateRecipes
+  最小形（无 cookingtime/experience）生产无条目，仅合成覆盖。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

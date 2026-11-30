@@ -26,7 +26,8 @@
 //! - Remove：本服最小口径 = 条目名数组（Pumpkin 线上是 display-id VarInt 数组，
 //!   本服为可读性用人名，偏差已标出；服务端当前不下发，编解码先行）。
 //! - 残留：`place_ghost_recipe`（0x40，C2S 占位回包触发的服务端回显）不做；
-//!   `update_recipes`（0x88 全量同步注册表）不做；category 细分（本服全填 3）后续接。
+//!   `update_recipes`（0x88 全量同步注册表）见 `play_update_recipes`（P92 已补）；
+//!   category 细分（P92 已按原版 JSON 真值填 building/redstone/equipment/misc，不再全 3）。
 
 use crate::packets::codec::{
     decode_string, encode_packet, encode_string, read_bool, write_bool,
@@ -74,7 +75,7 @@ pub const RECIPE_CATEGORY_CRAFTING_BUILDING: i32 = 0;
 pub const RECIPE_CATEGORY_CRAFTING_REDSTONE: i32 = 1;
 /// category 2：crafting equipment。
 pub const RECIPE_CATEGORY_CRAFTING_EQUIPMENT: i32 = 2;
-/// category 3：crafting misc（本服 Join 下发的 1185 条统一填此值，细分后续接）。
+/// category 3：crafting misc（P92 前 Join 下发的 1185 条统一填此值；P92 起按原版 JSON 真值细分）。
 pub const RECIPE_CATEGORY_CRAFTING_MISC: i32 = 3;
 /// category 4：furnace food。
 pub const RECIPE_CATEGORY_FURNACE_FOOD: i32 = 4;
@@ -419,6 +420,21 @@ impl RecipeBookSettings {
         }
     }
 
+    /// P92 Join 下发形状：crafting_open 翻 true（绿书默认展开，过滤保持关闭）。
+    /// 原版客户端无全量 UpdateRecipes 时配方书为空，open=true 让有条目时默认可见。
+    pub const fn default_crafting_open() -> Self {
+        Self {
+            crafting_open: true,
+            crafting_filtering: false,
+            furnace_open: false,
+            furnace_filtering: false,
+            blast_furnace_open: false,
+            blast_furnace_filtering: false,
+            smoker_open: false,
+            smoker_filtering: false,
+        }
+    }
+
     pub fn encode_body(&self, out: &mut Vec<u8>) {
         write_bool(self.crafting_open, out);
         write_bool(self.crafting_filtering, out);
@@ -534,6 +550,20 @@ mod tests {
         let mut body = Vec::new();
         v.encode_body(&mut body);
         assert_eq!(body, vec![1, 0, 1, 0, 1, 0, 1, 0]);
+        assert_eq!(RecipeBookSettings::decode_body(&body).unwrap().0, v);
+    }
+
+    #[test]
+    fn settings_crafting_open_is_1_0_then_6_zeros() {
+        // P92 Join 下发形状：crafting_open=true，其余全关（含 filtering 全关）。
+        let v = RecipeBookSettings::default_crafting_open();
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        assert_eq!(body, vec![1, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(v.crafting_open && !v.crafting_filtering);
+        assert!(!v.furnace_open && !v.furnace_filtering);
+        assert!(!v.blast_furnace_open && !v.blast_furnace_filtering);
+        assert!(!v.smoker_open && !v.smoker_filtering);
         assert_eq!(RecipeBookSettings::decode_body(&body).unwrap().0, v);
     }
 

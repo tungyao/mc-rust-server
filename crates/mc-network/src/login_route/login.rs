@@ -687,7 +687,8 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.player_abilities {
         send_join_abilities(stream, opts).await?;
     }
-    // P83：配方书（Settings 全关 + Add replace=true 全量 1185；开关默认关，旧包流不变）。
+    // P83：配方书（P92 起 UpdateRecipes 0x88 全量 → Add 0x4B replace 全量 1185 →
+    // Settings 0x4D crafting_open=true；开关默认关，旧包流不变）。
     if opts.recipe_book {
         send_join_recipe_book(stream, opts).await?;
     }
@@ -735,18 +736,31 @@ async fn send_join_commands<S: AsyncRead + AsyncWrite + Unpin>(
     debug!("play join commands sync conn_id={} nodes={}", opts.conn_id, crate::commands::COMMANDS_NODE_COUNT);
     Ok(())
 }
-/// P83 Join 配方书直补：Settings（全关）+ Add（replace=true 全量 1185），
+/// P83 Join 配方书直补 + P92 空书修复：UpdateRecipes（0x88 全量 1185）→ Add
+///（0x4B replace 全量）→ Settings（0x4D crafting_open=true，其余关），
+/// P92 包序 pin（见 `join_recipe_book_packet_order`），不插既有包序。
 ///
-/// 给本连接直写两次（内容静态，所有人相同；不进 hub 合并队列）。
+/// 给本连接直写三次（内容静态，所有人相同；不进 hub 合并队列）。
 /// 开关默认关（旧包流逐字节不变）。
 async fn send_join_recipe_book<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
 ) -> io::Result<()> {
-    let settings = crate::recipe_book::recipe_book_settings_body();
-    write_packet_any(stream, packets::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, &settings, opts.threshold).await?;
+    // P92：先发 0x88 全量注册表（原版无此包不渲染条目），再发 0x4B 解锁。
+    debug_assert_eq!(
+        crate::recipe_book::join_recipe_book_packet_order(),
+        [
+            packets::PLAY_UPDATE_RECIPES_S2C_ID,
+            packets::PLAY_RECIPE_BOOK_ADD_S2C_ID,
+            packets::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID,
+        ]
+    );
+    let update = crate::recipe_book::update_recipes_body();
+    write_packet_any(stream, packets::PLAY_UPDATE_RECIPES_S2C_ID, &update, opts.threshold).await?;
     let add = crate::recipe_book::recipe_book_add_body();
     write_packet_any(stream, packets::PLAY_RECIPE_BOOK_ADD_S2C_ID, &add, opts.threshold).await?;
+    let settings = crate::recipe_book::recipe_book_settings_body();
+    write_packet_any(stream, packets::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, &settings, opts.threshold).await?;
     debug!("play join recipe book sync conn_id={} entries={}", opts.conn_id, crate::recipe_book::RECIPE_BOOK_ENTRY_COUNT);
     Ok(())
 }

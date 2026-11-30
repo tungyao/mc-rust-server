@@ -86,7 +86,9 @@ have = Counter()
 missing = []
 shapes = {}  # 表名 -> ("shaped", cells) / ("shapeless", ())
 for em in gen.ENTRY_RE.finditer(text):
-    needs_raw, res_raw, res_count, name, shaped, cells_raw = em.groups()
+    # P92：ENTRY_RE 新增 category/group 可选后缀（8 组；旧 6 组兼容取前 6）。
+    groups = em.groups()
+    needs_raw, res_raw, res_count, name, shaped, cells_raw = groups[:6]
     needs = []
     for part in needs_raw.split("),"):
         part = part.strip().strip("()")
