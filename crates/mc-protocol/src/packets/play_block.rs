@@ -14,7 +14,7 @@
 use crate::packets::codec::{
     encode_packet, read_bool, read_f32_be, read_i64_be, write_bool, write_f32_be, write_i64_be,
 };
-use crate::{read_varint, write_varint, ProtocolError};
+use crate::{read_varint, read_varlong, write_varint, write_varlong, ProtocolError};
 
 // 以下包 ID 全部编译期从 `mc-registry` 由 data/777/packets.json 生成的 PACKETS 表派生。
 
@@ -270,6 +270,126 @@ impl BlockUpdate {
 // 255 取消破坏动画）。不猜字节、不复用 Ack 布局。
 // ---------------------------------------------------------------------------
 
+/// S2C Update Section Blocks 包 ID（777 CB `0x56`，data/777/packets.json `section_blocks_update`=86）。
+pub const PLAY_SECTION_BLOCKS_UPDATE_S2C_ID: i32 =
+    super::packet_id("clientbound.play", "section_blocks_update");
+/// 一个 section 内最多 16×16×16 = 4096 格；count 超过此数必是坏包，直接拒绝。
+pub const SECTION_BLOCKS_UPDATE_MAX_ENTRIES: i32 = 4096;
+
+// ---------------------------------------------------------------------------
+// P80 S2C Update Section Blocks（0x56）：同一 section 内多格批量更新。
+//
+// 口径（Pumpkin 只读参照，未进仓库；Pumpkin 为准已由用户确认）：
+// - `pumpkin-protocol/.../play/multi_block_update.rs::CMultiBlockUpdate`
+//   26.3 分支：`packed i64 BE section pos + VarInt count + VarLong 数组`
+//   （1.16..=1.19.4 才有的 `suppress_light_updates bool` 26.3 无此字段，不要加）；
+// - section 打包：`pumpkin-util/.../vector3.rs::packed_chunk_pos`
+//   `((x & 0x3FFFFF) << 42) | ((z & 0x3FFFFF) << 20) | (y & 0xFFFFF)`
+//   （x/z 22 bit、y 20 bit 有符号）；解包 `unpacked_chunk_pos` 为算术右移；
+// - 条目位拼：`(u64 state_id << 12) | (local & 0xFFF)`，local 由
+//   `pack_local_chunk_section` 得：`((x&15) << 8) | ((z&15) << 4) | (y&15)`；
+// - section 归属：`chunk_section_from_pos` 即 `(x >> 4, y >> 4, z >> 4)`（算术右移）。
+//
+// count=0 按 Pumpkin 空构造口径接受（`new(&[])` 写出 count 0，读回空数组；
+// 单测锁定），count<0 或 >4096 拒绝。
+// ---------------------------------------------------------------------------
+
+/// 方块坐标所属的 section 坐标（Pumpkin `chunk_section_from_pos` 同口径）。
+pub fn section_of_block(x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+    (x >> 4, y >> 4, z >> 4)
+}
+
+/// Section 坐标 pack（Pumpkin `packed_chunk_pos` 同口径）。
+pub fn pack_section_pos(sx: i32, sy: i32, sz: i32) -> i64 {
+    (((sx as i64) & 0x3F_FFFF) << 42) | (((sz as i64) & 0x3F_FFFF) << 20) | ((sy as i64) & 0xF_FFFF)
+}
+
+/// Section 坐标 unpack（Pumpkin `unpacked_chunk_pos` 同口径，算术右移保符号）。
+pub fn unpack_section_pos(v: i64) -> (i32, i32, i32) {
+    ((v >> 42) as i32, ((v << 44) >> 44) as i32, ((v << 22) >> 42) as i32)
+}
+
+/// Section 内局部坐标 pack（Pumpkin `pack_local_chunk_section` 同口径）。
+pub fn pack_section_local(x: i32, y: i32, z: i32) -> u16 {
+    ((((x & 15) << 8) | ((z & 15) << 4) | (y & 15)) & 0xFFF) as u16
+}
+
+/// 单条目 pack：`(state_id << 12) | local`（Pumpkin 写路径同口径）。
+pub fn pack_section_entry(state_id: u16, x: i32, y: i32, z: i32) -> u64 {
+    ((state_id as u64) << 12) | (pack_section_local(x, y, z) as u64)
+}
+
+/// 单条目 unpack：低 12 位为 local，高位为 state_id（Pumpkin 读路径同口径）。
+/// 返回 `(rel_x, rel_z, rel_y, state_id)`，调用方按
+/// `(sx << 4) + rel_x` 还原全局坐标（Pumpkin 读路径同口径）。
+pub fn unpack_section_entry(v: u64) -> (i32, i32, i32, u16) {
+    let local = (v & 0xFFF) as i32;
+    (((local >> 8) & 0xF), ((local >> 4) & 0xF), (local & 0xF), (v >> 12) as u16)
+}
+
+/// S2C Update Section Blocks（0x56）包体：section 坐标 + 同 section 条目数组。
+/// `block_id` 为全局 blockstate ID（与 [`BlockUpdate`] 同口径，u16 足够覆盖全表）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionBlocksUpdate {
+    pub section: (i32, i32, i32),
+    pub entries: Vec<SectionBlockEntry>,
+}
+
+/// 0x56 单条目：全局方块坐标 + 新 blockstate ID。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectionBlockEntry {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub block_id: u16,
+}
+
+impl SectionBlocksUpdate {
+    /// 按全局坐标构造（调用方保证同 section；跨 section 条目解回坐标仍正确，
+    /// 只是客户端按包头 section 相对寻址——生产路径只传同 section，见 `DropState`）。
+    pub fn new(section: (i32, i32, i32), entries: Vec<SectionBlockEntry>) -> Self {
+        Self { section, entries }
+    }
+
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        write_i64_be(pack_section_pos(self.section.0, self.section.1, self.section.2), out);
+        write_varint(self.entries.len() as i32, out);
+        for e in &self.entries {
+            write_varlong(pack_section_entry(e.block_id, e.x, e.y, e.z) as i64, out);
+        }
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let (packed, mut off) = read_i64_be(buf)?;
+        let (sx, sy, sz) = unpack_section_pos(packed);
+        let (count, n) = read_varint(&buf[off..])?;
+        off += n;
+        if !(0..=SECTION_BLOCKS_UPDATE_MAX_ENTRIES).contains(&count) {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let mut entries = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let (v, n) = read_varlong(&buf[off..])?;
+            off += n;
+            let (rel_x, rel_z, rel_y, state_id) = unpack_section_entry(v as u64);
+            entries.push(SectionBlockEntry {
+                x: (sx << 4) + rel_x,
+                y: (sy << 4) + rel_y,
+                z: (sz << 4) + rel_z,
+                block_id: state_id,
+            });
+        }
+        Ok((Self { section: (sx, sy, sz), entries }, off))
+    }
+}
+
+/// SectionBlocksUpdate 打成完整线包。
+pub fn encode_section_blocks_update_packet(v: &SectionBlocksUpdate, out: &mut Vec<u8>) {
+    let mut body = Vec::new();
+    v.encode_body(&mut body);
+    encode_packet(PLAY_SECTION_BLOCKS_UPDATE_S2C_ID, &body, out);
+}
+
 /// S2C Block Destruction 包 ID（777 CB `0x05`）。
 pub const PLAY_BLOCK_DESTRUCTION_S2C_ID: i32 =
     super::packet_id("clientbound.play", "block_destruction");
@@ -427,6 +547,138 @@ mod tests {
         let (id, m) = decode_packet_id(&ack[n..]).unwrap();
         assert_eq!(id, PLAY_BLOCK_CHANGED_ACK_S2C_ID);
         assert_eq!(read_varint(&ack[n + m..]).unwrap().0, 7);
+    }
+
+    #[test]
+    fn section_blocks_update_packet_id_is_0x56() {
+        // data/777/packets.json `clientbound.play.section_blocks_update` = 86。
+        assert_eq!(PLAY_SECTION_BLOCKS_UPDATE_S2C_ID, 0x56);
+        assert_eq!(PLAY_SECTION_BLOCKS_UPDATE_S2C_ID, 86);
+        assert_eq!(
+            mc_registry::packet_id_in("clientbound.play", "section_blocks_update"),
+            Some(86)
+        );
+    }
+
+    #[test]
+    fn section_pos_pack_unpack_with_negatives() {
+        // section 归属：算术右移（Pumpkin `chunk_section_from_pos` 同口径）。
+        assert_eq!(section_of_block(369, 72, 381), (23, 4, 23));
+        assert_eq!(section_of_block(-1, -64, -1), (-1, -4, -1));
+        assert_eq!(section_of_block(-16, -65, 16), (-1, -5, 1));
+        // pack/unpack 往返（含负 section；Pumpkin packed/unpacked_chunk_pos 同口径）。
+        for s in [(0, 0, 0), (23, 4, 23), (-1, -4, -1), (-1, -5, 1), (1874999, 20, -1874999)] {
+            assert_eq!(unpack_section_pos(pack_section_pos(s.0, s.1, s.2)), s, "section={s:?}");
+        }
+        // 已知向量：section (23,4,23) = (23<<42)|(23<<20)|4。
+        assert_eq!(
+            pack_section_pos(23, 4, 23),
+            ((23i64) << 42) | ((23i64) << 20) | 4
+        );
+        // section y 只占低 20 位有符号（与 x/z 22 位不同，不要混成 block pos 布局）。
+        let (sx, sy, sz) = unpack_section_pos(pack_section_pos(0, -4, 0));
+        assert_eq!((sx, sy, sz), (0, -4, 0));
+    }
+
+    #[test]
+    fn section_local_and_entry_bit_pack() {
+        // local：((x&15)<<8)|((z&15)<<4)|(y&15)，与 block pos 的 26/26/12 完全不同。
+        assert_eq!(pack_section_local(369, 72, 381), ((1 << 8) | (13 << 4) | 8));
+        assert_eq!(pack_section_local(369, 72, 381), 472);
+        assert_eq!(pack_section_local(-1, -64, -1), ((15 << 8) | (15 << 4) | 0));
+        // 条目位拼：(state<<12)|local（Pumpkin 写路径同口径）。
+        assert_eq!(pack_section_entry(9, 369, 72, 381), (9u64 << 12) | 472);
+        assert_eq!(pack_section_entry(140, 369, 72, 381), 573912);
+        // unpack 还原 local 分量与 state（Pumpkin 读路径同口径）。
+        assert_eq!(unpack_section_entry((140u64 << 12) | 472), (1, 13, 8, 140));
+        assert_eq!(unpack_section_entry(0), (0, 0, 0, 0));
+        assert_eq!(unpack_section_entry(0xFFFFF000), (0, 0, 0, 0xFFFF));
+    }
+
+    #[test]
+    fn section_blocks_update_body_byte_exact() {
+        // section (23,4,23) + 1 条目 (369,72,381,state=140)：
+        // i64 BE(23<<42|23<<20|4) + VarInt count(1) + VarLong((140<<12)|472)。
+        // 573912 = 0x8C1D8 → VarLong bytes [0xD8, 0x83, 0x23]（手算，见注释）。
+        let v = SectionBlocksUpdate {
+            section: (23, 4, 23),
+            entries: vec![SectionBlockEntry { x: 369, y: 72, z: 381, block_id: 140 }],
+        };
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        let mut want = Vec::new();
+        want.extend_from_slice(&(((23i64) << 42) | ((23i64) << 20) | 4).to_be_bytes());
+        want.push(0x01);
+        want.extend_from_slice(&[0xD8, 0x83, 0x23]);
+        assert_eq!(body, want, "0x56 body must be byte-exact");
+        // 解回：包头 section (23,4,23)，条目坐标还原全局。
+        let (got, used) = SectionBlocksUpdate::decode_body(&body).unwrap();
+        assert_eq!(used, body.len());
+        assert_eq!(got.section, (23, 4, 23));
+        assert_eq!(
+            got.entries,
+            vec![SectionBlockEntry { x: 369, y: 72, z: 381, block_id: 140 }]
+        );
+        // 26.3 无 suppress_light_updates 字段：包体在 count 后直接跟条目，
+        // 多 1 字节 bool 会错位（此处第 9 字节就是 count=1，不是 bool）。
+        assert_eq!(body[8], 0x01);
+    }
+
+    #[test]
+    fn section_blocks_update_empty_truncation_and_count_reject() {
+        // count=0 按 Pumpkin 空构造口径接受（new(&[]) 读回空数组，单测锁定）。
+        let v = SectionBlocksUpdate { section: (0, -4, 0), entries: Vec::new() };
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        assert_eq!(body.len(), 8 + 1, "empty 0x56 is section i64 + count 0");
+        assert_eq!(body[8], 0x00);
+        let (got, used) = SectionBlocksUpdate::decode_body(&body).unwrap();
+        assert_eq!(used, body.len());
+        assert_eq!(got.section, (0, -4, 0));
+        assert!(got.entries.is_empty());
+        // 截断：空输入/半个 section/只有 section/count 缺条目/条目 VarLong 截断。
+        assert!(SectionBlocksUpdate::decode_body(&[]).is_err());
+        assert!(SectionBlocksUpdate::decode_body(&body[..7]).is_err());
+        let mut one = Vec::new();
+        SectionBlocksUpdate {
+            section: (0, 0, 0),
+            entries: vec![SectionBlockEntry { x: 1, y: 2, z: 3, block_id: 140 }],
+        }
+        .encode_body(&mut one);
+        assert!(SectionBlocksUpdate::decode_body(&one[..one.len() - 1]).is_err(), "cut VarLong must fail");
+        assert!(SectionBlocksUpdate::decode_body(&one[..9]).is_err(), "missing entry must fail");
+        // count 非法：负数（0xFF..）与 >4096（单 section 至多 4096 格）都拒绝。
+        let mut neg = pack_section_pos(0, 0, 0).to_be_bytes().to_vec();
+        crate::write_varint(-1, &mut neg);
+        assert!(SectionBlocksUpdate::decode_body(&neg).is_err(), "negative count must fail");
+        let mut over = pack_section_pos(0, 0, 0).to_be_bytes().to_vec();
+        crate::write_varint(4097, &mut over);
+        assert!(SectionBlocksUpdate::decode_body(&over).is_err(), "count>4096 must fail");
+    }
+
+    #[test]
+    fn section_blocks_update_roundtrip_and_framed_packet() {
+        // 多条目往返（含负坐标 section；state 取 oak log 140 / leaves 294 / air 0）。
+        let entries = vec![
+            SectionBlockEntry { x: -1, y: -64, z: -1, block_id: 140 },
+            SectionBlockEntry { x: -16, y: -49, z: -16, block_id: 294 },
+            SectionBlockEntry { x: -2, y: -64, z: -3, block_id: 0 },
+        ];
+        let v = SectionBlocksUpdate { section: (-1, -4, -1), entries: entries.clone() };
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        let (got, used) = SectionBlocksUpdate::decode_body(&body).unwrap();
+        assert_eq!(used, body.len());
+        assert_eq!(got.section, (-1, -4, -1));
+        assert_eq!(got.entries, entries);
+        // 组帧：包号 0x56，length 前缀后可解回同一包体。
+        let mut pkt = Vec::new();
+        encode_section_blocks_update_packet(&v, &mut pkt);
+        let (_, n) = read_varint(&pkt).unwrap();
+        let (id, m) = decode_packet_id(&pkt[n..]).unwrap();
+        assert_eq!(id, PLAY_SECTION_BLOCKS_UPDATE_S2C_ID);
+        assert_eq!(id, 0x56);
+        assert_eq!(SectionBlocksUpdate::decode_body(&pkt[n + m..]).unwrap().0, v);
     }
 
     #[test]

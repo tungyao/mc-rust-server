@@ -1245,6 +1245,22 @@ async fn plant_oak_sapling_grows_into_small_oak_and_trunk_drops_log() {
                     break;
                 }
             }
+            // P80：ticker 长树同样走合批（同 p27 骨粉分支口径，见本文件 bonemeal 处）。
+            packets::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID => {
+                let (batch, used) = packets::SectionBlocksUpdate::decode_body(&payload).unwrap();
+                assert_eq!(used, payload.len(), "0x56 body must be consumed exactly");
+                for e in &batch.entries {
+                    if (e.x, e.y, e.z) == (sx, sy, sz) && e.block_id == 140 {
+                        saw_log = true;
+                    }
+                    if e.block_id == 294 {
+                        saw_leaves = true;
+                    }
+                }
+                if saw_log && saw_leaves {
+                    break;
+                }
+            }
             other => panic!("unexpected packet {other:#04x} while waiting for tree growth"),
         }
     }
@@ -1278,6 +1294,8 @@ async fn plant_oak_sapling_grows_into_small_oak_and_trunk_drops_log() {
                 }
             }
             packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID | packets::PLAY_KEEPALIVE_S2C_ID => continue,
+            // P80：跨 section 长树的尾包 0x56 可能滞后到挖树干时才到：只跳过。
+            packets::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID => continue,
             other => panic!("unexpected packet {other:#04x} after digging the trunk"),
         }
         if saw_update && saw_ack {
@@ -1811,6 +1829,28 @@ async fn p27_bonemeal_advances_wheat_and_grows_sapling() {
                 }
                 if bu.block_id == 294 {
                     saw_leaves = true;
+                }
+            }
+            // P80：长树多格同 section 合批走 0x56（单格组仍 0x08，上面的分支保留）。
+            packets::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID => {
+                let (batch, used) =
+                    packets::SectionBlocksUpdate::decode_body(&payload).unwrap();
+                assert_eq!(used, payload.len(), "0x56 body must be consumed exactly");
+                for e in &batch.entries {
+                    if (e.x, e.y, e.z) == (gx + 2, gy + 1, gz) && e.block_id == 140 {
+                        saw_log = true;
+                    }
+                    if e.block_id == 294 {
+                        saw_leaves = true;
+                    }
+                    assert_eq!(
+                        mutable.get(e.x, e.y, e.z),
+                        e.block_id,
+                        "0x56 entry must match the world at ({},{},{})",
+                        e.x,
+                        e.y,
+                        e.z
+                    );
                 }
             }
             packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID => {

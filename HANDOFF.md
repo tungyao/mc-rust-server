@@ -1975,6 +1975,49 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
 - 残留：level 无渐变 ramp（二值 snap；vanilla 渐变待真机对比后再议）；C2S 天气请求无（客户端不发）；
   p80–p83 各有任务，todo/untracked 不动。
 
+### 5.69 P80 批量方块（SectionBlocksUpdate 0x56，关闭 packet-map“0x56 P17 未用”）
+
+- 背景：多格变更此前逐格发 0x08（`docs/packet-map-777.md:103` 记“S2C Update Section Blocks
+  0x56，P17 未用”）。本任务改走开源源码逆向：Pumpkin（Rust 开源服，master 支持 V_26_3=777，
+  只读参照，未提交进仓库）`multi_block_update.rs::CMultiBlockUpdate` 26.3 分支
+  （packed i64 BE section + VarInt count + VarLong `(state<<12)|local`，
+  1.16..=1.19.4 才有的 `suppress_light_updates bool` 26.3 无此字段）+
+  `vector3.rs::packed_chunk_pos/unpacked_chunk_pos`（x/z 22 bit、y 20 bit）+
+  `position.rs::chunk_section_from_pos/pack_local_chunk_section`
+  （section=`>>4`，local=`(x&15)<<8|(z&15)<<4|(y&15)`）+ 本仓库 `data/777/packets.json`
+  （`section_blocks_update`=86）三方确认。
+- 口径：包号 **86（0x56）**（`PLAY_SECTION_BLOCKS_UPDATE_S2C_ID` 由生成表编译期派生，不手写）；
+  包体 i64 section + VarInt count + VarLong 数组（共 8+1+N 字节）；count=0 按 Pumpkin 空构造
+  口径接受（读回空数组，单测锁定），count<0 或 >4096（单 section 至多 4096 格）拒绝。
+- 实现：`mc-protocol/src/varint.rs`（新 `read_varlong/write_varlong`，64 位同算法、最多 10 字节，
+  负数恒 10 字节）+ `play_block.rs`（`SectionBlocksUpdate/SectionBlockEntry` +
+  `section_of_block/pack_section_pos/unpack_section_pos/pack_section_local` +
+  `pack/unpack_section_entry` + `encode/decode_body` + `encode_section_blocks_update_packet`；
+  `packets/mod.rs` 注册表测试追加 `section_blocks_update`）+
+  `mc-network/src/drop_state.rs`（`broadcast_placed`：placed 按 section 分组保序，
+  组内 ≥2 格发 1 个 0x56，单格组仍走 0x08；广播口径与 0x08 完全相同——全体扇出
+  `except=u64::MAX` + 视距按该 section 所属 chunk 判定；`grow_sapling_now` 与
+  `grow_tree_kind_now` 两处长树落子改走它，单格路径 `emit_block_update/commit_plant_block`/
+  作物 tick/树叶 decay/流体 `publish` 不动）+ `broadcast.rs` 旧“0x56 未用”注释翻正 +
+  `docs/packet-map-777.md` §6 的 0x56 行更新。
+- 单测（8 新增）：`varint` 1（VarLong roundtrip/负数 10 字节/11 字节与截断拒绝）；
+  `play_block` 6（包号 0x56 + 表一致 + section pack/unpack 含负坐标已知向量 +
+  local/条目位拼 + 单条目逐字节 `8+1+3` + 空数组/count 非法/截断拒绝 + framed roundtrip）；
+  `drop_state::tests` 1（`broadcast_placed`：同 section 3 格合批 1 个 0x56 保序 +
+  单格组 0x08 + 视距外零包 + 空输入零包）。
+  e2e（`mc-network/tests/section_blocks_update.rs` 1）：双连接（A 种树苗单格仍 0x08 →
+  A 骨粉催树 → A/B 同收 0x56，条目坐标归属包头 section 且 blockstate 与服务端世界逐格一致，
+  全集 == 服务端同口径过滤后的落子集；54 格 1 包，171 字节）。
+  既有 `play_actions.rs` 两处长树断言兼容 0x56（p27 骨粉分支 + p26 ticker 分支 + 挖树干尾包跳过）。
+- 验证：`cargo test --workspace --exclude mc-server` **590 passed / 0 failed**
+  （581 + 9；mc-protocol 99 + mc-network lib 161 + 各集成；连续两轮全绿，并行 flake 本轮未现）；
+  `cargo test -p mc-server` 全绿（lib 22 + 集成 53/5/3/1）；6 个 `gen_*.py --check` 全一致；
+  `check_budget.sh` 无新增 WARN（旧 `mod.rs`/`crafting.rs` 两 WARN 不变；改动文件均 <2000 行）；
+  `cargo check --workspace --tests` 无本任务新增 warning（余量全在未碰文件）。
+  本环境无 live 服，真机多格目视回归（客户端树木一次性成形 + blockstate 一致体感）待有服补跑。
+- 残留：爆炸/世界编辑等其它多格源仍逐格 0x08（只接了最易触发的长树两处；后续多格源复用
+  `broadcast_placed` 即可）；C2S 方向无 0x56（客户端不发）；p81–p83 各有任务，todo 不动。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

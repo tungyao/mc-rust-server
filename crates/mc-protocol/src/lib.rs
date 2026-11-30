@@ -4,7 +4,7 @@
 pub mod varint;
 pub mod packets;
 
-pub use varint::{read_varint, write_varint};
+pub use varint::{read_varint, read_varlong, write_varint, write_varlong};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {

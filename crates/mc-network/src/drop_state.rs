@@ -1175,9 +1175,8 @@ impl DropState {
             }
         }
         if let Some(hub) = &hub {
-            for ((bx, by, bz), id) in &placed {
-                self.emit_block_update(&hub, *bx, *by, *bz, *id);
-            }
+            // P80：同 section 多格合批 0x56，单格仍 0x08（`broadcast_placed` 内部分流）。
+            Self::broadcast_placed(hub, &placed);
         }
         self.uproot_plant(x, y, z);
         true
@@ -1192,6 +1191,59 @@ impl DropState {
             mc_protocol::packets::PLAY_BLOCK_UPDATE_S2C_ID,
             &body,
         );
+    }
+
+    /// P80：多格落子按 section 合批广播（长树/世界编辑类调用）。
+    ///
+    /// - `placed` 按 [`mc_protocol::packets::section_of_block`] 分组（BTreeMap，
+    ///   section 坐标升序广播，包序确定）；
+    /// - 组内 ≥2 格 → 一个 `SectionBlocksUpdate`（0x56，Pumpkin 26.3 口径，
+    ///   无 suppress_light_updates 字段）；
+    /// - 组内单格 → 沿用 0x08（[`Self::emit_block_update`]，既有包流逐字节不变）。
+    /// 广播口径与 0x08 完全相同：全体扇出（`except=u64::MAX`，操作者本人也经
+    /// outbox 收包）+ 视距按该 section 所属 chunk 判定（section x/z 即 chunk x/z）。
+    fn broadcast_placed(hub: &std::sync::Arc<BroadcastHub>, placed: &[((i32, i32, i32), u16)]) {
+        use std::collections::BTreeMap;
+        let mut groups: BTreeMap<(i32, i32, i32), Vec<(i32, i32, i32, u16)>> = BTreeMap::new();
+        for ((x, y, z), id) in placed {
+            groups
+                .entry(mc_protocol::packets::section_of_block(*x, *y, *z))
+                .or_default()
+                .push((*x, *y, *z, *id));
+        }
+        for (section, cells) in &groups {
+            if cells.len() < 2 {
+                let (x, y, z, id) = cells[0];
+                let mut body = Vec::new();
+                mc_protocol::packets::BlockUpdate { x, y, z, block_id: id as i32 }
+                    .encode_body(&mut body);
+                hub.broadcast(
+                    u64::MAX,
+                    mc_world::chunk_of_block(x, z),
+                    mc_protocol::packets::PLAY_BLOCK_UPDATE_S2C_ID,
+                    &body,
+                );
+                continue;
+            }
+            let entries = cells
+                .iter()
+                .map(|(x, y, z, id)| mc_protocol::packets::SectionBlockEntry {
+                    x: *x,
+                    y: *y,
+                    z: *z,
+                    block_id: *id,
+                })
+                .collect();
+            let update = mc_protocol::packets::SectionBlocksUpdate::new(*section, entries);
+            let mut body = Vec::new();
+            update.encode_body(&mut body);
+            hub.broadcast(
+                u64::MAX,
+                mc_core::ChunkPos(section.0, section.2),
+                mc_protocol::packets::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID,
+                &body,
+            );
+        }
     }
 
     /// 新植物单格成长的缓存失效 + hub 广播。
@@ -1403,7 +1455,8 @@ impl DropState {
     /// - 树苗格已不是树苗（被挖/被改）→ 摘除跟踪，返回 false；
     /// - 土壤（y-1）不是草/泥土/耕地 → 摘除跟踪，返回 false；
     /// - 否则按 `mc_world::sapling_oak_blocks` 落子（树苗格恒变原木，其余只在空气时放，
-    ///   被占跳过不覆盖玩家建筑），受影响 chunk 失效，多格变更逐格 hub 广播，
+    ///   被占跳过不覆盖玩家建筑），受影响 chunk 失效，多格变更按 section 合批 hub 广播
+    ///   （同 section ≥2 格走 0x56，单格仍 0x08，见 `broadcast_placed`），
     ///   摘除跟踪，返回 true。
     pub fn grow_sapling_now(&self, world: &MutableWorld, x: i32, y: i32, z: i32) -> bool {
         if world.get(x, y, z) != mc_world::OAK_SAPLING_BLOCK_ID {
@@ -1438,17 +1491,8 @@ impl DropState {
             }
         }
         if let Some(hub) = &hub {
-            for ((bx, by, bz), id) in &placed {
-                let mut body = Vec::new();
-                mc_protocol::packets::BlockUpdate { x: *bx, y: *by, z: *bz, block_id: *id as i32 }
-                    .encode_body(&mut body);
-                hub.broadcast(
-                    u64::MAX,
-                    mc_world::chunk_of_block(*bx, *bz),
-                    mc_protocol::packets::PLAY_BLOCK_UPDATE_S2C_ID,
-                    &body,
-                );
-            }
+            // P80：同 section 多格合批 0x56，单格仍 0x08（`broadcast_placed` 内部分流）。
+            Self::broadcast_placed(hub, &placed);
         }
         self.uproot_sapling(x, y, z);
         true

@@ -759,3 +759,63 @@
         assert!(PlayerInventory::save_path(&dir, &uuid, seed).exists(), "读旧档后刷盘应写 UUID 主键");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// P80：`broadcast_placed` 按 section 分流——同 section ≥2 格合批 1 个 0x56，
+    /// 单格仍走 0x08；广播口径与 0x08 相同（视距内收、视距外收不到）。
+    #[test]
+    fn p80_broadcast_placed_batches_same_section_into_0x56() {
+        use crate::broadcast::BroadcastHub;
+        use mc_protocol::packets as p;
+        let hub = std::sync::Arc::new(BroadcastHub::new());
+        let (atx, arx) = crossbeam_channel::unbounded();
+        let (ftx, frx) = crossbeam_channel::unbounded();
+        hub.register(1, atx, 2, (0.5, 65.0, 0.5));
+        hub.register(2, ftx, 2, (600.5, 73.0, 700.5));
+        // 3 格同 section (0,4,0) + 1 格邻 section (1,4,0)。
+        let placed = vec![
+            ((1, 65, 1), mc_world::OAK_LOG_BLOCK_ID),
+            ((2, 65, 1), mc_world::OAK_LEAVES_BLOCK_ID),
+            ((1, 66, 2), mc_world::AIR_BLOCK_ID),
+            ((17, 65, 1), mc_world::STONE_BLOCK_ID),
+        ];
+        DropState::broadcast_placed(&hub, &placed);
+        // 视距内：恰好 1 个 0x56（3 条目）+ 1 个 0x08（单格组）。
+        let mut saw_batch = false;
+        let mut saw_single = false;
+        for _ in 0..2 {
+            let pkt = arx.try_recv().expect("viewer must get 0x56 + 0x08");
+            match pkt.id {
+                p::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID => {
+                    assert_eq!(pkt.id, 0x56);
+                    let (batch, used) = p::SectionBlocksUpdate::decode_body(&pkt.body).unwrap();
+                    assert_eq!(used, pkt.body.len());
+                    assert_eq!(batch.section, (0, 4, 0));
+                    assert_eq!(batch.entries.len(), 3);
+                    let ids: Vec<u16> = batch.entries.iter().map(|e| e.block_id).collect();
+                    assert_eq!(
+                        ids,
+                        vec![
+                            mc_world::OAK_LOG_BLOCK_ID,
+                            mc_world::OAK_LEAVES_BLOCK_ID,
+                            mc_world::AIR_BLOCK_ID
+                        ],
+                        "batch must preserve placement order"
+                    );
+                    saw_batch = true;
+                }
+                p::PLAY_BLOCK_UPDATE_S2C_ID => {
+                    let (bu, _) = p::BlockUpdate::decode_body(&pkt.body).unwrap();
+                    assert_eq!((bu.x, bu.y, bu.z, bu.block_id), (17, 65, 1, 1));
+                    saw_single = true;
+                }
+                other => panic!("unexpected packet {other:#04x} from broadcast_placed"),
+            }
+        }
+        assert!(saw_batch && saw_single, "same-section must batch, singleton must stay 0x08");
+        assert!(arx.try_recv().is_err(), "exactly 2 packets for 4 placed blocks");
+        // 视距外：什么都收不到（与 0x08 同口径）。
+        assert!(frx.try_recv().is_err(), "far viewer must not receive batched updates");
+        // 空输入：零包（长树被占全跳过时不发空 0x56）。
+        DropState::broadcast_placed(&hub, &[]);
+        assert!(arx.try_recv().is_err());
+    }

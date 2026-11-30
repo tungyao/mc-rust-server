@@ -100,7 +100,7 @@
 | C2S | Punch（挥拳） | `0x2E` | 空包体，只忽略 |
 | S2C | Block Update（单方块） | `0x08` | Position + blockstate VarInt（全局 palette ID） |
 | S2C | Acknowledge Block Change | `0x04` | Sequence VarInt（确认客户端预测；拒绝时先发 BlockUpdate 回滚） |
-| S2C | Update Section Blocks | `0x56` | P17 未用（单方块用 0x08 已足够；跨 section 批量留待多人/大编辑） |
+| S2C | Update Section Blocks | `0x56` | P80 起用：同 section 多格变更合批（长树落子 `broadcast_placed`：组内 ≥2 格发 1 个 0x56，单格组仍 0x08；wire = packed i64 section + VarInt count + VarLong `(state<<12)\|local`，无 suppress 字段，见 `play_block.rs`）。单块仍走 0x08，既有包流不变 |
 | C2S | Set Held Item / Set Creative Mode Slot | `0x36` / `0x39` | P17 暂不解析；P18 起 `0x36` 按 Short 解析切手持（见 §7），`0x39` 仍忽略（Slot 的 data component 需注册表驱动解码，见 HANDOFF §5） |
 
 ## 7. Play 掉落物/背包（P18 新增，均已按 777 核对）

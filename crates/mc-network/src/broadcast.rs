@@ -433,7 +433,9 @@ impl BroadcastHub {
     /// P54 A3：默认关——逐包走原 crossbeam 队列，包流逐字节不变；开启后改为
     /// per-conn `VecDeque`，同 tick 内同 chunk 同 section 的 `BlockUpdate` 合并
     /// 为最后一格状态，其它包（尤其 Ack，虽然 Ack 本来就不进 hub）原样排队。
-    /// `section_blocks_update 0x56` 的 wire format 未对照确认，**不使用**；只合并 0x08。
+    /// P80 起多格批量改走 `section_blocks_update 0x56`（见 `DropState::broadcast_placed`，
+    /// 长树落子按 section 分组：组内 ≥2 格发 1 个 0x56，单格组仍走 0x08）；
+    /// 本函数的 throttle 合并只处理 0x08，不碰 0x56（0x56 出厂即批量，无需再合）。
     pub fn broadcast(&self, except: u64, chunk: ChunkPos, id: i32, body: &[u8]) {
         if self.throttle_enabled() {
             let targets: Vec<u64> = {

@@ -120,6 +120,7 @@ mod registry_id_tests {
             (super::PLAY_SET_CREATIVE_SLOT_C2S_ID, "serverbound.play", "set_creative_mode_slot"),
             (super::PLAY_BLOCK_UPDATE_S2C_ID, "clientbound.play", "block_update"),
             (super::PLAY_BLOCK_CHANGED_ACK_S2C_ID, "clientbound.play", "block_changed_ack"),
+            (super::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID, "clientbound.play", "section_blocks_update"),
             (super::PLAY_SET_CENTER_CHUNK_ID, "clientbound.play", "set_chunk_cache_center"),
             (super::PLAY_CHUNK_DATA_ID, "clientbound.play", "level_chunk_with_light"),
             (super::PLAY_UNLOAD_CHUNK_ID, "clientbound.play", "forget_level_chunk"),
