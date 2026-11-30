@@ -558,12 +558,14 @@ pub fn window_menu(kind: FurnaceKind) -> (i32, i32) {
 }
 
 /// 燃料表：物品 -> 可烧 ticks（1 物品 = time/200 个产物… fuel_ticks/time 件）。
-/// 口径：原版 wiki 真值（lava 20000 / coal_block 16000 / kelp_block 4000 / blaze_rod 2400 /
-/// coal&charcoal 1600 / log&planks&wood&stem&hyphae 300 / dried_kelp 200 /
-/// sapling&stick&bowl 100 / bamboo 50）。
+/// 口径：原版 wiki Fuel 页 Java Edition 真值（lava 20000 / coal_block 16000 / kelp_block 4000 /
+/// blaze_rod 2400 / coal&charcoal 1600 / boat&raft系 1200 / log&wood&stem&hyphae&planks&工作台系 300 /
+/// door&sign&木工具 200 / 木slab 150 / button&sapling&stick&bowl&羊毛块系 100 / 羊毛毯 67 /
+/// bamboo&脚手架&cushion&羊毛slab 50；JE/BE 差异处取 JE，如木 slab JE 150/BE 300、bow/crossbow JE 300/BE 200、bowl JE 100/BE 200）。
 /// jar 侧燃料是 `DataComponents.COOKING_FUEL` 组件（`AbstractFurnaceBlockEntity.getBurnDuration`
-/// 读组件），无写死 int 常量可提，故用 wiki 真值并在此注明；木种按名字后缀通配
-/// （全原木/木板/菌柄/菌丝体 300，树苗 100），残留见 HANDOFF §5.60（门/台阶/楼梯等未收）。
+/// 读组件），无写死 int 常量可提，故用 wiki 真值并在此注明；木种按名字前缀判定
+/// （剥皮 `stripped_` 去皮后看前缀，石/铁/铜变体与化石橡木板明确不烧，见单测）。
+/// 残留见 HANDOFF §5.60（当时仅收 300/100/200 子集，本批按名全量补齐）。
 pub fn fuel_ticks(item: i32) -> Option<i32> {
     // 显式高价值燃料（名字精确匹配）。
     if item == registry_id(mc_registry::ITEMS, "minecraft:lava_bucket") as i32 {
@@ -594,21 +596,133 @@ pub fn fuel_ticks(item: i32) -> Option<i32> {
         return Some(200);
     }
     if item == registry_id(mc_registry::ITEMS, "minecraft:bowl") as i32 {
+        return Some(100); // JE 100（BE 200，取 JE）。
+    }
+    if item == registry_id(mc_registry::ITEMS, "minecraft:scaffolding") as i32 {
+        return Some(50);
+    }
+    // 木质前缀判定（含 nether/poplar/bamboo；stripped_ 去皮后再看）。
+    fn is_wooden(name: &str) -> bool {
+        const WOOD: &[&str] = &[
+            "oak",
+            "spruce",
+            "birch",
+            "jungle",
+            "acacia",
+            "cherry",
+            "dark_oak",
+            "pale_oak",
+            "mangrove",
+            "poplar",
+            "bamboo",
+            "crimson",
+            "warped",
+        ];
+        let base = name.strip_prefix("minecraft:").unwrap_or(name);
+        let base = base.strip_prefix("stripped_").unwrap_or(base);
+        WOOD.iter().any(|w| base.starts_with(&format!("{w}_")))
+    }
+    let name = mc_registry::item_name(item as u32)?;
+    // 1200 档：船/筏（含箱船/箱筏，后缀即覆盖）。
+    if name.ends_with("_boat") || name.ends_with("_raft") {
+        return Some(1200);
+    }
+    // 300 档：原木/木/菌柄/菌丝体（含剥皮，沿用旧通配）。
+    if name.ends_with("_log")
+        || name.ends_with("_wood")
+        || name.ends_with("_stem")
+        || name.ends_with("_hyphae")
+        || name.ends_with("_planks")
+    {
+        return Some(300);
+    }
+    // 300 档：整件精确匹配（工作台四件套/织布机/书架系/讲台/堆肥/箱/桶/探测器/点唱机/音符盒/梯子/红树根/钓竿/弓弩/竹块系）。
+    if matches!(
+        name,
+        "minecraft:crafting_table"
+            | "minecraft:cartography_table"
+            | "minecraft:fletching_table"
+            | "minecraft:smithing_table"
+            | "minecraft:loom"
+            | "minecraft:bookshelf"
+            | "minecraft:chiseled_bookshelf"
+            | "minecraft:lectern"
+            | "minecraft:composter"
+            | "minecraft:chest"
+            | "minecraft:trapped_chest"
+            | "minecraft:barrel"
+            | "minecraft:daylight_detector"
+            | "minecraft:jukebox"
+            | "minecraft:note_block"
+            | "minecraft:ladder"
+            | "minecraft:mangrove_roots"
+            | "minecraft:fishing_rod"
+            | "minecraft:bow"
+            | "minecraft:crossbow"
+            | "minecraft:bamboo_mosaic"
+            | "minecraft:bamboo_block"
+            | "minecraft:stripped_bamboo_block"
+    ) {
+        return Some(300);
+    }
+    // 300 档：木质后缀（banner/shelf 全收；stairs/fence/gate/trapdoor/pressure_plate 仅木质）。
+    if name.ends_with("_banner") || name.ends_with("_shelf") {
+        return Some(300);
+    }
+    if name.ends_with("_stairs") && is_wooden(name) {
+        return Some(300);
+    }
+    if (name.ends_with("_fence")
+        || name.ends_with("_fence_gate")
+        || name.ends_with("_trapdoor")
+        || name.ends_with("_pressure_plate"))
+        && is_wooden(name)
+    {
+        return Some(300);
+    }
+    // 200 档：木门/告示牌（含悬挂，告示牌全是木质故不另判）/木工具。
+    if name.ends_with("_sign") {
+        return Some(200);
+    }
+    if name.ends_with("_door") && is_wooden(name) {
+        return Some(200);
+    }
+    if name.starts_with("minecraft:wooden_") {
+        return Some(200);
+    }
+    // 150 档：木质 slab（JE 150 / BE 300，取 JE；羊毛 slab 另算 50，is_wooden 已天然排除）。
+    if name.ends_with("_slab") && is_wooden(name) {
+        return Some(150);
+    }
+    // 100 档：树苗/菌索相关小件。
+    if name.ends_with("_sapling")
+        || matches!(
+            name,
+            "minecraft:mangrove_propagule"
+                | "minecraft:azalea"
+                | "minecraft:flowering_azalea"
+                | "minecraft:dead_bush"
+                | "minecraft:leaf_litter"
+                | "minecraft:short_dry_grass"
+                | "minecraft:tall_dry_grass"
+        )
+    {
         return Some(100);
     }
-    // 木种通配：后缀即口径（剥皮原木仍以 _log/_wood 结尾，覆盖全变种）。
-    if let Some(name) = mc_registry::item_name(item as u32) {
-        if name.ends_with("_log")
-            || name.ends_with("_wood")
-            || name.ends_with("_stem")
-            || name.ends_with("_hyphae")
-            || name.ends_with("_planks")
-        {
-            return Some(300);
-        }
-        if name.ends_with("_sapling") {
-            return Some(100);
-        }
+    // 100 档：羊毛块/羊毛楼梯；木按钮。
+    if name.ends_with("_wool") || name.ends_with("_wool_stairs") {
+        return Some(100);
+    }
+    if name.ends_with("_button") && is_wooden(name) {
+        return Some(100);
+    }
+    // 67 档：羊毛毯（苔藓毯不烧）。
+    if name.ends_with("_carpet") && !name.contains("moss") {
+        return Some(67);
+    }
+    // 50 档：坐垫/羊毛 slab。
+    if name.ends_with("_cushion") || name.ends_with("_wool_slab") {
+        return Some(50);
     }
     None
 }
@@ -676,9 +790,62 @@ mod tests {
             ("minecraft:dried_kelp_block", 4000),
             ("minecraft:blaze_rod", 2400),
             ("minecraft:lava_bucket", 20000),
+            // P75：wiki JE 全量（船/工作台系/门签工具/木slab/按钮羊毛/毯垫）。
+            ("minecraft:oak_boat", 1200),
+            ("minecraft:bamboo_raft", 1200),
+            ("minecraft:oak_chest_boat", 1200),
+            ("minecraft:bamboo_chest_raft", 1200),
+            ("minecraft:crafting_table", 300),
+            ("minecraft:bookshelf", 300),
+            ("minecraft:chest", 300),
+            ("minecraft:ladder", 300),
+            ("minecraft:oak_stairs", 300),
+            ("minecraft:oak_fence", 300),
+            ("minecraft:oak_trapdoor", 300),
+            ("minecraft:oak_pressure_plate", 300),
+            ("minecraft:white_banner", 300),
+            ("minecraft:oak_shelf", 300),
+            ("minecraft:bow", 300),
+            ("minecraft:fishing_rod", 300),
+            ("minecraft:oak_door", 200),
+            ("minecraft:oak_sign", 200),
+            ("minecraft:oak_hanging_sign", 200),
+            ("minecraft:wooden_pickaxe", 200),
+            ("minecraft:oak_slab", 150),
+            ("minecraft:bamboo_mosaic_slab", 150),
+            ("minecraft:oak_button", 100),
+            ("minecraft:mangrove_propagule", 100),
+            ("minecraft:azalea", 100),
+            ("minecraft:dead_bush", 100),
+            ("minecraft:white_wool", 100),
+            ("minecraft:white_wool_stairs", 100),
+            ("minecraft:white_carpet", 67),
+            ("minecraft:bamboo", 50),
+            ("minecraft:scaffolding", 50),
+            ("minecraft:white_cushion", 50),
+            ("minecraft:white_wool_slab", 50),
         ] {
             let id = mc_registry::item_id(name).unwrap() as i32;
             assert_eq!(fuel_ticks(id), Some(want), "fuel {name}");
+        }
+        // 非燃料反例：石/铁/铜变体、苔藓毯、粘性后缀勿误杀。
+        for name in [
+            "minecraft:stone_slab",
+            "minecraft:iron_door",
+            "minecraft:copper_door",
+            "minecraft:stone_button",
+            "minecraft:stone_pressure_plate",
+            "minecraft:iron_trapdoor",
+            "minecraft:petrified_oak_slab",
+            "minecraft:moss_carpet",
+            "minecraft:sticky_piston",
+            "minecraft:debug_stick",
+            "minecraft:enchanting_table",
+            "minecraft:muddy_mangrove_roots",
+            "minecraft:stone",
+        ] {
+            let id = mc_registry::item_id(name).unwrap() as i32;
+            assert_eq!(fuel_ticks(id), None, "non-fuel {name}");
         }
     }
 }

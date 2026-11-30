@@ -1793,6 +1793,31 @@ bash scripts/check_budget.sh     # Windows 可用 C:\Program Files\Git\bin\bash.
 - 真机待验：在窗口外点一下（应掉落光标物）、数字键交换、副手 F 交换、
   Q 扔合成格、穿脱盔甲不再弹。
 
+### 5.63 P75 燃料表 wiki 全量补齐（JE 真值，单测反例锁定，gen 同步 --check 一致）
+
+- 口径（`minecraft.wiki/w/Fuel`，JE 列）：20000 lava_bucket / 16000 coal_block /
+  4000 dried_kelp_block / 2400 blaze_rod / 1600 coal&charcoal / 1200 船筏系
+  （`_boat/_raft` 后缀即覆盖箱船/箱筏）/ 300（`_log/_wood/_stem/_hyphae/_planks` +
+  工作台四件套/织布机/书架系/讲台/堆肥/箱/桶/探测器/点唱机/音符盒/梯子/红树根/
+  钓竿/弓弩 JE /竹块系 + 木质 `_stairs/_fence/_fence_gate/_trapdoor/_pressure_plate` +
+  `_banner/_shelf` 全收）/ 200（`_sign` 含悬挂 + 木质 `_door` + `wooden_*` 工具）/
+  150 木质 `_slab`（JE 150 / BE 300 取 JE）/ 100（`_sapling` + 海带芽/杜鹃花系/
+  枯灌/落叶/干草 + `_wool`/`_wool_stairs` + 木质 `_button`；bowl JE 100 取 JE）/
+  67 羊毛毯（苔藓毯不烧）/ 50（bamboo/scaffolding + `_cushion` + `_wool_slab`）。
+  木质判定 `is_wooden`：13 前缀（oak…warped，含 poplar/bamboo/crimson）+
+  `stripped_` 去皮；石/铁/铜变体（stone_button/pressure/iron_door/copper_door/
+  iron_trapdoor/petrified_oak_slab）与苔藓毯/粘性活塞/debug 棒/附魔台/泥泞红树根
+  明确不烧，单测反例锁定。
+- 同步 `scripts/gen_furnace.py`：HAND 手写区按当前 `furnace.rs` 全量替换 +
+  `render()` 内 `fuel_covers_basics` 生成体同步为扩展版，
+  `gen_furnace --check` 由失败恢复为一致（此前 A 批只改 rs 未同步脚本）；
+  其余 gen（recipes/stone/smith/brew/special）--check 仍一致，checker 1185/0/0/0。
+- 验证：`cargo test -p mc-world fuel_covers_basics` 过；
+  `cargo test --workspace --exclude mc-server` 全绿（timer_persist
+  `leaf_decay_resumes_after_reopen` 并行抖动复现一次，单跑即过，属已知 p27 flake）；
+  `check_budget.sh` 软告警无新增（mod.rs/crafting.rs 旧 WARN）。
+- 未动：配方表/tick/会话/GUI/协议 codec；营火 race flake 与多人隔离等残留不动。
+
 ## 8. Git 状态 / 提交注意
 
 - **P60（本轮待提交）**：vanilla 形状（shaped cells + shapeless 逐格）+ 拖拽/收集三段式 +
