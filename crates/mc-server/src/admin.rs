@@ -113,11 +113,11 @@ pub struct AdminResponse {
 }
 
 impl AdminResponse {
-    fn json(status: u16, value: serde_json::Value) -> Self {
+    pub(crate) fn json(status: u16, value: serde_json::Value) -> Self {
         Self { status, content_type: "application/json", body: value.to_string().into_bytes() }
     }
 
-    fn err(status: u16, msg: impl Into<String>) -> Self {
+    pub(crate) fn err(status: u16, msg: impl Into<String>) -> Self {
         Self::json(status, serde_json::json!({"ok": false, "error": msg.into()}))
     }
 
@@ -1204,6 +1204,11 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("GET", "/api/craft9") => handle_craft9(state),
         ("GET", "/api/inventory") => handle_inventory(state, &req.query),
         ("GET", "/api/stats") => handle_stats(state, &req.query),
+        ("GET", "/api/tab") => crate::admin_tab::handle_tab_get(state),
+        ("POST", "/api/tab") => crate::admin_tab::handle_tab_post(state, &req.body),
+        ("GET", "/api/teams") => crate::admin_tab::handle_teams_get(state),
+        ("POST", "/api/teams") => crate::admin_tab::handle_teams_post(state, &req.body),
+        ("POST", "/api/teams/members") => crate::admin_tab::handle_team_members_post(state, &req.body),
         ("GET", "/api/time") => handle_time_get(),
         ("POST", "/api/time") => handle_time_post(state, &req.body),
         ("GET", "/api/weather") => handle_weather_get(),

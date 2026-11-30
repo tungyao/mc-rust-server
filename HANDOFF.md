@@ -2204,6 +2204,76 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
 - 残留：1..9 按硬度/tick 推进不做（无计时模型，映射函数已 pin 供后续复用）；
   CHANGE 不同目标刷新不建新目标（须先 START）；创造/Q 扔刻意无动画。
 
+### 5.74 P85 Tab 头尾 + 玩家队伍实包（TabList 0x7D + SetPlayerTeam 0x6F）
+
+- 背景：P81 只做了 Tab 条目（0x47），头尾文案与队伍一直在 packet-map 标注
+  “INITIALIZE_CHAT/DISPLAY_NAME/PRIORITY/HAT 未做”（§5.70 §1.1）。
+  本任务只做头尾 + 队伍基础（p86–p89 各有任务不动）。
+  Pumpkin 真源：`tab_list.rs` 全文（header/footer 两个 `write_component`）+
+  `set_player_team.rs` 全文（TeamMethod 0..=4 + 26.3 分支 `version >= V_26_2`
+  的 params 线序：display + prefix + suffix + nametag VarInt + collision VarInt +
+  有无 color bool + 可选 color VarInt + friendlyFlags i8；Create/Add/Remove 带
+  VarInt 人数 + 每人 String(40)；`nametag_visibility_to_id` /
+  `collision_rule_to_id` 映射 + `color>=0 && !=21 → present`）+
+  `packet.rs` 生成表（`TAB_LIST=125` / `SET_PLAYER_TEAM=111`，
+  别名 `PLAYER_LIST_HEADER_AND_FOOTER`），`curl` 现拉只读参照，未进仓库。
+  包号另与本仓库 `data/777/packets.json`（`tab_list` 125 / `set_player_team` 111）
+  + wiki 777 Play 表交叉确认（§15），不猜号。
+- 口径：26.3（>=1.20.3）component 走网络 NBT；纯文本无样式时是 StringTag，
+  与 SystemChat 同写器（`encode_component`/`decode_component`），compound 直接拒绝
+  （不错位整条流，沿 P78 口径）；team_name ≤16 字符（vanilla `String(16)`）、
+  队员名每人 ≤40 字符（Pumpkin `write_string_bounded(player, 40)`），超限拒绝；
+  未知 method（非 0..=4，含负数）整包拒绝；`color` 口径
+  `Some(0..=20)` present（vanilla ChatFormatting），`None`/越界编码为缺席，
+  true+21/负数/越界解码拒绝；未知 nametag/collision id 解码拒绝；
+  编码侧未知可见性字符串按 `always`(0) 兜底（服务端只发 vanilla 可解值，单测锁定）。
+  `tab_list` / `player_team` 两个开关（库默认关、生产开，既有 e2e 包流不变）。
+- 实现：`mc-protocol/.../play_tab.rs`（`TabList` + `TeamMethod`/`TeamInfo`/
+  `PlayerTeam` + framed helpers + `mod.rs` 生成表回归加 2 项）+
+  `mc-network/src/tab_team.rs`（`TabTeamState` 存 hub：文案模板 + 队伍表
+  `BTreeSet` 定序；`broadcast_tab_list` / `send_join_teams` /
+  `announce_leave_tab_list` / `announce_leave_teams` / `create/add/remove_members` +
+  `team_snapshot`；默认全体队 `all`；`{online}` 占位渲染）+
+  `broadcast.rs`（只加 `tab_teams` 字段，逻辑全在 tab_team）+
+  `config.rs`/`login.rs`（`tab_list`/`player_team` + Join 序列尾部
+  Tab 全服广播 + 队伍补齐/吸纳 + 断线移除/注销后重发 Tab）+
+  `handshake_route.rs`（透传）+ `main.rs`（生产开）+
+  `mc-server/src/admin_tab.rs`（新模块，`GET|POST /api/tab` +
+  `GET /api/teams` + `POST /api/teams|/api/teams/members`，从 `admin.rs` 拆出，
+  文件预算 2000 行所迫；`AdminResponse::json/err` 提为 `pub(crate)`）+
+  `docs/packet-map-777.md` §15。
+- 服务端行为（单测锁定）：Join 先 unicast 补齐既有队伍（每队一个 Create 全量成员），
+  再把新人加入默认队并全服广播 AddPlayers（含新人自己，与 P81 同形）；
+  Tab 全服广播一次（header 原文 + footer `{online}` 换当前在线数，
+  默认 `Rust MC 26.3 (777) self-made` / `在线 {online} 人`，可后台改）；
+  退服先移出所有队伍并向其它在线广播 RemovePlayers（注销前），注销后再重发 Tab
+  （在线数已是最新）；默认队被后台删掉后不再自动重建（只补齐不吸纳）。
+  后台幂等：重复 add/remove 零包但 200（`added/removed=false`）。
+- 单测（16 新增）：协议 7（包号 125/0x7D + 111/0x6F 三源一致；Tab 8B 逐字节；
+  Create 逐字节 + color/可见性 roundtrip + 全 method framed roundtrip；
+  未知 method/截断/超限/负人数/坏可见性/true+21 矛盾色/compound 拒绝）+
+  net 行为 6（模板默认 + `{online}` 渲染；全服重发人人收；leave Tab 只到他人且
+  计数已减；Join 补齐后吸纳、新人补齐含旧人、旧人只收吸纳；leave 移除通知他人、
+  未入队零包；建队/加减员广播 + 校验拒绝零包 + 快照排序）+
+  e2e（`tab_team.rs` 1：双连接，第二人进服→第一人收到 Tab 在线=2 与队伍 add，
+  文案逐字段可解；后台改文案模拟重发两人全收；退服 RemovePlayers + Tab 在线=1）+
+  admin 路由 2（`admin_tab.rs`：tab 默认/400/广播可解/单字段保持/空串清行；
+  teams 建队广播可解/重名零包/加减员幂等/400 全形/GET 终态）+
+  admin 真链路 1（`admin_e2e.rs`：join→`POST /api/tab` 收 0x7D→建队收 Create→
+  加人收 AddPlayers→GET 复核）。
+- 验证：`cargo test --workspace --exclude mc-server` **645 passed / 0 failed**
+  （631 + 14 = 协议 7 + net 行为 6 + e2e 1；44 suites，e2e 单跑复核通过；
+  并行 flake 本轮未现）；`cargo test -p mc-server` 全绿
+  （lib 24 + main 55 + admin_e2e 6 + gameplay 3 + infra 1）；
+  6 个 `gen_*.py --check` 全一致；`check_budget.sh` 无新增 WARN
+  （admin.rs 1906 + admin_tab.rs 365，其余两处 WARN 均为 HEAD 历史遗留）；
+  `cargo build --workspace` 无本任务新增 warning（play_chat/furnace 旧 warning 未动）。
+  本环境无 live 服，真机 Tab 目视回归（进服头尾可见、队伍前缀可见、双开 Tab
+  条目/颜色一致）待补跑。
+- 残留：队伍删除端点不做（删队需求出现再加）；display/prefix/suffix 带样式
+  component 不做（只纯文本）；`friendlyFlags` 位含义只透传不解释；
+  `{online}` 只做字面替换，无其它模板语法；LATENCY 真 RTT 后续接（见 P81）。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

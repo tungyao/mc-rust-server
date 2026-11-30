@@ -55,6 +55,12 @@ pub struct PlayOptions {
     /// P81 玩家列表 Tab（0x47 全服 + 0x46 移除）开关：默认关闭保持既有 e2e 包流，
     /// 生产入口显式打开；与 P43 实体互见独立（只用 hub 快照，不依赖对外实体 id）。
     pub player_info: bool,
+    /// P85 Tab 头尾文案（0x7D 全服广播，Join/后台改文案/退服）开关；默认关闭，
+    /// 生产入口显式打开；文案模板存 hub，`{online}` 发送时替换。
+    pub tab_list: bool,
+    /// P85 玩家队伍（0x6F；Join 补齐 Create + 默认队吸纳 AddPlayers，退服 RemovePlayers；
+    /// 后台建队/加减员广播）开关；默认关闭，生产入口显式打开。
+    pub player_team: bool,
     /// P82 能力同步 0x41（Join 按当前模式直补 + `/api/gamemode` 联动真发）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub player_abilities: bool,
@@ -97,6 +103,8 @@ impl PlayOptions {
             stats: false,
             craft_session_persist: true,
             player_info: false,
+            tab_list: false,
+            player_team: false,
             player_abilities: false,
             recipe_book: false,
         }
@@ -164,6 +172,18 @@ impl PlayOptions {
     /// P81：打开玩家列表 Tab（0x47/0x46，需同时带 `hub`）；默认关闭。
     pub fn with_player_info(mut self, enabled: bool) -> Self {
         self.player_info = enabled;
+        self
+    }
+
+    /// P85：打开 Tab 头尾文案（0x7D，需同时带 `hub`）；默认关闭。
+    pub fn with_tab_list(mut self, enabled: bool) -> Self {
+        self.tab_list = enabled;
+        self
+    }
+
+    /// P85：打开玩家队伍（0x6F，需同时带 `hub`）；默认关闭。
+    pub fn with_player_team(mut self, enabled: bool) -> Self {
+        self.player_team = enabled;
         self
     }
 
@@ -450,12 +470,21 @@ pub async fn enter_play_with_options<S: AsyncRead + AsyncWrite + Unpin>(
         if opts.player_info {
             crate::player_info::announce_leave_info(hub, conn_id);
         }
+        // P85：队伍退场在注销前（逝者不收，其它在线收 RemovePlayers；开关默认关）。
+        if opts.player_team {
+            hub.announce_leave_teams(conn_id, &profile.username);
+        }
         // P84：断线前清掉视者屏上的挖掘裂纹（stage 255；无进行中目标时无操作，
         // 本人不收）。必须在 `unregister` 之前（之后拿不到对外 entity id）。
         if opts.destroy_stage {
             hub.cancel_dig_overlay(conn_id);
         }
         hub.unregister(conn_id);
+        // P85：Tab 头尾退服重发在注销后（`{online}` 已是最新；逝者不收；开关默认关）。
+        // 必须在 `unregister` 之后，否则在线数多算已走的自己。
+        if opts.tab_list {
+            hub.announce_leave_tab_list(conn_id);
+        }
     }
     // 正常 EOF / 读错误 / 写失败 / KeepAlive 超时 / Join 序列失败全部走这里，
     // 只发一次 Disconnect。ECS 按 conn_id 立即 despawn，与 15s timeout 去重。
@@ -571,6 +600,18 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
                 profile.uuid,
                 hub.gamemode(opts.conn_id),
             );
+        }
+    }
+    // P85：Tab 头尾 + 队伍（Join 序列尾部，不插既有包序；开关默认关，旧包流不变）。
+    // Tab 全服广播一次（`{online}` 已含新人）；队伍先 unicast 补齐既有、再吸纳新人广播。
+    if opts.tab_list {
+        if let Some(hub) = &opts.hub {
+            hub.broadcast_tab_list();
+        }
+    }
+    if opts.player_team {
+        if let Some(hub) = &opts.hub {
+            hub.send_join_teams(opts.conn_id, &profile.username);
         }
     }
     // P82：能力同步 0x41（Join 序列尾部，P81 0x47 之后、天气直补之前）：

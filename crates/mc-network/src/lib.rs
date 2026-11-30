@@ -16,6 +16,7 @@ pub mod player_visibility;
 pub mod recipe_book;
 pub mod socket_ecs;
 pub mod status_route;
+pub mod tab_team;
 mod timer_spec;
 
 pub use broadcast::{GameMode, OnlineEntry, PlayerEntityState, ADMIN_KICK_PACKET_ID, BroadcastHub, QueuedPacket, DEFAULT_CHAT_MIN_INTERVAL_MS, announce_join, announce_quit, broadcast_weather, weather_bodies};
@@ -45,6 +46,11 @@ pub use player_info::{announce_leave_info, gamemode_id, refresh_latency, send_jo
 pub use recipe_book::{recipe_book_add_body, recipe_book_add_entries, recipe_book_settings_body, slot_display_for_members, RECIPE_BOOK_ENTRY_COUNT};
 pub use player_visibility::{next_player_entity_id, FIRST_PLAYER_ENTITY_ID};
 pub use socket_ecs::{handoff_to_ecs, AcceptedSocket, EcsSocket, SocketEcsRuntime, SocketMode};
+pub use tab_team::{
+    TeamEntry, TeamOpError, TeamView, TabTeamState, DEFAULT_TAB_FOOTER, DEFAULT_TAB_HEADER,
+    DEFAULT_TEAM_DISPLAY, DEFAULT_TEAM_NAME, ONLINE_PLACEHOLDER, TAB_TEXT_MAX_CHARS,
+    render_tab_text,
+};
 
 use crossbeam_channel::Sender;
 use std::sync::Arc;

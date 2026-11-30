@@ -22,6 +22,7 @@ pub mod play_info;
 pub mod play_login;
 pub mod play_recipe_book;
 pub mod play_sync;
+pub mod play_tab;
 pub mod status;
 
 // ---------------------------------------------------------------------------
@@ -92,6 +93,7 @@ pub use play_info::*;
 pub use play_login::*;
 pub use play_recipe_book::*;
 pub use play_sync::*;
+pub use play_tab::*;
 pub use status::*;
 
 #[cfg(test)]
@@ -142,6 +144,8 @@ mod registry_id_tests {
             (super::PLAY_SET_CONTAINER_CONTENT_S2C_ID, "clientbound.play", "container_set_content"),
             (super::PLAY_SET_CONTAINER_SLOT_S2C_ID, "clientbound.play", "container_set_slot"),
             (super::PLAY_SYSTEM_CHAT_S2C_ID, "clientbound.play", "system_chat"),
+            (super::PLAY_TAB_LIST_S2C_ID, "clientbound.play", "tab_list"),
+            (super::PLAY_SET_PLAYER_TEAM_S2C_ID, "clientbound.play", "set_player_team"),
             (super::PLAY_PLAYER_INFO_UPDATE_S2C_ID, "clientbound.play", "player_info_update"),
             (super::PLAY_PLAYER_INFO_REMOVE_S2C_ID, "clientbound.play", "player_info_remove"),
             (super::PLAY_PLAYER_ABILITIES_S2C_ID, "clientbound.play", "player_abilities"),

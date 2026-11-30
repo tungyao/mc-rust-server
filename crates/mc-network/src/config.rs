@@ -60,6 +60,10 @@ pub struct NetConfig {
     pub chat_broadcast: bool,
     /// P81 玩家列表 Tab（0x47/0x46）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub player_info: bool,
+    /// P85 Tab 头尾文案（0x7D）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub tab_list: bool,
+    /// P85 玩家队伍（0x6F）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub player_team: bool,
     /// P82 能力同步 0x41（Join 直补 + gamemode 联动）开关；默认 false，生产入口显式打开。
     pub player_abilities: bool,
     /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185）开关；默认 false，生产入口显式打开。
@@ -112,6 +116,8 @@ impl Default for NetConfig {
             destroy_stage: false,
             chat_broadcast: false,
             player_info: false,
+            tab_list: false,
+            player_team: false,
             player_abilities: false,
             recipe_book: false,
             tool_rules: false,
@@ -154,6 +160,8 @@ impl NetConfig {
             destroy_stage: false,
             chat_broadcast: false,
             player_info: false,
+            tab_list: false,
+            player_team: false,
             player_abilities: false,
             recipe_book: false,
             tool_rules: false,
@@ -252,6 +260,18 @@ impl NetConfig {
     /// P81：开启玩家列表 Tab（0x47/0x46，需同时 `.with_hub(...)`）；默认关闭保持旧包流。
     pub fn with_player_info(mut self, enabled: bool) -> Self {
         self.player_info = enabled;
+        self
+    }
+
+    /// P85：开启 Tab 头尾文案（0x7D，需同时 `.with_hub(...)`）；默认关闭保持旧包流。
+    pub fn with_tab_list(mut self, enabled: bool) -> Self {
+        self.tab_list = enabled;
+        self
+    }
+
+    /// P85：开启玩家队伍（0x6F，需同时 `.with_hub(...)`）；默认关闭保持旧包流。
+    pub fn with_player_team(mut self, enabled: bool) -> Self {
+        self.player_team = enabled;
         self
     }
 
@@ -368,6 +388,12 @@ mod tests {
         let cfg = NetConfig::default().with_player_info(true);
         assert!(cfg.player_info);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).player_info);
+        let cfg = NetConfig::default().with_tab_list(true).with_player_team(true);
+        assert!(cfg.tab_list && cfg.player_team);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).tab_list);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).player_team);
+        assert!(!NetConfig::default().tab_list && !NetConfig::default().player_team,
+            "P85 must be opt-in to preserve legacy packet streams");
         let cfg = NetConfig::default().with_player_abilities(true);
         assert!(cfg.player_abilities);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).player_abilities);

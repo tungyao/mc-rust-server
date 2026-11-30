@@ -290,3 +290,40 @@ CHANGE→同目标 stage 0 刷新（本人不 ack，包流不动）；ABORT 松�
 （创造 START 改写 FINISH 走 `!creative` 门，Q 扔走 `handle_throw_action`）。
 无计时模型，不按方块硬度推进 1..=9（映射函数先行 pin 住供后续 tick 复用）。
 真机双人挖掘目视回归（A 按住 B 见裂纹、松开裂纹消）待补跑。
+
+## 15. Play Tab 头尾 + 玩家队伍（P85 新增，26.3/777）
+
+> 来源：本页 Play 包表（clientbound `tab_list` 125 / `set_player_team` 111）
+> + 开源服 Pumpkin（master，V_26_3=777）`tab_list.rs` 全文（header + footer 两个
+> `write_component`）与 `set_player_team.rs` 全文（team_name String + method i8；
+> Create(0)/Update(2) 带 params（26.3 分支：display + prefix + suffix 三 component +
+> nametag VarInt + collision VarInt + 有无 color bool + 可选 color VarInt +
+> friendlyFlags i8）；Create(0)/AddPlayers(3)/RemovePlayers(4) 带 VarInt 人数 +
+> 每人 String(40)；Remove(1) 无附加字段）+ 本仓库 `data/777/packets.json`
+> （`TAB_LIST` 125 / `SET_PLAYER_TEAM` 111 别名 `PLAYER_LIST_HEADER_AND_FOOTER`）
+> 三方确认。26.3（>=V_26_2）的 params 线序与 Pumpkin 分支一致，
+> 老版本布局（display 在后、color i8 等）不做。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | TabList（Tab 头尾） | `125` = `0x7D` | TextComponent header + TextComponent footer（纯文本无样式时各为无名 StringTag，与 SystemChat 同写器；compound 直接拒绝） |
+| S2C | SetPlayerTeam（队伍） | `111` = `0x6F` | team_name String(≤16 字符) + method i8 + 方法体：Create/Update 带 params（display/prefix/suffix 各 StringTag + nametag VarInt + collision VarInt + bool + 可选 color VarInt + friendlyFlags i8）；Create/Add/Remove 带 VarInt 人数 + 每人 String(≤40 字符)；未知 method（非 0..=4）整包拒绝 |
+
+nametag/collision 口径（Pumpkin 映射）：`always`=0 / `never`=1 /
+`hideForOtherTeams`/`pushOtherTeams`=2 / `hideForOwnTeam`/`pushOwnTeam`=3，
+其它值解码拒绝；color 口径（Pumpkin 26.2+ 分支 `color>=0 && !=21 → present`）：
+vanilla ChatFormatting 0..=20（0-15 颜色 + 16-20 格式），21 = reset = 缺席；
+`None`/越界编码为缺席，true+21/负数/越界解码拒绝。
+
+服务端（`tab_list` / `player_team` 两个开关，库默认关、生产开，既有 e2e 包流不变）：
+Join 序列尾部（P81 0x47 之后、P82 0x41 之前，不插既有包序）：Tab 全服广播一次
+（header 模板原文 + footer `{online}` 占位替换为当前在线数，默认
+`Rust MC 26.3 (777) self-made` / `在线 {online} 人`）；队伍先把既有队伍逐个 Create
+unicast 补齐给新人（含全量成员），再把新人加入默认全体队 `all` 并全服广播
+AddPlayers（含新人自己，与 P81 同形）。
+后台：`GET|POST /api/tab`（改模板并全服重发，至少给一字段、各 ≤256 字符，
+空串合法）/`GET /api/teams`（全表快照）/`POST /api/teams`（建队广播 Create，
+重名/坏名/未知可见性/越界 color/坏队员 400）/`POST /api/teams/members`
+（add/remove 广播 Add/RemovePlayers，幂等零包，400 口径同形）。
+断线：先从所有队伍移除并向其它在线广播 RemovePlayers（注销前，逝者不收），
+注销后再重发 Tab（`{online}` 已是最新）。真机 Tab 目视回归待补跑（§5.74）。

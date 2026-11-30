@@ -163,6 +163,9 @@ pub struct BroadcastHub {
     /// P43：`viewer_conn_id → 已发给该视者的玩家实体 id`（独立的 known 集，
     /// 绝不复用 `DropState::known`，后者只跟踪 item/orb，差集兜底会误删玩家）。
     player_known: RwLock<HashMap<u64, HashSet<i32>>>,
+    /// P85：Tab 头尾文案模板 + 队伍表（状态与逻辑见 `tab_team::TabTeamState`，
+    /// 本文件只存字段；`broadcast_tab_list` / 队伍扇出走 `tab_team.rs`）。
+    pub(crate) tab_teams: crate::tab_team::TabTeamState,
 }
 
 impl std::fmt::Debug for BroadcastHub {
@@ -183,6 +186,7 @@ impl BroadcastHub {
             players: RwLock::new(HashMap::new()),
             dig_targets: RwLock::new(HashMap::new()),
             player_known: RwLock::new(HashMap::new()),
+            tab_teams: crate::tab_team::TabTeamState::default(),
             chat_last_ms: AtomicU64::new(0),
             chat_min_interval_ms: AtomicU64::new(DEFAULT_CHAT_MIN_INTERVAL_MS),
         }

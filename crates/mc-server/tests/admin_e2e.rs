@@ -657,3 +657,61 @@ async fn admin_uuid_targets_all_player_endpoints() {
     env.shutdown.store(true, Ordering::SeqCst);
     let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
 }
+
+/// P85：后台 Tab/队伍端点真链路（真游戏服 + 真管理服）：join 后 POST /api/tab 改文案 → 客户端
+/// 收到 0x7D（渲染后文案可解）；POST /api/teams 建队 + /api/teams/members 加人 → 客户端收到
+/// Create + AddPlayers（均可解）。boot 的 NetConfig 未开 tab 开关，Join 流干净，
+/// join 之后的首批 hub 包即本测试触发的端点广播，顺序确定。
+#[tokio::test]
+async fn admin_tab_and_teams_endpoints_deliver_to_live_client() {
+    let env = boot().await;
+    let mut s = join(env.game, "TabPlayer").await;
+
+    // Tab：改文案 → 客户端收到 0x7D（header 原文 + footer 已渲染在线数 1）。
+    let (st, b) = http(env.admin, "POST", "/api/tab", r#"{"header":"Hola","footer":"F {online}"}"#).await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(j(&b)["sent"], 1);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_TAB_LIST_S2C_ID);
+    assert_eq!(id, 0x7D);
+    let (tab, used) = packets::TabList::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!((tab.header.as_str(), tab.footer.as_str()), ("Hola", "F 1"));
+
+    // 建队 red（color 红 12 + 初始队员 TabPlayer）→ 客户端收到 Create。
+    let (st, b) = http(
+        env.admin,
+        "POST",
+        "/api/teams",
+        r#"{"name":"red","display_name":"Red","color":12,"members":["TabPlayer"]}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_SET_PLAYER_TEAM_S2C_ID);
+    assert_eq!(id, 0x6F);
+    let (team, used) = packets::PlayerTeam::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!(team.method, packets::TeamMethod::Create);
+    assert_eq!(team.team_name, "red");
+    assert_eq!(team.players, vec!["TabPlayer".to_string()]);
+    assert_eq!(team.info.unwrap().color, Some(12));
+
+    // 加队员 Ghost（离线名也可进队，vanilla 口径不校验在线）→ 客户端收到 AddPlayers。
+    let (st, _) = http(env.admin, "POST", "/api/teams/members", r#"{"team":"red","player":"Ghost","action":"add"}"#).await;
+    assert_eq!(st, 200);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, 0x6F);
+    let (team, _) = packets::PlayerTeam::decode_body(&payload).unwrap();
+    assert_eq!(team.method, packets::TeamMethod::AddPlayers);
+    assert_eq!((team.team_name.as_str(), team.players), ("red", vec!["Ghost".to_string()]));
+
+    // GET 复核终态。
+    let (st, b) = http(env.admin, "GET", "/api/teams", "").await;
+    assert_eq!(st, 200);
+    assert_eq!(j(&b)["count"], 2);
+
+    env.drops.stop_global_tick();
+    env.shutdown.store(true, Ordering::SeqCst);
+    let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
+}
