@@ -58,6 +58,8 @@ pub struct NetConfig {
     pub destroy_stage: bool,
     /// P78 聊天广播（join/quit SystemChat 公告）开关；默认 false，生产入口显式打开。
     pub chat_broadcast: bool,
+    /// P81 玩家列表 Tab（0x47/0x46）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub player_info: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
@@ -105,6 +107,7 @@ impl Default for NetConfig {
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
+            player_info: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -144,6 +147,7 @@ impl NetConfig {
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
+            player_info: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -237,6 +241,12 @@ impl NetConfig {
         self
     }
 
+    /// P81：开启玩家列表 Tab（0x47/0x46，需同时 `.with_hub(...)`）；默认关闭保持旧包流。
+    pub fn with_player_info(mut self, enabled: bool) -> Self {
+        self.player_info = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -323,6 +333,8 @@ mod tests {
         assert!(cfg.chunk_cache.is_none());
         assert!(cfg.mutable_world.is_none());
         assert!(!cfg.player_visibility, "P43 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.chat_broadcast, "P78 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.player_info, "P81 must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
     }
 
@@ -331,6 +343,9 @@ mod tests {
         let cfg = NetConfig::default().with_player_visibility(true);
         assert!(cfg.player_visibility);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).player_visibility);
+        let cfg = NetConfig::default().with_player_info(true);
+        assert!(cfg.player_info);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).player_info);
     }
 
     #[test]

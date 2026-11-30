@@ -52,6 +52,9 @@ pub struct PlayOptions {
     /// P78 聊天广播（SystemChat join/quit 公告）开关：默认关闭保持既有 e2e 包流，
     /// 生产 server.toml 入口显式打开；`/api/say` 走 hub 直发，不受此开关影响。
     pub chat_broadcast: bool,
+    /// P81 玩家列表 Tab（0x47 全服 + 0x46 移除）开关：默认关闭保持既有 e2e 包流，
+    /// 生产入口显式打开；与 P43 实体互见独立（只用 hub 快照，不依赖对外实体 id）。
+    pub player_info: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -87,6 +90,7 @@ impl PlayOptions {
             settings_persist: false,
             stats: false,
             craft_session_persist: true,
+            player_info: false,
         }
     }
 
@@ -146,6 +150,12 @@ impl PlayOptions {
     /// P78：打开聊天广播（join/quit SystemChat 公告，需同时带 `hub`）；默认关闭。
     pub fn with_chat_broadcast(mut self, enabled: bool) -> Self {
         self.chat_broadcast = enabled;
+        self
+    }
+
+    /// P81：打开玩家列表 Tab（0x47/0x46，需同时带 `hub`）；默认关闭。
+    pub fn with_player_info(mut self, enabled: bool) -> Self {
+        self.player_info = enabled;
         self
     }
 
@@ -416,6 +426,10 @@ pub async fn enter_play_with_options<S: AsyncRead + AsyncWrite + Unpin>(
         if opts.player_visibility {
             crate::player_visibility::broadcast_leave(hub, conn_id);
         }
+        // P81：Tab 移除（0x46）在注销前（之后快照里找不到 uuid）；与 0x4E 互不冲突。
+        if opts.player_info {
+            crate::player_info::announce_leave_info(hub, conn_id);
+        }
         hub.unregister(conn_id);
     }
     // 正常 EOF / 读错误 / 写失败 / KeepAlive 超时 / Join 序列失败全部走这里，
@@ -520,6 +534,18 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.chat_broadcast {
         if let Some(hub) = &opts.hub {
             crate::broadcast::announce_join(hub, opts.conn_id, &profile.username);
+        }
+    }
+    // P81：Tab 全网状同步（新人补旧人 + 全服发新人；开关默认关，旧包流不变）。
+    if opts.player_info {
+        if let Some(hub) = &opts.hub {
+            crate::player_info::send_join_player_info(
+                hub,
+                opts.conn_id,
+                &profile.username,
+                profile.uuid,
+                hub.gamemode(opts.conn_id),
+            );
         }
     }
     // P79：进服天气补发（Join 序列尾部，P78 公告之后，不插既有包序）：

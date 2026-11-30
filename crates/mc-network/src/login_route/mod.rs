@@ -393,6 +393,12 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         info!("play keepalive echo uuid={} name={} id={echo}", profile.uuid, profile.username);
                         // ECS 用它刷新 PlayerKeepAlive.last_seen；在线数仍只在 ECS 删除点减。
                         emit_play_event(&opts.events, PlayEvent::KeepAlive { addr, conn_id: opts.conn_id });
+                        // P81：心跳刷新 Tab 延迟（固定值，真 RTT 后续接；开关默认关）。
+                        if opts.player_info {
+                            if let Some(hub) = &opts.hub {
+                                crate::player_info::refresh_latency(hub, profile.uuid);
+                            }
+                        }
                     }
                     Err(e) => debug!("play uuid={} bad keepalive: {e}", profile.uuid),
                 }

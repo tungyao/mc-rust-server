@@ -58,6 +58,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 settings_persist: config.settings_persist,
                 stats: config.stats,
                 craft_session_persist: config.craft_session_persist,
+                player_info: config.player_info,
             };
             handle_login_with_options(stream, addr, &tx, opts).await?;
         }

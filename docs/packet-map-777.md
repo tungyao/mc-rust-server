@@ -149,7 +149,7 @@ ITEM 注册表共 1658 项，ENTITY_TYPE 共 161 项。
 
 > 包 ID / EntityType 均取自 `data/777/packets.json` / `entities.json`（经 `mc-registry`
 > 生成表在编译期查得），包体字段顺序来自 minecraft.wiki 26.3/777 对应章节；
-> 没有抓包的新包（如 `player_info_update` 的 bitmask）一律不猜、不发。
+> `player_info_update` 的 bitmask 见 §11（P81 Pumpkin 源码确认，已实现四分支）。
 
 | 方向 | 包 | 777 ID | 线格式（本服实现） |
 |---|---|---|---|
@@ -162,8 +162,8 @@ ITEM 注册表共 1658 项，ENTITY_TYPE 共 161 项。
 对外玩家 entity_id 用独立高位计数器（从 1_000_000_000 起，永不复用），客户端
 自身仍是 LoginPlay 的 1；每个接收连接维护独立的玩家 known 集，与 item/orb 的
 `DropState::known` 隔离。`Ack`(0x04) 仍只回操作者本人，绝不进 hub 队列。
-未做：`player_info_update`(0x47) 的名字/tab 列表/皮肤（bitmask 无抓包验证，不猜字节）、
-`block_destruction`(0x05) 挖掘进度动画。
+Tab 列表（名字/延迟）见 §11（P81 `player_info_update` 0x47 已实现四分支）；
+未做：`block_destruction`(0x05) 挖掘进度动画。
 
 ## 9. Play 聊天广播（P78 新增，26.3/777）
 
@@ -207,3 +207,24 @@ Thunder=`[BeginRaining(1,0), RainLevel(7,1), ThunderLevel(8,1)]`；
 与 `/api/time` 同口径不做 1000ms 节流——管理员幂等状态端点，重复下发同一终态；
 返回 `delivered` 记成功排队的 conn）；天气到期回晴由 net 侧唯一 50ms ticker
 广播；进服按当前天气给本连接直补（仅非晴，Join 序列尾部、P78 公告之后）。
+
+## 11. Play 玩家列表 Tab（P81 新增，26.3/777）
+
+> 来源：本页 Play 包表（clientbound `player_info_update` 71 / `player_info_remove` 70）
+> + 开源服 Pumpkin（master，V_26_3=777）`player_info_update.rs` 全文
+> （`u8 actions` bitmask + 玩家列表，先 VarInt 人数、每人先 16 字节 uuid 再按位写字段；
+> Flags `0x01 ADD_PLAYER` / `0x02 INITIALIZE_CHAT` / `0x04 UPDATE_GAME_MODE` /
+> `0x08 UPDATE_LISTED` / `0x10 UPDATE_LATENCY` / `0x20 UPDATE_DISPLAY_NAME` /
+> `0x40 UPDATE_LIST_PRIORITY` / `0x80 UPDATE_HAT`）+ 本仓库 `data/777/packets.json`
+> 三方确认。`player_remove` 按 Pumpkin 对照实现（VarInt 人数 + uuid 数组）。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | Player Info Update（Tab 条目） | `71` = `0x47` | u8 actions + VarInt 人数 + 每人 uuid(16B) + 按位字段：ADD=name String + properties 列表 `[name/value/bool+optional signature]`（本服只发空列表）/ MODE=VarInt（0 生存/1 创造）/ LISTED=bool / LATENCY=VarInt（ms）；`0x02/0x20/0x40/0x80` 位出现整包拒绝（字段形状未实现） |
+| S2C | Player Info Remove（Tab 移除） | `70` = `0x46` | VarInt 人数 + 每人 uuid(16B) |
+
+服务端（`player_info` 开关，库默认关、生产开，既有 e2e 包流不变；与 P43 实体互见独立）：
+Join 序列完成后新人补旧人（旧人条目打成**一个** 0x47 只发新人）+ 新人条目 0x47
+（actions=`0x1D`=ADD+MODE+LISTED+LATENCY）全服扇出（含新人自己，P78 公告之后、
+天气直补之前，不插包序）；KeepAlive 回显刷新 LATENCY（只带 `0x10` 单分支，
+固定值 50ms，真 RTT 后续接）；断线先发 0x46 再注销（逝者不收，与 0x4E 互不冲突）。

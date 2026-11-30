@@ -86,9 +86,11 @@ journal（恒开/窗口 10000）、天气状态（只更新服务端+面板，�
 5. **慢连接**：P52 无限写队列无界增长风险，观察 RSS 与 tick lag=0。
 6. **v2/计时**：v2 Join `elapsed_ms`（用户已接受较慢）与 biome/light 解码；redb 计时续算、journal 裁剪在落盘后。
 
-**未完成 / 已知风险**：`p32` 聊天 blocked（等 777 聊天包抓包）；配方书（recipe book）未做——缺 `RecipeDisplayId` /
+**未完成 / 已知风险**：`p32` 聊天 blocked（等 777 聊天包抓包；SystemChat 路径 P78 已解，
+PlayerChat 签名链仍缺）；配方书（recipe book）未做——缺 `RecipeDisplayId` /
 `RecipeDisplayEntry` / `RecipeBookSettings` codec 与包 ID，硬做等于猜字节（§5.39）；
-天气包 0x27（只更新状态不发包）、0x56 合并、seed 派生昼夜循环未做；0x47 名字/皮肤、飞行/创造槽未做（需抓包）；
+天气 level 无渐变、seed 派生昼夜循环未做；飞行/创造槽未做（需抓包）；Tab 皮肤签名链/
+INITIALIZE_CHAT/DISPLAY_NAME/PRIORITY/HAT 未做（见 §5.70）；
 `Respawn 0x54` 已在 P62 落地（死亡等按钮+区块重发），不再是未完成。
 已知 flake：`p27_bonemeal` 与 `timer_persist leaf_decay` 并行负载偶发失败，隔离/单跑全过；
 `campfire_race` 裸读 win0 timing flake 仍在（改 `refresh_bag` 点按可根治，未做）。
@@ -2017,6 +2019,50 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   本环境无 live 服，真机多格目视回归（客户端树木一次性成形 + blockstate 一致体感）待有服补跑。
 - 残留：爆炸/世界编辑等其它多格源仍逐格 0x08（只接了最易触发的长树两处；后续多格源复用
   `broadcast_placed` 即可）；C2S 方向无 0x56（客户端不发）；p81–p83 各有任务，todo 不动。
+
+### 5.70 P81 玩家列表 Tab 实包（PlayerInfoUpdate 0x47 + PlayerRemove 0x46，关闭“0x47 不猜字节”）
+
+- 背景：多人 tab 列表名字/延迟此前空白（`docs/packet-map-777.md:152` 记“bitmask 无抓包不猜字节”，
+  见 §5.30/§1.1）。本任务改走开源源码逆向：Pumpkin（Rust 开源服，master 支持 V_26_3=777，
+  只读参照，未提交进仓库）`player_info_update.rs` 全文（`u8 actions` bitmask + 玩家列表，
+  每人先 uuid 再按位写字段；Flags `0x01 ADD_PLAYER`/`0x02 INITIALIZE_CHAT`/`0x04 UPDATE_GAME_MODE`/
+  `0x08 UPDATE_LISTED`/`0x10 UPDATE_LATENCY`/`0x20 UPDATE_DISPLAY_NAME`/`0x40 UPDATE_LIST_PRIORITY`/
+  `0x80 UPDATE_HAT`）+ 本仓库 `data/777/packets.json`（`player_info_update`=71/`player_info_remove`=70）
+  + wiki 777 Play 表三方确认。
+- 口径：包号 **71（0x47）/ 70（0x46）**（`PLAY_PLAYER_INFO_*_S2C_ID` 由生成表编译期派生，不手写）；
+  0x47 包体 u8 actions + VarInt 人数 + 每人 uuid(16B) + 按位字段（ADD=name String +
+  properties 列表只发空列表 / MODE=VarInt 0 生存 1 创造 / LISTED=bool / LATENCY=VarInt ms）；
+  `0x02/0x20/0x40/0x80` 位出现整包拒绝（字段形状未实现，跳不过，报错不断流错位）；
+  0x46 包体 VarInt 人数 + uuid 数组（Pumpkin `player_remove` 对照实现）。
+  作用域限定四分支：INITIALIZE_CHAT（要 session 密钥体系）/ DISPLAY_NAME / PRIORITY / HAT
+  均不做；皮肤 properties 签名链不做（编解码先行，值恒空）。
+- 实现：`mc-protocol/src/packets/play_info.rs`（新，`PlayerProperty/PlayerInfoEntry/PlayerInfoUpdate/
+  PlayerInfoRemove` + `encode/decode_body` + framed 打包；`packets/mod.rs` 注册 +
+  注册表测试追加 `player_info_update/player_info_remove`）+ `mc-network/src/player_info.rs`（新，
+  `send_join_player_info` 新人补旧人（旧人打成一个 0x47 只发新人）+ 新人 0x47 全服扇出
+  （含新人自己，actions=`0x1D`）+ `refresh_latency`（`0x10` 单分支，固定值
+  `PLAYER_INFO_LATENCY_MS=50`，真 RTT 后续接）+ `announce_leave_info`（0x46，注销前发，
+  逝者不收）+ `gamemode_id` 存档码复用）+ `login.rs`（`PlayOptions.player_info` 开关库默认关 +
+  Join 序列完成（P78 公告之后、天气直补之前）调全网状同步 + 退出路径注销前发移除 +
+  KeepAlive 回显刷延迟；`NetConfig.player_info` + `handshake_route` 透传 + 生产 `main.rs` 开）+
+  `login_route/mod.rs`（KeepAlive 回显分支调 `refresh_latency`）+ `docs/packet-map-777.md` §8 翻正 + §11。
+- 单测（9 新增）：`play_info` 5（包号 71/70 + 表一致 + Join 体逐字节 `1D 01 +uuid+05 Steve+00 00 01 32`
+  共 28B + listed 非法/trunc/负数/未知位拒绝 + 三分支 roundtrip/framed + 移除 roundtrip/33B/截断）；
+  `broadcast` 4→`player_info` 4（mesh：旧人收新人完整条目/新人收旧人+自己顺序固定/首服只收自己/
+  延迟单分支全服/移除逝者不收/未知 conn 零包 + gamemode 映射 0/1）；
+  `config` 2 处断言（默认关 + builder 透传）。
+  e2e（`mc-network/tests/player_info.rs` 1）：双连接（B 进服 A 收到 0x47 含 uuid/名字四分支 +
+  B 收到旧人 A + 自己顺序固定 + A 回 KeepAlive 后双端同收 `0x10` 延迟刷新 +
+  B 退服 A 收到 0x46 且 Disconnect 恰好一次）。
+- 验证：`cargo test --workspace --exclude mc-server` **600 passed / 0 failed**
+  （590 + 10；mc-protocol 104 + mc-network lib 165 + player_info e2e；连续两轮全绿，并行 flake 本轮未现）；
+  `cargo test -p mc-server` 全绿（lib 22 + 集成 53/5/3/1）；6 个 `gen_*.py --check` 全一致；
+  `check_budget.sh` 无新增 WARN（`login_route/mod.rs` 2092 行 WARN 系 P80 即有 2086，
+  本任务 +6 行未新增文件；新文件均 <2000 行）；
+  `cargo check --workspace --tests` 无本任务新增 warning（余量全在未碰文件）。
+  本环境无 live 服，真机 Tab 目视回归（客户端 Tab 列表名字/延迟条）待补跑。
+- 残留：LATENCY 固定值（真 RTT 后续接）；INITIALIZE_CHAT / DISPLAY_NAME / PRIORITY / HAT
+  均不发；皮肤签名链不做（空 properties）；p82–p83 各有任务，todo/untracked 不动。
 
 ## 8. Git 状态 / 提交注意
 

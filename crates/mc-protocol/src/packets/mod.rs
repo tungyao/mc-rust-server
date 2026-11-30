@@ -17,6 +17,7 @@ pub mod play_block;
 pub mod play_chat;
 pub mod play_chunk;
 pub mod play_entity;
+pub mod play_info;
 pub mod play_login;
 pub mod play_sync;
 pub mod status;
@@ -84,6 +85,7 @@ pub use play_block::*;
 pub use play_chat::*;
 pub use play_chunk::*;
 pub use play_entity::*;
+pub use play_info::*;
 pub use play_login::*;
 pub use play_sync::*;
 pub use status::*;
@@ -136,6 +138,8 @@ mod registry_id_tests {
             (super::PLAY_SET_CONTAINER_CONTENT_S2C_ID, "clientbound.play", "container_set_content"),
             (super::PLAY_SET_CONTAINER_SLOT_S2C_ID, "clientbound.play", "container_set_slot"),
             (super::PLAY_SYSTEM_CHAT_S2C_ID, "clientbound.play", "system_chat"),
+            (super::PLAY_PLAYER_INFO_UPDATE_S2C_ID, "clientbound.play", "player_info_update"),
+            (super::PLAY_PLAYER_INFO_REMOVE_S2C_ID, "clientbound.play", "player_info_remove"),
             (super::PLAY_LOGIN_PLAY_ID, "clientbound.play", "login"),
             (super::PLAY_PLAYER_POSITION_SYNC_ID, "clientbound.play", "player_position"),
             (super::PLAY_KEEPALIVE_S2C_ID, "clientbound.play", "keep_alive"),
