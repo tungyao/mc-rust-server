@@ -113,7 +113,7 @@ pub struct FeatureToggles {
     /// P54 A5：默认开。
     pub journal_trim: bool,
     pub journal_keep: u64,
-    /// P54 A6：时间默认推进；天气广播默认关（0x27 type 未确认，当前不发包）。
+    /// P54 A6：时间默认推进；天气广播写死恒开（P79 起 0x27 真包，基本功能）。
     pub weather_broadcast: bool,
     /// P54 A8：默认开。
     pub craft_session_persist: bool,
@@ -124,7 +124,7 @@ impl Default for FeatureToggles {
         Self {
             xp_merge: true, hunger_detail: true, settings_persist: true, stats: true,
             broadcast_throttle: false, journal_trim: true, journal_keep: 10_000,
-            weather_broadcast: false, craft_session_persist: true,
+            weather_broadcast: true, craft_session_persist: true,
         }
     }
 }
@@ -160,7 +160,8 @@ pub fn load_feature_toggles(path: impl AsRef<Path>) -> FeatureToggles {
         broadcast_throttle: load_bool_key(path, "broadcast_throttle", false, "P54 A3: broadcast merge/throttle (default false, packet order risk)"),
         journal_trim: true,
         journal_keep: 10_000,
-        weather_broadcast: false,
+        // P79：天气广播写死恒开（0x27 真包，基本功能；残留键忽略，绝不补写）。
+        weather_broadcast: true,
         craft_session_persist: true,
     }
 }
@@ -455,17 +456,18 @@ mod tests {
         assert!(t.xp_merge && t.hunger_detail && t.settings_persist && t.stats);
         assert!(t.journal_trim && t.craft_session_persist);
         assert_eq!(t.journal_keep, 10_000);
-        assert!(!t.weather_broadcast && !t.broadcast_throttle);
+        assert!(t.weather_broadcast && !t.broadcast_throttle);
         // 残留旧键也不再补写、不再生效。
         std::fs::write(
             &p,
             "seed = 42\nxp_merge = false\nhunger_detail = false\nsettings_persist = false\nstats = false\njournal_trim = false\ncraft_session_persist = false\nweather_broadcast = true\n",
         )
         .unwrap();
+        // 残留旧键也不再生效（P79 天气写死恒开，残留 true 与缺省一致）。
         let toggles = load_feature_toggles(&p);
         assert!(toggles.xp_merge && toggles.hunger_detail && toggles.settings_persist && toggles.stats);
         assert!(toggles.journal_trim && toggles.craft_session_persist);
-        assert!(!toggles.weather_broadcast);
+        assert!(toggles.weather_broadcast);
         // 写死的键永不补写（只有 A3 会补自己的键）。
         let expect = "seed = 42\nxp_merge = false\nhunger_detail = false\nsettings_persist = false\nstats = false\njournal_trim = false\ncraft_session_persist = false\nweather_broadcast = true\n";
         let filled = std::fs::read_to_string(&p).unwrap();

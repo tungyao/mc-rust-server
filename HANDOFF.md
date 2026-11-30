@@ -1928,6 +1928,53 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
 - 残留：PlayerChat/C2S 聊天（签名链无抓包真值，不猜字节；客户端发聊天包服务端按未知包忽略，
   不断线）；p79–p83 各有任务，todo 不动；p32 保持 blocked（后续可关，见上）。
 
+### 5.68 P79 天气实包（GameEvent 0x27，关闭“0x27 type 未确认”）
+
+- 背景：天气此前只有服务端状态 + 后台显示（`0x27 type 未确认→不发包`，见 §5.37/§1.1）。
+  本任务改走开源源码逆向：Pumpkin（Rust 开源服，master 支持 V_26_3=777，只读参照，
+  未提交进仓库）`game_event.rs` 的 `CGameEvent::write_packet_data`
+  （`write_u8(event) + write_f32_be(value)`）+ 本仓库 `data/777/packets.json`
+  （`clientbound.play/game_event` = 39）+ wiki 777 Play 表三方确认。
+- 口径：包号 **39（0x27）**（`PLAY_GAME_EVENT_ID` 由生成表编译期派生，不手写）；
+  包体 u8 reason + f32 BE（共 5 字节）；reason 顺序即 Pumpkin `GameEvent` enum
+  （0 NoRespawnBlockAvailable / 1 BeginRaining / 2 EndRaining / … /
+  7 RainLevelChange / 8 ThunderLevelChange / … / 13 =既有 Join 用的
+  `LEVEL_CHUNKS_LOAD_START` 同值）；天气语义 1 开始下雨（value 0）/ 2 停雨（value 0）/
+  7 雨量（0.0–1.0）/ 8 雷量（0.0–1.0），本服 level 只取二值（晴 0.0 / 雨·雷 1.0），不做渐变。
+- 实现：`mc-protocol/src/packets/play_chunk.rs`（`GameEvent{reason,value}` +
+  reason 常量 0–12（13 沿用旧名）+ `encode/decode_body` + `encode_game_event_packet`）
+  + `mc-network/src/broadcast.rs`（`weather_bodies` 状态→固定 3 包 +
+  `broadcast_weather` 全服扇出不按视距过滤、返回排序后 delivered）+
+  `login.rs`（Join 序列尾部、P78 公告之后给本连接直补，仅非晴；晴天零包，既有包流逐字节不变；
+  经 `DropState.world_time` 读状态，旧无 drops 入口按 Clear 处理）+
+  `drop_state.rs`（唯一 50ms ticker 天气到期回晴走 `broadcast_weather`，无 hub 时只记日志）+
+  `mc-server/src/admin.rs`（`POST /api/weather` 设状态+落盘后真发包，400 口径与 P78
+  `/api/say` 同形、返回 `delivered` 与 `/api/time` 同形；与 `/api/time` 同口径不做
+  1000ms 节流——管理员幂等状态端点，重复下发同一终态，聊天才需防刷节流门；
+  `GET` 翻为 `weather_broadcast:true` + 0x27 note）+
+  `config.rs`（`weather_broadcast` 写死恒开，残留键忽略；旧 `!weather` 断言翻正）+
+  `world_time.rs`/`config.rs`/`lib.rs` 旧“不发包”注释更新 +
+  `admin_page.html` + `admin-ui/src/Dashboard.js` 天气卡片去“未发包”文案（P78 式手改 artifact，
+  source 同步改，待下次 rebuild 收敛）+ `docs/packet-map-777.md` §10。
+- 单测（5 新增）：`play_chunk` 2（reason 1/2/7/8 逐字节 + 越界钳制 + 全 reason roundtrip/
+  framed 包号 0x27/39 + 截断拒绝）；`broadcast` 2（`weather_bodies` 三态逐字节 +
+  `broadcast_weather` 视距外可达/注销不收/返回值排序/恰好 3 包 + Clear 首包 reason 2）；
+  `admin` 1（weather 400 四项 + rain 200 delivered=[31,32] 双端各收 3 个 0x27 reason 序列 +
+  GET 开关翻正 + 空服 delivered=[] 形状）。
+  e2e（`mc-network/tests/weather_game_event.rs` 2）：改天气→双端各收 0x27×3
+  （Begin + 雨量 1.0 逐字节 + 雷量 0.0；切晴收 End + 双 0.0）；Join 雨天直补一次
+  （KeepAlive 后 Content 跳过收齐 3 包 + 500ms 内无第 4 包）+ 晴天 Join 零包。
+  `infra_admin_e2e` A6 断言升级（POST delivered=[] 空服形状 + GET 开关 true + note 含 0x27）。
+- 验证：`cargo test --workspace --exclude mc-server` **581 passed / 0 failed**
+  （575 + 6；mc-network lib + weather_game_event 等各集成；连续两轮全绿，并行 flake 本轮未现；
+  偶发 timing flake 按惯例单跑复核）；`cargo test -p mc-server` 全绿
+  （lib 22 + 集成 53/5/3/1）；6 个 `gen_*.py --check` 全一致；
+  `check_budget.sh` 无新增 WARN（旧 `mod.rs`/`crafting.rs` 两 WARN 不变；改动文件均 <2000 行）；
+  `cargo check --workspace --tests` 无本任务新增 warning（余量全在未碰文件）。
+  本环境无 live 服，真机雨效目视回归（客户端雨/雷渲染 + 等级体感）待有服补跑。
+- 残留：level 无渐变 ramp（二值 snap；vanilla 渐变待真机对比后再议）；C2S 天气请求无（客户端不发）；
+  p80–p83 各有任务，todo/untracked 不动。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

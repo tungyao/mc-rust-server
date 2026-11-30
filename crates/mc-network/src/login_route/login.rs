@@ -522,7 +522,33 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
             crate::broadcast::announce_join(hub, opts.conn_id, &profile.username);
         }
     }
+    // P79：进服天气补发（Join 序列尾部，P78 公告之后，不插既有包序）：
+    // 只在当前非晴时给**本连接**直写 GameEvent（Begin + 双 level），晴天零包
+    // （客户端默认即晴），全部既有 e2e 包流一字不变。
+    send_join_weather(stream, opts).await?;
     play_loop(stream, addr, profile, opts, keepalive_id, view, &world, cache, mutable, outbox).await
+}
+
+/// P79 Join 天气补发：读 `DropState.world_time` 的当前天气（缺 drops/旧入口
+/// 无共享状态时按缺省 Clear 处理，零包）。非晴（Rain/Thunder）才给本连接直写
+/// 3 个 GameEvent；晴天不写（客户端默认即晴，既有包序逐字节不变）。
+async fn send_join_weather<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+) -> io::Result<()> {
+    let weather = opts
+        .drops
+        .as_ref()
+        .map(|d| d.world_time().weather())
+        .unwrap_or_default();
+    if weather == mc_world::world_time::Weather::Clear {
+        return Ok(());
+    }
+    for body in crate::broadcast::weather_bodies(weather) {
+        write_packet_any(stream, packets::PLAY_GAME_EVENT_ID, &body, opts.threshold).await?;
+    }
+    debug!("play join weather sync conn_id={} weather={weather:?}", opts.conn_id);
+    Ok(())
 }
 
 /// P18 Join 背包同步：读盘（缺文件=新背包+石头开局）→ 全量 Content。

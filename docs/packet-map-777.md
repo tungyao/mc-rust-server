@@ -182,3 +182,28 @@ ITEM 注册表共 1658 项，ENTITY_TYPE 共 161 项。
 join 公告 `"<name> joined the game"`、quit 公告 `"<name> left the game"`（vanilla 口径，
 `broadcast_all` 全服扇出、不按视距过滤、本人不收）；`/api/say` 与 `/api/broadcast`
 同 handler（纯文本 ≤256 字符 + overlay 可选，默认 1000ms 节流、超频 429）。
+
+## 10. Play 天气实包（P79 新增，26.3/777）
+
+> 来源：本页 Play 包表（clientbound `game_event` 39）+ 开源服 Pumpkin
+> （master，V_26_3=777）`game_event.rs` 的 `CGameEvent::write_packet_data`
+> （`write_u8(event) + write_f32_be(value)`）+ 本仓库 `data/777/packets.json`
+> （`clientbound.play/game_event` = 39）三方确认。
+> reason 顺序即 Pumpkin `GameEvent` enum：0 NoRespawnBlockAvailable / 1 BeginRaining /
+> 2 EndRaining / 3 ChangeGameMode / 4 WinGame / 5 DemoEvent / 6 ArrowHitPlayer /
+> 7 RainLevelChange / 8 ThunderLevelChange / … / 13 StartWaitingChunks
+> （=既有 Join 用的 `LEVEL_CHUNKS_LOAD_START` 同值）。
+
+| 方向 | 包 | 777 ID | 线格式（本服实现） |
+|---|---|---|---|
+| S2C | Game Event（天气） | `39` = `0x27` | u8 reason + f32 BE value（共 5 字节）；1 开始下雨（value 0）/ 2 停雨（value 0）/ 7 雨量（0.0–1.0）/ 8 雷量（0.0–1.0）；本服 level 只取二值（晴 0.0 / 雨·雷 1.0），不做渐变 |
+
+服务端（天气广播写死恒开，基本功能；晴天 Join 零包，既有 e2e 包流不变）：
+状态→包固定 3 连发（`broadcast_weather`，全服扇出、不按视距过滤）——
+Clear=`[EndRaining(2,0), RainLevel(7,0), ThunderLevel(8,0)]`、
+Rain=`[BeginRaining(1,0), RainLevel(7,1), ThunderLevel(8,0)]`、
+Thunder=`[BeginRaining(1,0), RainLevel(7,1), ThunderLevel(8,1)]`；
+`/api/weather` 设置状态+落盘后真发包（400 口径与 P78 `/api/say` 同形；
+与 `/api/time` 同口径不做 1000ms 节流——管理员幂等状态端点，重复下发同一终态；
+返回 `delivered` 记成功排队的 conn）；天气到期回晴由 net 侧唯一 50ms ticker
+广播；进服按当前天气给本连接直补（仅非晴，Join 序列尾部、P78 公告之后）。

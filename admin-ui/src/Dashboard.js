@@ -19,7 +19,7 @@ const dashboardTemplate = `
         <span class="label">时间滑块</span>
         <n-slider v-model:value="timeTick" :min="0" :max="23999" :step="100" style="width: 220px" />
         <n-button size="tiny" @click="setCustomTime">应用时间</n-button>
-        <span class="label">天气（待真机确认）</span>
+        <span class="label">天气（P79 实包）</span>
         <n-select v-model:value="weatherPreset" :options="weatherOptions" size="tiny" style="width: 110px" />
         <n-button size="tiny" @click="setWeatherNow">应用天气</n-button>
       </div>
@@ -32,10 +32,11 @@ const dashboardTemplate = `
       <div v-if="saveMsg" class="muted">{{ saveMsg }}</div>
     </n-card>
 
-    <n-card size="small" title="时间 / 天气（P54 A6，天气待真机确认）">
+    <n-card size="small" title="时间 / 天气（P54 A6 / P79 实包）">
       <n-alert type="info" :show-icon="false">
-        set_time 0x73（Long + Bool）已验证；天气 game_event 0x27 的 type 值未抓包确认，
-        只做服务端状态 + 后台显示，<b>不发天气包</b>。夜间天空光由 v2 逐列实现。
+        set_time 0x73（Long + Bool）已验证；天气 game_event 0x27 真包
+        （u8 reason + f32 BE：1 开始下雨 / 2 停雨 / 7 雨量 / 8 雷量，Pumpkin 源码确认），
+        后台设置后全服广播，进服按当前天气直补。真机雨效目视回归待补跑。
       </n-alert>
       <div class="row">
         <span class="label">时刻 tick</span>
@@ -533,7 +534,7 @@ export const Dashboard = {
         const r = await jpost('/api/weather', {
           weather: weatherPreset.value, duration_ticks: Number(weatherDuration.value),
         });
-        weatherMsg.value = r.body.ok ? `已设 ${r.body.weather}（待真机确认，未发包）` : JSON.stringify(r.body);
+        weatherMsg.value = r.body.ok ? `已设 ${r.body.weather}（0x27 已发 ${(r.body.delivered || []).length} 个连接）` : JSON.stringify(r.body);
         if (!r.body.ok) message.error(weatherMsg.value);
       } catch (e) { weatherMsg.value = 'weather failed: ' + e; message.error(weatherMsg.value); }
       await refreshWorld();

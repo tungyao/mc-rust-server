@@ -15,7 +15,7 @@ pub mod socket_ecs;
 pub mod status_route;
 mod timer_spec;
 
-pub use broadcast::{GameMode, OnlineEntry, PlayerEntityState, ADMIN_KICK_PACKET_ID, BroadcastHub, QueuedPacket, DEFAULT_CHAT_MIN_INTERVAL_MS, announce_join, announce_quit};
+pub use broadcast::{GameMode, OnlineEntry, PlayerEntityState, ADMIN_KICK_PACKET_ID, BroadcastHub, QueuedPacket, DEFAULT_CHAT_MIN_INTERVAL_MS, announce_join, announce_quit, broadcast_weather, weather_bodies};
 pub use chunk_cache::{
     encode_chunk_data_body, encode_chunk_data_body_mutable, ChunkCache, ChunkCacheStats,
     DEFAULT_CHUNK_CACHE_CAPACITY,
@@ -77,7 +77,8 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
     if let Some(hub) = &config.hub {
         hub.set_throttle(config.broadcast_throttle);
     }
-    // P54 A6：唯一物理 ticker 同时推进全局时间/天气；天气只有服务端状态，从不发包。
+    // P54 A6：唯一物理 ticker 同时推进全局时间/天气；天气到期回晴走 0x27 真包
+    //（P79 broadcast_weather 全服广播，hub 未注入时只记日志）。
     // P18 掉落物理：全服唯一 ticker 在这里启动一次（50ms）。各连接的 play_loop
     // 只做拾取/视距同步，绝不调用 ItemEntities::tick()，否则 N 连接 = N 倍速物理。
     // 独立 std::thread，不依赖 tokio runtime；DropState::new 在单测里依然无副作用。

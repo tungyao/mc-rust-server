@@ -3,9 +3,10 @@
 //! 口径：
 //! - `tick` 是原版 `set_time 0x73` 的 long tick（24000 = 一天），由**全服唯一**
 //!   50ms 物理 ticker 推进（挂在 `DropState::physics_tick` 里，绝不随连接数倍增）。
-//! - `weather` / `weather_until` 只在服务端推进并落盘；天气 `game_event 0x27` 的
-//!   type 值真机未确认，**本实现不猜字节、不发包**（即使 `weather_broadcast` 开关
-//!   打开也只更新服务端状态与后台显示，待抓包确认后再补广播）。
+//! - `weather` / `weather_until` 在服务端推进并落盘；天气切换走 `game_event 0x27`
+//!   真包（P79 起：u8 reason + f32 BE，reason 1/2/7/8，Pumpkin 源码确认）：
+//!   `/api/weather` 设置后全服广播、到期回晴由唯一 ticker 广播、进服按当前天气直补。
+//!   旧“0x27 type 未确认不发包”口径已关闭，见 HANDOFF §5.68。
 //! - 时间/天气缺省 = 白天(1000 tick)/晴；旧存档缺 `meta.world_time`/`meta.weather`
 //!   时按缺省读，不触碰 P53 的 v4 存档/stats 表。
 //! - 本轮选择「手动切换 + 可选 duration 到期回晴」，不做 seed 派生的随机昼夜循环：
@@ -72,7 +73,8 @@ pub struct WorldTimeState {
     weather: AtomicU64,
     ///  absolut long tick；到达后天气回晴（0 = 永久）。
     weather_until: AtomicI64,
-    /// 天气只有服务端状态（不发包：0x27 type 真机未确认），无广播开关。
+    /// 天气切换走 `game_event 0x27` 真包（P79，见 `mc-network::broadcast_weather`）；
+    /// 本开关已写死恒开（基本功能，不再可配）。
     /// 是否自动推进 tick（生产开；旧测试入口关可保持逐字节包流）。
     advance: AtomicBool,
 }

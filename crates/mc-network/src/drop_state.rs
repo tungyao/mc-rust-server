@@ -472,12 +472,21 @@ impl DropState {
     /// 全服唯一物理 tick：支撑被挖空的重算与 `ItemEntities::tick()` 在同一把写锁内，
     /// 避免连接侧看到「已解除静息但还没下落」的中间态。
     fn physics_tick(&self, world: &MutableWorld) {
-        // P54 A6：时间/天气随**本唯一 ticker**推进（每连接不重复）；天气到期只切
-        // 服务端状态，`0x27` 天气 type 未真机确认，绝不猜字节发广播。
+        // P54 A6：时间/天气随**本唯一 ticker**推进（每连接不重复）。
+        // P79：天气到期回晴是真实状态切换，给全服补 0x27（End + 双 level 0）；
+        // hub 未注入（旧单测入口）时只记日志，不断言、不发包。
         let time = self.world_time();
         let weather_changed = time.advance_tick();
         if weather_changed {
-            debug!("world weather expired → clear (server state only; 0x27 type unconfirmed)");
+            if let Some(hub) = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+                let delivered = crate::broadcast::broadcast_weather(
+                    &hub,
+                    mc_world::world_time::Weather::Clear,
+                );
+                debug!("world weather expired → clear (0x27 broadcast delivered={delivered:?})");
+            } else {
+                debug!("world weather expired → clear (no hub; server state only)");
+            }
         }
         let now_tick = self.tick_count.load(Ordering::Relaxed) + 1;
         if now_tick % 200 == 0 {

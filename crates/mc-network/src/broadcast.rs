@@ -616,6 +616,58 @@ pub fn announce_join(hub: &BroadcastHub, conn_id: u64, username: &str) {
     hub.broadcast_all(Some(conn_id), mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, &body);
 }
 
+/// P79 天气 GameEvent 扇出（`0x27`，u8 reason + f32 BE；Pumpkin 源码确认）。
+///
+/// 天气是全局状态，不按视距过滤（与 `broadcast_all` 同口径，全服在线都收）。
+/// 包序列固定 3 包（level 二值，不做渐变）：
+/// - `Clear` → `[EndRaining(2, 0.0), RainLevel(7, 0.0), ThunderLevel(8, 0.0)]`；
+/// - `Rain` → `[BeginRaining(1, 0.0), RainLevel(7, 1.0), ThunderLevel(8, 0.0)]`；
+/// - `Thunder` → `[BeginRaining(1, 0.0), RainLevel(7, 1.0), ThunderLevel(8, 1.0)]`。
+pub fn weather_bodies(weather: mc_world::world_time::Weather) -> Vec<Vec<u8>> {
+    use mc_world::world_time::Weather as W;
+    let events: [mc_protocol::packets::GameEvent; 3] = match weather {
+        W::Clear => [
+            mc_protocol::packets::GameEvent::end_raining(),
+            mc_protocol::packets::GameEvent::rain_level(0.0),
+            mc_protocol::packets::GameEvent::thunder_level(0.0),
+        ],
+        W::Rain => [
+            mc_protocol::packets::GameEvent::begin_raining(),
+            mc_protocol::packets::GameEvent::rain_level(1.0),
+            mc_protocol::packets::GameEvent::thunder_level(0.0),
+        ],
+        W::Thunder => [
+            mc_protocol::packets::GameEvent::begin_raining(),
+            mc_protocol::packets::GameEvent::rain_level(1.0),
+            mc_protocol::packets::GameEvent::thunder_level(1.0),
+        ],
+    };
+    events.iter().map(|e| {
+        let mut body = Vec::new();
+        e.encode_body(&mut body);
+        body
+    }).collect()
+}
+
+/// P79：把 `weather` 对应的 3 个 GameEvent 发给全服所有在线连接。
+/// 返回成功排队（3 包全部 `try_send` 成功）的 conn_id 列表（已排序；
+/// 调用方如 `/api/weather` 记 `delivered`，与 `/api/time` 同形）。
+/// 对端已走只跳过（`unicast` 失败返回 false），绝不阻塞判定线程。
+pub fn broadcast_weather(hub: &BroadcastHub, weather: mc_world::world_time::Weather) -> Vec<u64> {
+    let bodies = weather_bodies(weather);
+    let mut delivered: Vec<u64> = hub
+        .conn_ids()
+        .into_iter()
+        .filter(|id| {
+            bodies.iter().all(|b| {
+                hub.unicast(*id, mc_protocol::packets::PLAY_GAME_EVENT_ID, b.clone())
+            })
+        })
+        .collect();
+    delivered.sort_unstable();
+    delivered
+}
+
 /// P78 退服公告：`"<name> left the game"` SystemChat 全服扇出（逝者不收）。
 /// 调用方在 `hub.unregister` 之前调（退出路径唯一清理点，见 `enter_play_with_options`）。
 pub fn announce_quit(hub: &BroadcastHub, conn_id: u64, username: &str) {
@@ -899,6 +951,76 @@ mod tests {
         assert_eq!(hub.drain_throttled(2).len(), 2);
     }
 
+    /// P79：天气扇出包序列固定（Clear/Rain/Thunder 各 3 包，reason 按
+    /// Begin/End + RainLevel + ThunderLevel；level 二值，包体 5 字节）。
+    #[test]
+    fn weather_bodies_cover_all_states_byte_exact() {
+        use mc_world::world_time::Weather as W;
+        // Clear：End(2,0) + RainLevel(7,0) + ThunderLevel(8,0)。
+        let clear = super::weather_bodies(W::Clear);
+        assert_eq!(clear.len(), 3);
+        assert_eq!(clear[0], vec![0x02, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(clear[1], vec![0x07, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(clear[2], vec![0x08, 0x00, 0x00, 0x00, 0x00]);
+        // Rain：Begin(1,0) + RainLevel(7,1.0) + ThunderLevel(8,0)。
+        let rain = super::weather_bodies(W::Rain);
+        assert_eq!(rain.len(), 3);
+        assert_eq!(rain[0], vec![0x01, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(rain[1], vec![0x07, 0x3F, 0x80, 0x00, 0x00]);
+        assert_eq!(rain[2], vec![0x08, 0x00, 0x00, 0x00, 0x00]);
+        // Thunder：Begin(1,0) + RainLevel(7,1.0) + ThunderLevel(8,1.0)。
+        let thunder = super::weather_bodies(W::Thunder);
+        assert_eq!(thunder.len(), 3);
+        assert_eq!(thunder[0], vec![0x01, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(thunder[1], vec![0x07, 0x3F, 0x80, 0x00, 0x00]);
+        assert_eq!(thunder[2], vec![0x08, 0x3F, 0x80, 0x00, 0x00]);
+        // 包体都能按 GameEvent 解回（reason/value 与上面逐字节断言一致）。
+        for (bodies, reasons) in [
+            (clear, [2u8, 7, 8]),
+            (rain, [1u8, 7, 8]),
+            (thunder, [1u8, 7, 8]),
+        ] {
+            for (body, reason) in bodies.iter().zip(reasons) {
+                let (ev, used) = mc_protocol::packets::GameEvent::decode_body(body).unwrap();
+                assert_eq!(used, body.len());
+                assert_eq!(ev.reason, reason);
+            }
+        }
+    }
+
+    /// P79：`broadcast_weather` 全服扇出（不按视距；已注销的收不到；返回值排序）。
+    #[test]
+    fn broadcast_weather_reaches_everyone_regardless_of_distance() {
+        use mc_world::world_time::Weather as W;
+        let (hub, arx, brx) = hub_with((0.0, 64.0, 0.0), (1.0, 64.0, 0.0));
+        // 远端 C 在视距外：`broadcast` 到不了，`broadcast_weather` 必须到。
+        let (ctx, crx) = crossbeam_channel::unbounded();
+        hub.register(3, ctx, 2, (600.5, 73.0, 700.5));
+        let delivered = super::broadcast_weather(&hub, W::Rain);
+        assert_eq!(delivered, vec![1, 2, 3]);
+        for rx in [&arx, &brx, &crx] {
+            for want in [1u8, 7, 8] {
+                let pkt = rx.try_recv().expect("weather must fan out 3 GameEvents to every conn");
+                assert_eq!(pkt.id, mc_protocol::packets::PLAY_GAME_EVENT_ID);
+                assert_eq!(pkt.id, 0x27);
+                let (ev, used) = mc_protocol::packets::GameEvent::decode_body(&pkt.body).unwrap();
+                assert_eq!(used, pkt.body.len());
+                assert_eq!(ev.reason, want);
+            }
+            assert!(rx.try_recv().is_err(), "exactly 3 weather packets per conn");
+        }
+        // 已注销的收不到，也不进 delivered。
+        hub.unregister(3);
+        let delivered = super::broadcast_weather(&hub, W::Clear);
+        assert_eq!(delivered, vec![1, 2]);
+        assert!(crx.try_recv().is_err());
+        for rx in [&arx, &brx] {
+            let pkt = rx.try_recv().unwrap();
+            assert_eq!(pkt.id, 0x27);
+            let (ev, _) = mc_protocol::packets::GameEvent::decode_body(&pkt.body).unwrap();
+            assert_eq!(ev.reason, 2, "clear starts with EndRaining");
+        }
+    }
     /// P78：`broadcast_all` 全服扇出（不按视距过滤；`except` 本人不收）。
     #[test]
     fn broadcast_all_reaches_everyone_except_sender_regardless_of_distance() {

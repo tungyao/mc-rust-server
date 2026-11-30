@@ -12,7 +12,7 @@
 //! - Light掩码：https://minecraft.wiki/w/Java_Edition_protocol/Data_types#Type:Light_Data
 //!   （Sky/Block Mask BitSet + Empty Sky/Block Mask BitSet + Sky/Block Light arrays；
 //!   BitSet = VarInt long数 + Long数组，全0最小可接受）。
-use crate::packets::codec::{encode_packet, read_i32_be, read_i64_be, write_i32_be, write_i64_be, write_u16_be};
+use crate::packets::codec::{encode_packet, read_f32_be, read_i32_be, read_i64_be, write_f32_be, write_i32_be, write_i64_be, write_u16_be};
 use crate::{read_varint, write_varint, ProtocolError};
 
 // 以下包 ID 全部编译期从 `mc-registry` 由 data/777/packets.json 生成的 PACKETS 表派生。
@@ -33,10 +33,25 @@ pub const PLAY_CHUNK_BATCH_FINISHED_ID: i32 = super::packet_id("clientbound.play
 /// 切到 WaitingForPlayerChunk；缺失则永远停在“加载地形中…”。
 pub const PLAY_GAME_EVENT_ID: i32 = super::packet_id("clientbound.play", "game_event");
 pub const GAME_EVENT_LEVEL_CHUNKS_LOAD_START: u8 = 13;
+/// P79：Pumpkin `GameEvent` enum 顺序的其余 reason（`game_event.rs`，0 起）。
+/// 本任务只用 1/2/7/8（天气）；其余列出备查，不发包。
+pub const GAME_EVENT_NO_RESPAWN_BLOCK_AVAILABLE: u8 = 0;
+pub const GAME_EVENT_BEGIN_RAINING: u8 = 1;
+pub const GAME_EVENT_END_RAINING: u8 = 2;
+pub const GAME_EVENT_CHANGE_GAME_MODE: u8 = 3;
+pub const GAME_EVENT_WIN_GAME: u8 = 4;
+pub const GAME_EVENT_DEMO_EVENT: u8 = 5;
+pub const GAME_EVENT_ARROW_HIT_PLAYER: u8 = 6;
+pub const GAME_EVENT_RAIN_LEVEL_CHANGE: u8 = 7;
+pub const GAME_EVENT_THUNDER_LEVEL_CHANGE: u8 = 8;
+pub const GAME_EVENT_PLAY_PUFFERFISH_STING_SOUND: u8 = 9;
+pub const GAME_EVENT_PLAY_ELDER_GUARDIAN_MOB_APPEARANCE: u8 = 10;
+pub const GAME_EVENT_ENABLED_RESPAWN_SCREEN: u8 = 11;
+pub const GAME_EVENT_LIMITED_CRAFTING: u8 = 12;
 /// P54 A6 Set Time（Play CB `0x73` set_time）：ID 从 777 数据表查表（115=0x73）。
 /// 包体按 wiki 26.3 `Long + Bool`（world age 低 20 位 = tick，bool = 是否让客户端
-/// 继续推进时间）。**天气 game_event 0x27 的 type 值未抓包确认，绝不猜字节，
-/// 本文件只提供 set_time 编码器。**
+/// 继续推进时间）。天气 game_event 0x27 见本文件 [`GameEvent`]（P79 起 u8+f32
+/// 实包，reason 1/2/7/8，Pumpkin 源码确认）。
 pub const PLAY_SET_TIME_ID: i32 = super::packet_id("clientbound.play", "set_time");
 
 /// Set Time 包体：i64 BE + bool u8（wiki Java Edition protocol/Packets#Set Time）。
@@ -724,6 +739,66 @@ pub fn encode_game_event_level_chunks_load_start(out: &mut Vec<u8>) {
     out.push(GAME_EVENT_LEVEL_CHUNKS_LOAD_START);
     out.extend_from_slice(&0.0f32.to_be_bytes());
 }
+
+/// P79 天气 GameEvent（Play CB `0x27` game_event）：u8 reason + f32 BE value。
+///
+/// 口径（三方确认，见 `play_chat.rs` 同式注释法）：
+/// - 包 ID：`game_event` = **39**（`0x27`），由 `mc-registry` 生成表编译期派生
+///  （`PLAY_GAME_EVENT_ID`），不手写字节；
+/// - 线格式：Pumpkin `game_event.rs::CGameEvent::write_packet_data`
+///  （`write_u8(event) + write_f32_be(value)`），共 5 字节；
+/// - reason 顺序：Pumpkin `GameEvent` enum（0 NoRespawnBlockAvailable /
+///   1 BeginRaining / 2 EndRaining / … / 7 RainLevelChange / 8 ThunderLevelChange /
+///   … / 13 StartWaitingChunks＝既有 `LEVEL_CHUNKS_LOAD_START` 同值）；
+/// - 天气语义：1 开始下雨（value 0）、2 停雨（value 0）、7 雨量（0.0–1.0）、
+///   8 雷量（0.0–1.0）。本服 level 只取二值（晴 0.0 / 雨·雷 1.0），不做渐变。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GameEvent {
+    pub reason: u8,
+    pub value: f32,
+}
+
+impl GameEvent {
+    /// 开始下雨（reason=1，value 按原版口径取 0）。
+    pub fn begin_raining() -> Self {
+        Self { reason: GAME_EVENT_BEGIN_RAINING, value: 0.0 }
+    }
+
+    /// 停雨（reason=2，value 0）。
+    pub fn end_raining() -> Self {
+        Self { reason: GAME_EVENT_END_RAINING, value: 0.0 }
+    }
+
+    /// 雨量（reason=7，`level` 取 0.0（晴）/ 1.0（雨），钳制到 0..=1）。
+    pub fn rain_level(level: f32) -> Self {
+        Self { reason: GAME_EVENT_RAIN_LEVEL_CHANGE, value: level.clamp(0.0, 1.0) }
+    }
+
+    /// 雷量（reason=8，`level` 取 0.0（无雷）/ 1.0（雷暴），钳制到 0..=1）。
+    pub fn thunder_level(level: f32) -> Self {
+        Self { reason: GAME_EVENT_THUNDER_LEVEL_CHANGE, value: level.clamp(0.0, 1.0) }
+    }
+
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        out.push(self.reason);
+        write_f32_be(self.value, out);
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        if buf.is_empty() {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let (value, n) = read_f32_be(&buf[1..])?;
+        Ok((Self { reason: buf[0], value }, 1 + n))
+    }
+}
+
+/// GameEvent 打成完整线包（供服务端/测试模拟服务端）。
+pub fn encode_game_event_packet(v: &GameEvent, out: &mut Vec<u8>) {
+    let mut body = Vec::new();
+    v.encode_body(&mut body);
+    encode_packet(PLAY_GAME_EVENT_ID, &body, out);
+}
 /// Chunk Batch Finished 打成完整线包：VarInt batch_size（本批区块数）。
 pub fn encode_chunk_batch_finished_packet(batch_size: i32, out: &mut Vec<u8>) {
     let mut body = Vec::new();
@@ -1098,6 +1173,79 @@ mod tests {
         let mut e = Vec::new();
         super::encode_light_data(&[], &[], &mut e);
         assert_eq!(e, vec![0, 0, 0, 0, 0, 0]);
+    }
+
+    /// P79：天气 GameEvent 逐字节回归（Pumpkin `game_event.rs` 口径：u8 + f32 BE，
+    /// reason 1/2/7/8；包号 0x27=39 由生成表派生）。
+    #[test]
+    fn game_event_weather_reasons_are_byte_exact() {
+        assert_eq!(PLAY_GAME_EVENT_ID, 0x27);
+        assert_eq!(PLAY_GAME_EVENT_ID, 39);
+        // Pumpkin enum 顺序：BeginRaining=1 / EndRaining=2 / RainLevelChange=7 /
+        // ThunderLevelChange=8（LOAD_START=13 不变）。
+        assert_eq!(
+            (
+                GAME_EVENT_BEGIN_RAINING,
+                GAME_EVENT_END_RAINING,
+                GAME_EVENT_RAIN_LEVEL_CHANGE,
+                GAME_EVENT_THUNDER_LEVEL_CHANGE,
+            ),
+            (1, 2, 7, 8)
+        );
+        // 开始下雨：01 + 0.0f32。
+        let mut b = Vec::new();
+        GameEvent::begin_raining().encode_body(&mut b);
+        assert_eq!(b, vec![0x01, 0x00, 0x00, 0x00, 0x00]);
+        // 停雨：02 + 0.0f32。
+        let mut b = Vec::new();
+        GameEvent::end_raining().encode_body(&mut b);
+        assert_eq!(b, vec![0x02, 0x00, 0x00, 0x00, 0x00]);
+        // 雨量 1.0：07 + 3F 80 00 00；雷量 0.0：08 + 00 00 00 00。
+        let mut b = Vec::new();
+        GameEvent::rain_level(1.0).encode_body(&mut b);
+        assert_eq!(b, vec![0x07, 0x3F, 0x80, 0x00, 0x00]);
+        let mut b = Vec::new();
+        GameEvent::thunder_level(0.0).encode_body(&mut b);
+        assert_eq!(b, vec![0x08, 0x00, 0x00, 0x00, 0x00]);
+        // level 越界钳制到 0..=1（服务端只传二值，此处防误用）。
+        let mut b = Vec::new();
+        GameEvent::rain_level(9.0).encode_body(&mut b);
+        assert_eq!(b, vec![0x07, 0x3F, 0x80, 0x00, 0x00]);
+        let mut b = Vec::new();
+        GameEvent::thunder_level(-3.0).encode_body(&mut b);
+        assert_eq!(b, vec![0x08, 0x00, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn game_event_roundtrip_and_framed_packet() {
+        for v in [
+            GameEvent::begin_raining(),
+            GameEvent::end_raining(),
+            GameEvent::rain_level(1.0),
+            GameEvent::rain_level(0.0),
+            GameEvent::thunder_level(1.0),
+            GameEvent::thunder_level(0.0),
+            GameEvent { reason: GAME_EVENT_LEVEL_CHUNKS_LOAD_START, value: 0.0 },
+        ] {
+            let mut body = Vec::new();
+            v.encode_body(&mut body);
+            assert_eq!(body.len(), 5, "game_event body is always u8+f32");
+            let (got, used) = GameEvent::decode_body(&body).unwrap();
+            assert_eq!(used, body.len());
+            assert_eq!(got.reason, v.reason);
+            assert_eq!(got.value.to_bits(), v.value.to_bits(), "f32 must roundtrip bitwise");
+            let mut pkt = Vec::new();
+            encode_game_event_packet(&v, &mut pkt);
+            let (_, n) = read_varint(&pkt).unwrap();
+            let (id, m) = decode_packet_id(&pkt[n..]).unwrap();
+            assert_eq!(id, PLAY_GAME_EVENT_ID);
+            let (decoded, _) = GameEvent::decode_body(&pkt[n + m..]).unwrap();
+            assert_eq!(decoded.reason, v.reason);
+            assert_eq!(decoded.value.to_bits(), v.value.to_bits());
+        }
+        // 截断/空包体拒绝（不错位整条流）。
+        assert!(GameEvent::decode_body(&[]).is_err());
+        assert!(GameEvent::decode_body(&[0x01, 0x00]).is_err());
     }
 
     #[test]

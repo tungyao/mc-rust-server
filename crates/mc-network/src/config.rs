@@ -79,7 +79,7 @@ pub struct NetConfig {
     pub journal_trim: bool,
     /// A5：journal 保留窗口（条数；默认 10000）。
     pub journal_keep: u64,
-    /// A6：全局时间/天气状态（时间恒推进；天气只有服务端状态，从不发包）。
+    /// A6：全局时间/天气状态（时间恒推进；天气切换走 0x27 真包，见 broadcast_weather）。
     pub world_time: Arc<WorldTimeState>,
     /// A8：工作台会话跨重连落盘（恒开，仅在 redb 模式下真正写表）。
     pub craft_session_persist: bool,

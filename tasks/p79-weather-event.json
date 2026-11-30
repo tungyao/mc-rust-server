@@ -1,0 +1,29 @@
+{
+  "id": "p79-weather-event",
+  "title": "天气：GameEvent 0x27 raining/level",
+  "status": "done",
+  "owner": "main",
+  "priority": "p0",
+  "deps": [],
+  "branch": "",
+  "created": "2026-11-30T02:37:18+00:00",
+  "updated": "2026-11-30T03:19:24+00:00",
+  "detail": "GameEvent 0x27实包：u8+f32（reason 1/2/7/8，Pumpkin源码确认）；天气切换全服广播+ticker到期回晴+Join非晴直补（晴零包）；后台真发包（400口径+P78风格，delivered）；单测5+e2e2；581 passed+6 gen一致+预算无新增WARN；live雨效待补跑",
+  "files": [
+    "crates/mc-protocol/src/packets/play_chunk.rs",
+    "crates/mc-network/src/broadcast.rs",
+    "crates/mc-network/src/lib.rs",
+    "crates/mc-network/src/config.rs",
+    "crates/mc-network/src/drop_state.rs",
+    "crates/mc-network/src/login_route/login.rs",
+    "crates/mc-network/tests/weather_game_event.rs",
+    "crates/mc-server/src/admin.rs",
+    "crates/mc-server/src/admin_page.html",
+    "crates/mc-server/src/config.rs",
+    "crates/mc-server/tests/infra_admin_e2e.rs",
+    "crates/mc-world/src/world_time.rs",
+    "admin-ui/src/Dashboard.js",
+    "docs/packet-map-777.md",
+    "HANDOFF.md"
+  ]
+}

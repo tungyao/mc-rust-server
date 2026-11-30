@@ -16,6 +16,10 @@
 //!   （包 ID 124 + 无名 NBT component + overlay，Pumpkin 源码 + 数据表 + wiki 三方确认；
 //!   刻意不用 PlayerChatMessage，见该文件头注释）。`/api/broadcast` 与 `/api/say` 同 handler
 //!   真发包；进服/退服公告由 net 侧 `chat_broadcast` 开关控制（生产开）。
+//! - P79 天气已落地：`game_event` 0x27 S2C 见 `mc-protocol/src/packets/play_chunk.rs`
+//!   （`GameEvent`：u8 reason + f32 BE，reason 1/2/7/8，Pumpkin 源码确认）。
+//!   `/api/weather` 设置状态后真发包（全服 `broadcast_all` 口径，不按视距过滤）；
+//!   天气到期回晴由 net 侧唯一 50ms ticker 广播；进服按当前天气直补（仅非晴，见 login.rs）。
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -1116,12 +1120,16 @@ fn handle_weather_get() -> AdminResponse {
         "ok": true,
         "weather": ex.world_time.weather().as_str(),
         "weather_until": ex.world_time.weather_until(),
-        "weather_broadcast": false,
-        "note": "0x27 game_event weather type is NOT captured; server state only, no packet sent",
+        "weather_broadcast": true,
+        "note": "GameEvent 0x27 real packets (reason 1/2/7/8, u8+f32 BE); POST /api/weather sets state + broadcasts to all online conns",
     }))
 }
 
-fn handle_weather_post(_state: &AdminState, body: &[u8]) -> AdminResponse {
+/// P79 `/api/weather`：设置服务端天气状态（400 口径与 P78 `/api/say` 同形：
+/// 坏 json / 未知天气串 / duration 越界一律 400），落盘后真发包。
+/// 不做 P78 式 1000ms 节流（与 `/api/time` 同口径：管理员状态端点幂等，
+/// 抖动只会重复下发同一终态，不刷屏；聊天才需防刷节流门）。
+fn handle_weather_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     let req: WeatherReq = match serde_json::from_slice(body) {
         Ok(r) => r,
         Err(_) => return AdminResponse::err(400, "bad json"),
@@ -1142,10 +1150,14 @@ fn handle_weather_post(_state: &AdminState, body: &[u8]) -> AdminResponse {
             return AdminResponse::err(500, format!("weather persist failed: {e}"));
         }
     }
+    // 真发包：全服在线连接各收 3 个 GameEvent（reason 序列见 broadcast_weather）；
+    // `delivered` 与 `/api/time` 同形（成功排队的 conn_id）。
+    let delivered = mc_network::broadcast_weather(&state.hub, weather);
     AdminResponse::json(200, serde_json::json!({
         "ok": true, "weather": weather.as_str(),
         "weather_until": ex.world_time.weather_until(),
-        "note": "P54 A6: server state + admin display only; 0x27 weather type unconfirmed → no packet",
+        "delivered": delivered,
+        "note": "P79: state + meta persisted, GameEvent 0x27 broadcast to all online conns",
     }))
 }
 
@@ -1413,6 +1425,47 @@ mod tests {
             assert_eq!((chat.text.as_str(), chat.overlay), ("up", true));
             assert_eq!(*pkt.body.last().unwrap(), 0x01);
         }
+    }
+
+    /// P79：`/api/weather` 400 口径不变（坏 json / 未知天气 / duration 越界），
+    /// 合法设置真发包（3 个 GameEvent，delivered 记成功排队的 conn）。
+    #[test]
+    fn weather_post_validates_and_broadcasts_game_event() {
+        let st = test_state();
+        // 400：坏 json / 空天气串（parse 失败）/ duration 越界（0 与 24000 都不行）。
+        assert_eq!(route(&post("/api/weather", "{oops"), &st).status, 400);
+        assert_eq!(route(&post("/api/weather", r#"{"weather":"fog"}"#), &st).status, 400);
+        assert_eq!(route(&post("/api/weather", r#"{"weather":"rain","duration_ticks":0}"#), &st).status, 400);
+        assert_eq!(route(&post("/api/weather", r#"{"weather":"rain","duration_ticks":24000}"#), &st).status, 400);
+        // 注册两端：合法 rain 下发 200 + delivered 记两端 + 各收 3 个 0x27。
+        let (atx, arx) = crossbeam_channel::unbounded();
+        let (btx, brx) = crossbeam_channel::unbounded();
+        st.hub.register_with_name(31, atx, 2, (0.0, 64.0, 0.0), "A".into(), "127.0.0.1:31".into());
+        st.hub.register_with_name(32, btx, 2, (0.0, 64.0, 0.0), "B".into(), "127.0.0.1:32".into());
+        let r = route(&post("/api/weather", r#"{"weather":"rain"}"#), &st);
+        assert_eq!(r.status, 200);
+        let v = body_json(&r);
+        assert_eq!(v["weather"], "rain");
+        assert_eq!(v["delivered"], serde_json::json!([31, 32]));
+        for rx in [&arx, &brx] {
+            for want in [1u8, 7, 8] {
+                let pkt = rx.try_recv().expect("weather must fan out 3 GameEvents to every conn");
+                assert_eq!(pkt.id, mc_protocol::packets::PLAY_GAME_EVENT_ID);
+                assert_eq!(pkt.id, 0x27);
+                let (ev, used) = mc_protocol::packets::GameEvent::decode_body(&pkt.body).unwrap();
+                assert_eq!(used, pkt.body.len());
+                assert_eq!(ev.reason, want);
+            }
+            assert!(rx.try_recv().is_err(), "exactly 3 weather packets per conn");
+        }
+        // GET 形状：广播开关恒开 + note 指向 0x27 实包（旧“no packet”已关闭）。
+        let r = route(&get("/api/weather"), &st);
+        assert_eq!(body_json(&r)["weather_broadcast"], true);
+        // 空服 POST 形状不变（delivered 为空数组，不 500）。
+        let empty = test_state();
+        let r = route(&post("/api/weather", r#"{"weather":"clear"}"#), &empty);
+        assert_eq!(r.status, 200);
+        assert_eq!(body_json(&r)["delivered"], serde_json::json!([]));
     }
 
     #[test]

@@ -81,10 +81,12 @@ async fn p54_admin_apis_and_craft_session_roundtrip() {
     assert_eq!(r["weather"], "rain");
     assert!(r["weather_until"].as_i64().unwrap() > 0);
     assert_eq!(store.weather().unwrap(), Some(1));
+    // P79：POST 真发包（空服 delivered 为空数组，形状与 /api/time 一致）。
+    assert_eq!(r["delivered"], serde_json::json!([]));
     let r = http(addr, "GET", "/api/weather", "").await;
     assert_eq!(r["weather"], "rain");
-    assert_eq!(r["weather_broadcast"], false);
-    assert!(r["note"].as_str().unwrap().contains("no packet"));
+    assert_eq!(r["weather_broadcast"], true);
+    assert!(r["note"].as_str().unwrap().contains("0x27"));
 
     // A3/A5：纯服务端参数与裁剪端点。
     let r = http(addr, "POST", "/api/broadcast-throttle", r#"{"enabled":true,"max_queue":8}"#).await;
