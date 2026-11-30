@@ -16,6 +16,7 @@ import json
 import re
 import socket
 import subprocess
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -182,6 +183,54 @@ SCENARIOS = ("smoke", "drag", "fall", "stone", "furnace", "smithing", "brewing",
              "session_persist", "campfire", "campfire_race")
 
 
+def _online_has_user(name: str) -> bool:
+    """P76：online 轮询精确匹配用户名（原子 JSON 解析，替代子串匹配）。
+
+    子串匹配会把 McpSelfRace 误判进 McpSelfRaceB 等前后缀名；
+    解析失败/连接失败一律返回 False，由调用方继续轮询。
+    """
+    try:
+        with urllib.request.urlopen(f"{LIVE_HTTP}/api/online", timeout=3) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        for e in d.get("online", []):
+            if isinstance(e, dict) and e.get("username") == name:
+                return True
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _post_give(body: bytes, timeout: float = 10.0, retries: int = 15, interval: float = 2.0) -> str:
+    """P76：单组 give 带重试投递。
+
+    hub 注册间隙 `find_conn_by_name` 400 offline（P74 排查实录③/⑤）会重试；
+    连接类错误同样重试。未知物品等非 offline 400 直接返回不重试。
+    成功返回响应体前 150 字符；耗尽返回最后一次失败描述（bot 靠 wait 循环+restore 继续）。
+    """
+    import time as _t2
+
+    last = "give failed: retries exhausted"
+    for _ in range(retries):
+        try:
+            req = urllib.request.Request(
+                f"{LIVE_HTTP}/api/give", data=body,
+                headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode("utf-8")[:150]
+        except urllib.error.HTTPError as e:
+            try:
+                body_txt = e.read().decode("utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                body_txt = ""
+            last = f"give failed: HTTPError {e.code}: {body_txt[:120]}"
+            if e.code == 400 and "offline" not in body_txt.lower():
+                return last
+        except Exception as e:  # noqa: BLE001
+            last = f"give failed: {type(e).__name__}: {e}"
+        _t2.sleep(interval)
+    return last
+
+
 @mcp.tool()
 def live_play(scenario: str = "smoke", name: str = "McpBot", give: str = "") -> str:
     """真进服实玩：跑 live_bot 场景（smoke=放/扣/挖，drag=拖拽均分，fall=摔死重生，stone=切石机全链，furnace=炉子烧炼，smithing=锻造三槽，brewing=酿造两轮，session_persist=两窗断线保留，campfire=营火断线保留，campfire_race=双人同火竞取）。
@@ -228,29 +277,20 @@ def _live_play_impl(scenario: str = "smoke", name: str = "McpBot", give: str = "
         try:
             if give:
                 gave_parts = []
-                # bot 进服要 ~20s（等血条包），等它上线再投喂。
+                # bot 进服要 ~20s（等血条包），等它上线再投喂（精确用户名匹配）。
                 for _ in range(60):
-                    try:
-                        with urllib.request.urlopen(f"{LIVE_HTTP}/api/online", timeout=3) as r:
-                            online = r.read().decode("utf-8")
-                        if name in online:
-                            break
-                    except Exception:  # noqa: BLE001
-                        pass
+                    if _online_has_user(name):
+                        break
                     _t.sleep(2)
-                for spec, body in zip(give.split(";"), [json.dumps({
+                # P76：逐组投喂带 hub 注册间隙 400 offline 重试；
+                # 失败也继续跑，bot 靠 wait 循环 + restore 继续（P74 排查实录③⑤）。
+                for spec in give.split(";"):
+                    body = json.dumps({
                         "username": name,
                         "item": spec.partition(",")[0].strip() or "minecraft:oak_planks",
                         "count": int(spec.partition(",")[2] or 8),
-                    }).encode() for spec in give.split(";")]):
-                    try:
-                        req = urllib.request.Request(
-                            f"{LIVE_HTTP}/api/give", data=body,
-                            headers={"Content-Type": "application/json"}, method="POST")
-                        with urllib.request.urlopen(req, timeout=10) as r:
-                            gave_parts.append(r.read().decode("utf-8")[:150])
-                    except Exception as e:  # noqa: BLE001
-                        gave_parts.append(f"give failed: {type(e).__name__}: {e}")
+                    }).encode()
+                    gave_parts.append(_post_give(body))
                 gave = ";".join(gave_parts)[:300]
             out, _ = proc.communicate(timeout=240)
         except subprocess.TimeoutExpired:

@@ -157,3 +157,8 @@
 - [2026-11-30 01:26 UTC] agent=main task=p68-furnace-family status=done detail=被 p68-furnace 替代（同范围已合入 main，见 HANDOFF §5.57；留空占位任务关闭） files=tasks/p68-furnace-family.json
 - [2026-11-30 02:00 UTC] agent=main task=handoff-fix status=start detail=修正HANDOFF进度与计划 files=HANDOFF.md
 - [2026-11-30 02:30 UTC] agent=main task=handoff-fix status=done detail=头部/§1/§1.1/§2/§5/§6/§7/§8同步到P75+640passed+关闭p68占位+新增5.64计划 files=HANDOFF.md,tasks/p68-furnace-family.json
+- [2026-11-30 01:32 UTC] agent=main task=p76-harness-stable status=todo detail=harness稳定化：campfire_race flake根治+give读包竞态收敛 files=
+- [2026-11-30 01:32 UTC] agent=main task=p77-backpack-potion status=todo detail=背包组分存储：Slot potion进背包/掉落持久化 files=
+- [2026-11-30 01:32 UTC] agent=main task=p76-harness-stable status=start detail=claim files=
+- [2026-11-30 01:39 UTC] agent=main task=p76-harness-stable status=done detail=campfire_race裸读win0改refresh_bag主动触发+read_content_win_until谓词读跳stale; server.py online精确匹配+give 400offline重试15x2s; workspace绿+gen全一致+预算无新增WARN; 未碰玩法/存档 files=crates/mc-network/src/bin/live_bot.rs,tools/mc-live-mcp/server.py,HANDOFF.md
+- [2026-11-30 01:40 UTC] agent=main task=p76-harness-stable status=done detail=campfire裸读改refresh触发+谓词读跳stale/give精确匹配+400重试; workspace绿+gen一致+预算无新增WARN files=crates/mc-network/src/bin/live_bot.rs,tools/mc-live-mcp/server.py,HANDOFF.md

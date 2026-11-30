@@ -1832,6 +1832,29 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
    红石粉→线别名、煤矿石精准采集（当前“可放仍掉矿”与 vanilla 无精准采集口径一致，暂文档化）。
    `p32` 聊天保持 blocked。
 
+### 5.65 P76 harness 稳定化（campfire_race flake 根治 + give 读包竞态收敛，不碰玩法）
+
+- 范围：只改 `crates/mc-network/src/bin/live_bot.rs` + `tools/mc-live-mcp/server.py`；
+  未碰 `Slot` 编解码、brewing/furnace/special/crafting、存档版本（P77 背包组分留后批）。
+- bot（`live_bot.rs`，1930 行，预算内无新增 WARN）：
+  ①campfire/campfire_race 去掉排空循环后裸 `read_content_win(win0,30s)`，
+  改 `refresh_bag`（win0 槽 36 双击自撤销，win0 每次点击必回全量）主动点按触发 0x12 后再读，
+  根治 HANDOFF §5.60 首跑超时 flake（排空后无点击不下发新 0x12）；
+  ②新增 `read_content_win_until(win,secs,what,pred)`：保留跳过非目标窗逻辑与窗号 `eprintln`，
+  同窗不满足谓词的 stale 包（give unicast 穿插 click 回包，P74 排查实录②⑤）也跳过并打窗号/state/carried，
+  stash/牛肉拿起改谓词读（`carried==0` / `carried==beef`），避免 stale 包误判/跳步；
+  其余场景沿用 `read_content_win` 首包口径（bot 按包消费已做，见 stone 复用末轮回包模式）。
+- MCP（`server.py`）：`_online_has_user` 精确用户名匹配（JSON 解析，替代子串误判
+  McpSelfRace→McpSelfRaceB）；单组 give `_post_give` 带重试（hub 注册间隙 400 offline
+  与连接类错误重试 15×2s，未知物品等非 offline 400 直接返回；耗尽返回末错，
+  bot 靠 wait 循环 + restore 继续，重跑即过口径不变）。`--selftest-play` bot 名隔离沿用 P70（Race 后缀）。
+- 验证：`cargo test --workspace --exclude mc-server` 全绿（0 failed，p27 并行 flake 本轮未现）；
+  `gen_recipes/furnace/stonecutting/smithing/brewing/special --check` 全一致；
+  `check_budget.sh` 无新增 WARN（旧 `mod.rs`/`crafting.rs` 两 WARN 不变；live_bot 1930<2000）。
+  本环境无 live 服（Linux，无 mc-server.exe），`live_bot campfire_race` / session_persist
+  回归待有服时补跑；`live_bot` bin 编译过（仅既有 `value assigned` 警告）。
+- 残留：P77 背包组分（进包丢类型/栈>1 拒绝，P74 残留①②）不动；多人同窗隔离/断线 GUI 重右键等 MVP 口径不变。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

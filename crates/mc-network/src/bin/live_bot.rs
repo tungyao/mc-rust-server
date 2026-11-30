@@ -388,6 +388,34 @@ async fn read_content_win(s: &mut TcpStream, win: i32, secs: u64) -> packets::Se
     panic!("no content packet for window {win}");
 }
 
+/// 读到满足谓词的目标窗口全量（其它窗口的跳过；心跳自动回）。
+/// P76：give unicast 可穿插 click 回包——同窗但不满足谓词的 stale 包也跳过并打窗号，
+/// 避免把 give 全量误判为点击结果（P74 排查实录②⑤）。跳过逻辑与窗号 eprintln 保留。
+async fn read_content_win_until(
+    s: &mut TcpStream,
+    win: i32,
+    secs: u64,
+    what: &str,
+    mut pred: impl FnMut(&packets::SetContainerContent) -> bool,
+) -> packets::SetContainerContent {
+    let t0 = std::time::Instant::now();
+    loop {
+        check!(t0.elapsed() < Duration::from_secs(secs), "no matching content packet for window {win} ({what})");
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let c = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if c.window_id != win {
+                eprintln!("- read_content_win: skip non-target win={} (want {win}) state={}", c.window_id, c.state_id);
+                continue;
+            }
+            if pred(&c) {
+                return c;
+            }
+            eprintln!("- read_content_win: skip stale win={win} state={} carried={:?} ({what})", c.state_id, c.carried);
+        }
+    }
+}
+
 async fn send_button(s: &mut TcpStream, container: i32, button: i32) {
     let mut b = Vec::new();
     write_varint(container, &mut b);
@@ -1672,6 +1700,8 @@ async fn scenario_campfire(
     // 排空旧火（幂等重跑）：空手连取直到光标无货（c0 是放块前的背包快照，位置仍有效）。
     let mut c = c0;
     select_empty_hotbar(s, &c).await;
+    // P76：refresh 点按计数（与硬编码 20..=23 点按区分；服务端不校验 state，只求自增可追）。
+    let mut rst: i32 = 30;
     for seq in 600..606 {
         c = use_campfire(s, gx, gy, gz, seq).await;
         if c.carried.item_id == 0 {
@@ -1680,16 +1710,18 @@ async fn scenario_campfire(
         // 取出的放回背包空格。
         let empty = c.slots.iter().position(|sl| sl.item_id == 0).map(|i| i as i16).unwrap();
         send_click(s, 0, 20, empty, 0, packets::CLICK_PICKUP).await;
-        c = read_content_win(s, 0, 30).await;
+        c = read_content_win_until(s, 0, 30, "stash clear", |c| c.carried.item_id == 0).await;
         check!(c.carried.item_id == 0, "stash must clear cursor");
     }
     // 放 1 牛肉：手持牛肉右键。
-    c = read_content_win(s, 0, 30).await;
+    // P76 根治裸等 win0 30s 超时 flake：排空循环后无点击就不下发新 0x12，
+    // 改主动 refresh_bag 点按触发 0x12 后再读（HANDOFF §5.60/§5.64）。
+    c = refresh_bag(s, &mut rst).await;
     let bp = c.slots.iter().position(|sl| sl.item_id == beef).map(|i| i as i16).unwrap();
     let before = bag_total(&c, beef);
     if bp != 36 {
         send_click(s, 0, 21, bp, 0, packets::CLICK_PICKUP).await;
-        c = read_content_win(s, 0, 30).await;
+        c = read_content_win_until(s, 0, 30, "pickup beef", |c| c.carried.item_id == beef).await;
         send_click(s, 0, 22, 36, 0, packets::CLICK_PICKUP).await;
         c = read_content_win(s, 0, 30).await;
         if c.carried.item_id != 0 {
@@ -1749,6 +1781,8 @@ async fn scenario_campfire_race(addr: &str, s: &mut TcpStream, name: &str) {
     // 排空旧火（A 空手连取；ca 是放块后的背包快照，位置仍有效）。
     let mut c = ca;
     select_empty_hotbar(&mut a, &c).await;
+    // P76：refresh 点按计数（与硬编码 20..=23 点按区分；服务端不校验 state，只求自增可追）。
+    let mut rst: i32 = 30;
     for seq in 600..606 {
         c = use_campfire(&mut a, gx, gy, gz, seq).await;
         if c.carried.item_id == 0 {
@@ -1756,14 +1790,16 @@ async fn scenario_campfire_race(addr: &str, s: &mut TcpStream, name: &str) {
         }
         let empty = c.slots.iter().position(|sl| sl.item_id == 0).map(|i| i as i16).unwrap();
         send_click(&mut a, 0, 20, empty, 0, packets::CLICK_PICKUP).await;
-        c = read_content_win(&mut a, 0, 30).await;
+        c = read_content_win_until(&mut a, 0, 30, "race stash clear", |c| c.carried.item_id == 0).await;
     }
     // A 放 1 牛肉（手持牛肉右键；只放 1 个，多余的不管）。
-    c = read_content_win(&mut a, 0, 30).await;
+    // P76 根治裸等 win0 30s 超时 flake：排空循环后无点击就不下发新 0x12，
+    // 改主动 refresh_bag 点按触发 0x12 后再读（HANDOFF §5.60/§5.64）。
+    c = refresh_bag(&mut a, &mut rst).await;
     let bp = c.slots.iter().position(|sl| sl.item_id == beef).map(|i| i as i16).unwrap();
     if bp != 36 {
         send_click(&mut a, 0, 21, bp, 0, packets::CLICK_PICKUP).await;
-        c = read_content_win(&mut a, 0, 30).await;
+        c = read_content_win_until(&mut a, 0, 30, "race pickup beef", |c| c.carried.item_id == beef).await;
         send_click(&mut a, 0, 22, 36, 0, packets::CLICK_PICKUP).await;
         c = read_content_win(&mut a, 0, 30).await;
         if c.carried.item_id != 0 {
