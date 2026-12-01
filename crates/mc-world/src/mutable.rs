@@ -29,7 +29,7 @@ use mc_core::{BlockPos, ChunkPos};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::cell::Cell;
 
 thread_local! {
@@ -158,10 +158,22 @@ pub struct MutableWorld {
     seed: i64,
     base: crate::WorldGen,
     inner: RwLock<Inner>,
+    /// 确定性基底 chunk 缓存：基底只由 (seed, version) 决定，实例生命周期内
+    /// 不可变，只需淘汰不需失效（2026-12-01 实测：debug 下单次 `generate`
+    /// 约 1.7ms，树叶 decay 7³ 扫描 343 次 `get` 直接卡 630ms 整段播两次感；
+    /// 缓存后同扫描只生成去重后 ≤8 块）。上限外整体清空（局部性足够）。
+    /// 独立小锁：`get`/`base_value` 在持有 Inner 读写锁时也会进出本锁，
+    /// 本锁内绝不反向取 Inner 锁；且统一用 `try_lock`，竞争即回落无缓存
+    /// 生成，永不死锁、永不错读（基底确定性，并发重复生成结果一致）。
+    base_cache: Mutex<HashMap<ChunkPos, Arc<crate::worldgen::GeneratedChunk>>>,
     /// `None` = 旧稀疏档模式（`save_to_dir`）；`Some` = redb 生产模式。
     /// `new()` 保持 `None`，旧测试/旧调用方行为逐字节不变。
     store: Option<Arc<WorldStore>>,
 }
+
+/// 基底 chunk 缓存上限（块）。单块约 200KB（24 节），64 块约 13MB 封顶；
+/// 树叶/支撑扫描（半径 3，跨块 ≤8）与判定热点（1~2 块）常驻命中。
+const BASE_CHUNK_CACHE_CAP: usize = 64;
 
 impl MutableWorld {
     /// 默认构造器固定 v1（legacy），旧调用方/旧测试字节语义不变。
@@ -175,6 +187,7 @@ impl MutableWorld {
             seed,
             base: crate::WorldGen::with_version(seed, version),
             inner: RwLock::new(Inner::default()),
+            base_cache: Mutex::new(HashMap::new()),
             store: None,
         }
     }
@@ -231,6 +244,15 @@ impl MutableWorld {
         self.lock_read().overrides.len()
     }
 
+    /// 基底 chunk 缓存驻留数（测试/诊断用）。
+    #[cfg(test)]
+    pub(crate) fn base_cache_len(&self) -> usize {
+        self.base_cache
+            .lock()
+            .map(|guard| guard.len())
+            .unwrap_or(0)
+    }
+
     /// 脏 chunk 数（待刷盘）。
     pub fn dirty_len(&self) -> usize {
         self.lock_read().dirty.len()
@@ -281,6 +303,25 @@ impl MutableWorld {
             .collect()
     }
 
+    /// 确定性基底 chunk（带缓存）：命中直接复用，未命中生成后记入缓存。
+    /// 基底与 override 无关（override 由调用方叠加），缓存永不失效。
+    /// `try_lock` 失败即回落无缓存生成：高并发下至多多算一次，绝不阻塞。
+    fn base_chunk(&self, pos: ChunkPos) -> Arc<crate::worldgen::GeneratedChunk> {
+        if let Ok(guard) = self.base_cache.try_lock() {
+            if let Some(hit) = guard.get(&pos) {
+                return Arc::clone(hit);
+            }
+        }
+        let fresh = Arc::new(self.base.generate(pos));
+        if let Ok(mut guard) = self.base_cache.try_lock() {
+            if guard.len() >= BASE_CHUNK_CACHE_CAP {
+                guard.clear();
+            }
+            guard.insert(pos, Arc::clone(&fresh));
+        }
+        fresh
+    }
+
     /// 读方块：override 优先，否则确定性基底；y 越界返回空气。
     pub fn get(&self, x: i32, y: i32, z: i32) -> u16 {
         if !(MIN_Y..=WORLD_TOP_Y).contains(&y) {
@@ -289,7 +330,7 @@ impl MutableWorld {
         if let Some(&id) = self.lock_read().overrides.get(&(x, y, z)) {
             return id;
         }
-        let chunk = self.base.generate(chunk_of_block(x, z));
+        let chunk = self.base_chunk(chunk_of_block(x, z));
         let section = ((y - MIN_Y) >> 4) as usize;
         let local_y = ((y - MIN_Y) & 15) as usize;
         let lx = x.rem_euclid(16) as usize;
@@ -419,10 +460,11 @@ impl MutableWorld {
         }
     }
 
-    /// 基底单方块值（内部用：set 时判断是否可删条目；调用前已持写锁会死锁，
-    /// 故本函数自己不再加锁，只做纯计算）。
+    /// 基底单方块值（内部用：set 时判断是否可删条目；调用前可能已持 Inner
+    /// 写锁，故本函数自己不取 Inner 锁，只做纯计算；基底缓存是独立小锁，
+    /// `try_lock` 失败回落直算，锁序永不反向，不会死锁）。
     fn base_value(&self, x: i32, y: i32, z: i32) -> u16 {
-        let chunk = self.base.generate(chunk_of_block(x, z));
+        let chunk = self.base_chunk(chunk_of_block(x, z));
         let section = ((y - MIN_Y) >> 4) as usize;
         let local_y = ((y - MIN_Y) & 15) as usize;
         let lx = x.rem_euclid(16) as usize;
@@ -433,7 +475,8 @@ impl MutableWorld {
     /// 生成带 override 的完整 chunk（编码/高度图/光照都由此走，与纯基底同路径）。
     /// 只重算被触碰列的 heights/motion，其余列沿用基底值。
     pub fn generate_chunk(&self, pos: ChunkPos) -> crate::worldgen::GeneratedChunk {
-        let mut chunk = self.base.generate(pos);
+        let cached = self.base_chunk(pos);
+        let mut chunk = (*cached).clone();
         let inner = self.lock_read();
         let base_x = pos.0 * 16;
         let base_z = pos.1 * 16;
@@ -699,6 +742,40 @@ mod tests {
         assert_eq!(gen.heights, want.heights);
         assert_eq!(gen.motion_heights, want.motion_heights);
         assert_eq!(gen.network_bytes(), want.network_bytes());
+    }
+
+    #[test]
+    fn base_chunk_cache_returns_identical_values_and_fills() {
+        let m = MutableWorld::new(DEFAULT_SEED);
+        assert_eq!(m.base_cache_len(), 0);
+        // 树叶 decay 扫描量级（半径 3，343 次 get）：值必须与直算一致。
+        let mut first = Vec::with_capacity(343);
+        for dx in -3..=3 {
+            for dy in -3..=3 {
+                for dz in -3..=3 {
+                    first.push(m.get(359 + dx, 72 + dy, 384 + dz));
+                }
+            }
+        }
+        let cached = m.base_cache_len();
+        assert!(
+            (1..=8).contains(&cached),
+            "radius-3 scan must touch few chunks, got {cached}"
+        );
+        // 同值复读：全部命中，不再增长，结果一致。
+        let mut second = Vec::with_capacity(343);
+        for dx in -3..=3 {
+            for dy in -3..=3 {
+                for dz in -3..=3 {
+                    second.push(m.get(359 + dx, 72 + dy, 384 + dz));
+                }
+            }
+        }
+        assert_eq!(first, second);
+        assert_eq!(m.base_cache_len(), cached);
+        // override 仍优先于缓存基底。
+        m.set(359, 72, 384, STONE_BLOCK_ID);
+        assert_eq!(m.get(359, 72, 384), STONE_BLOCK_ID);
     }
 
     #[test]

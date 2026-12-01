@@ -14,7 +14,7 @@ const SECTION_VOLUME: usize = 4096;
 const CHUNK_COLUMNS: usize = 256;
 
 /// 生成后的 chunk：真实逐列高度 + 24 个 section + MOTION_BLOCKING + biome。
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GeneratedChunk {
     pub pos: mc_core::ChunkPos,
     /// 24 节，每节 4096 项，索引 `y*256 + z*16 + x`（section 内局部坐标）。

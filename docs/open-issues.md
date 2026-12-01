@@ -3,27 +3,29 @@
 > 本文件记录已定位但未动手（或判定为非 bug）的真机问题。修完一项即删一节，
 > 对应任务见 `tasks/`（`python scripts/task.py list --status todo`）。
 
-## Issue 1：砍树干“动画播两次”——已定位到服务端双特效，真修，待复验
+## Issue 1：砍树干“动画播两次、第二次才掉落”——真根因：STOP 后卡 620ms，修好待复验
 
-- **用户原话**：打碎动画播放了 2 次，第二次才掉落（挖的是树干）。
-- **关键新证据（2026-12-01）**：用户报“放置原木也有砍伐的动画”。
-  放置不可能触发挖掘进度，唯一能让放置播碎裂特效的就是服务端在
-  `apply_block_outcome` 里对放置也发的 LevelEvent 2001（碎裂声+碎裂粒子）。
-  同一处代码对真破坏还**同时**发 2001 + 显式 LevelParticles——客户端收到
-  2001 本就自带一套粒子+音，第二套是重复的，视觉上“播两次”。
-- **根因**：P88 口径错误。原版破坏只发 LevelEvent 2001（客户端自带粒子+音），
-  不另发 LevelParticles；放置不发 2001。我们两处多发：破坏 2001+粒子双发，
-  放置误发 2001。
-- **修复**：`block_edit.rs` 碎裂特效只跟真破坏走（new air），只发 2001，
-  不再发 LevelParticles；放置不再发任何碎裂特效。`broadcast_break_effects`、
-  单测、e2e（`dig_broadcasts_level_event_only_to_viewer` /
-  `place_emits_no_break_effects`）同步收敛；删掉已无用的 `break_particles_body`。
-- **验证**：`sound_particles` lib 6/6 + e2e 3/3；`play_actions` 15/15、
-  `destroy_stage` 4/4、`infra_batch1_e2e` 2/2；`live_bot smoke` PASS。
-  （`dig_hold` 仿真此前已证服务端 START→STOP 单循环、无中途回滚。）
-- **待用户复验**：修复服已重启，进服贴身砍一根孤立原木 + 放一根原木，
-  预期都是一次效果、无重播。若还有“两次”，报时间点+坐标按秒捞包。
-- **状态**：已修，待真机确认后关闭。
+- **用户原话**：打碎动画播放了 2 次，第二次才掉落（挖的是树干）；贴身也一样，
+  和距离无关；关键细节：“第一次裂纹走完时方块消失，然后又播一次碎裂动画才掉落”。
+- **包序列铁证（2026-12-01 临时 `TEMP-DIG-TRACE-4`，已删）**：两次真机挖掘都是
+  教科书单循环——`(357,72,390)` START seq=1 → 3.0s → STOP seq=2 → `140->0` + drops=1；
+  `(361,72,391)` 放置 seq=3 → START seq=4 → 3.0s → STOP seq=5 → `140->0` + drops=1。
+  零回滚、零重复。
+- **但 STOP→落包之间卡了 623ms / 622ms**（两次一秒不差）：裂纹播完那一刻方块
+  还在，0.6 秒后才消失+迸发+掉落——体感正是“播完一次、停一下、又播一次才掉”。
+- **根因**：挖原木必走 `apply_dig_effects → schedule_leaf_decay_around`，
+  半径 3 的 343 次 `world.get`，而 `WorldGen::generate` 无缓存、每次整块重算
+  （debug 下单次 1.7ms），343 次 = 633ms（实测同值），全程堵在 play 循环里，
+  BlockUpdate 发不出去。石头/草不触发树叶扫描所以没事——这也解释了为什么
+  bot（只挖石头）和之前的排查都没复现。
+- **修复**：基底 chunk 只由 (seed, version) 决定、实例内不可变，给
+  `MutableWorld` 加 64 块小缓存（`try_lock` 回落直算，永不死锁；淘汰只清不清）。
+  同值复测 343 次 `get` 从 633ms → 1.9ms。回归：mc-world 218、mc-network lib 202、
+  sound_particles e2e 3/3、play_actions 15/15、destroy_stage、admin_e2e 全绿；
+  `live_bot smoke` / `dig_hold` PASS（按住期只剩 Ack，无中途包）。
+- **待用户复验**：修复服已重启，贴身砍一根孤立原木。预期一次裂纹、一碎就掉。
+- **状态**：已修，待真机确认后关闭；另：P88 双特效（放置播砍伐动画/挖掘双爆）
+  已在 `6ffac7c` 修掉，放置已确认正常。
 
 ## Issue 2：工作台合成菜单（配方书）依旧没有内容——待 P93 真格式重写
 
