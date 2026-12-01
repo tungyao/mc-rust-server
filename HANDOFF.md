@@ -2739,6 +2739,38 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   Add 真格式，均需 display/slot/category/Ingredient 全套注册表实现；`minecraft:*`
   parser 全系仍拒绝；`docs/packet-map-777.md` §13/§17 已同步。
 
+### 5.84 砍树“播两次”真根因：STOP 后树叶扫描卡 620ms + 基底 chunk 缓存（已提交）
+
+> 背景：P88 双特效修掉放置问题后，用户坚持砍伐依旧两次，且贴身复测与距离无关；
+> 关键细节：“第一次裂纹走完时方块消失，然后又播一次碎裂动画才掉落”。
+> 临时 `TEMP-DIG-TRACE-4`（已删）抓到两次真机挖掘都是教科书单循环
+> （`(357,72,390)` START seq=1 → 3.0s → STOP seq=2 → `140->0` + drops=1；
+> `(361,72,391)` 放置 seq=3 → START seq=4 → STOP seq=5 同样单循环），零回滚；
+> 但 STOP→落包之间各卡 623ms / 622ms——裂纹播完方块还冻着，0.6 秒后才消失+
+> 迸发+掉落，体感受正是“播完又播一次”。
+> 同值计时实锤：`schedule_leaf_decay_around` 半径 3 的 343 次 `world.get`
+> 在 debug 下花 633ms（单次 1.7ms），与线上 622ms 对上；石头/草不扫树叶，
+> bot 只挖石头，故此前全部排查都没复现。
+
+- 根因：`WorldGen::generate` 无缓存，每次 `MutableWorld::get` 都整块重算
+  （24 section + 高度 + 树）；`has_log_nearby` 等同路径 hot loop 亦受害
+  （常年 `tick lag` 的嫌疑之一）。
+- 修复（`crates/mc-world/src/mutable.rs`）：基底 chunk 只由 (seed, version)
+  决定、实例内不可变，加 64 块 `Mutex<HashMap<ChunkPos, Arc<GeneratedChunk>>>`
+  小缓存（上限外整体清空；`try_lock` 失败回落直算，锁序永不反向，不死锁；
+  `get`/`base_value`/`generate_chunk` 三处走缓存；`GeneratedChunk` 补 `Debug`
+  以满足 `MutableWorld` 的 derive）。343 次同值扫描 633ms → 1.9ms。
+- 验证：新单测 `base_chunk_cache_returns_identical_values_and_fills`
+  （同值/命中不增长/override 优先）；mc-world 218、mc-network lib 202、
+  sound_particles e2e 3/3、play_actions 15/15、destroy_stage、admin_e2e 全绿
+  （两次并行抖动单跑/重跑即过：bonemeal、admin_uuid，均与本次无关）；
+  干净服 `live_play smoke` + `live_bot dig_hold` PASS；真机贴身复测通过，
+  Issue 1 从 `docs/open-issues.md` 删节。提交 `d5d24b3`（代码+文档），
+  闭环提交 `7c9761c`。
+- 残留：大 override 存档下 `generate_chunk` 仍逐次全量扫 overrides 叠加
+  （与缓存无关的另一条慢路径，join/编码侧若变慢再看）；release 下 chunk
+  生成快一个量级，本缓存主要保 debug/低端机手感。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；
