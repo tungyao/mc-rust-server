@@ -3,11 +3,12 @@
 //! 口径（最小可用，不做全量事件表；字段含义见
 //! `mc_protocol::packets::play_effects`，包号/布局 Pumpkin 真源 + wiki +
 //! data/777 三方确认）：
-//! - 方块破坏/放置（`apply_block_outcome` 内实际落子时）：LevelEvent 2001
-//!  （`data` = 旧 blockstate（破坏）/ 新 blockstate（放置），global=false）+
-//!   LevelParticles `block`(1)（同 blockstate，方块中心，30 粒；客户端收到
-//!   2001 自带破坏粒子+破坏音，本组为强调）。走 `hub.broadcast` 视距扇出
-//!   （`except` = 操作者，Ack 仍只回本人；与 0x08 同口径）。
+//! - 方块破坏（`apply_block_outcome` 内真落子时）：只发 LevelEvent 2001
+//!  （`data` = 旧 blockstate，global=false；原版口径：客户端收到 2001 自带
+//!   破坏粒子+破坏音，不再另发 LevelParticles，否则视觉上“播两次”）。
+//!   放置不发碎裂特效（原版放置无 2001，否则放方块也播“砍伐动画”）。
+//!   走 `hub.broadcast` 视距扇出（`except` = 操作者，Ack 仍只回本人；
+//!   与 0x08 同口径）。本人直写一份（破坏确认，见 block_edit）。
 //! - 爆炸/TNT：本服无爆炸系统（无 TNT 点燃/苦力怕），只提供
 //!   `broadcast_explosion`（LevelEvent 1023 + global=true 全服 `broadcast_all`）
 //!   供未来/TNT/后台手动触发；vanilla 真爆炸走 `Explode` 0x24（残留，不做）。
@@ -98,7 +99,7 @@ pub fn respawn_sound_body(pos: (f64, f64, f64)) -> Vec<u8> {
     body
 }
 
-/// 方块破坏/放置 LevelEvent 包体（2001；破坏取旧 blockstate，放置取新；
+/// 方块破坏 LevelEvent 包体（2001；data 取被破坏的旧 blockstate；
 // global=false，客户端按距离衰减，与 0x08 视距扇出同口径）。
 pub fn break_level_event_body(x: i32, y: i32, z: i32, blockstate: i32) -> Vec<u8> {
     let mut body = Vec::new();
@@ -110,21 +111,6 @@ pub fn break_level_event_body(x: i32, y: i32, z: i32, blockstate: i32) -> Vec<u8
         data: blockstate,
         disable_relative_volume: false,
     }
-    .encode_body(&mut body);
-    body
-}
-
-/// 方块破坏/放置粒子包体（`block`(1) 同 blockstate；方块中心；30 粒固定预设）。
-pub fn break_particles_body(x: i32, y: i32, z: i32, blockstate: i32) -> Vec<u8> {
-    let mut body = Vec::new();
-    LevelParticles::uniform(
-        PARTICLE_BLOCK,
-        ParticleData::BlockState { state: blockstate },
-        (x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5),
-        (BREAK_PARTICLE_SPREAD, BREAK_PARTICLE_SPREAD, BREAK_PARTICLE_SPREAD),
-        BREAK_PARTICLE_SPEED,
-        BREAK_PARTICLE_COUNT,
-    )
     .encode_body(&mut body);
     body
 }
@@ -145,8 +131,8 @@ pub fn explosion_level_event_body(x: i32, y: i32, z: i32) -> Vec<u8> {
     body
 }
 
-/// 破坏/放置效果扇出（视距内其它连接；`except` = 操作者本人；
-// `new_id == AIR` 为破坏（data 取旧），否则为放置/替换（data 取新））。
+/// 破坏效果扇出（视距内其它连接；`except` = 操作者本人；仅真破坏
+/// `new_id == AIR` 才发 2001，放置/替换不发碎裂特效）。
 /// 无变化（old==new）直接返回（回滚包不带效果）。
 pub fn broadcast_break_effects(
     hub: &BroadcastHub,
@@ -157,17 +143,15 @@ pub fn broadcast_break_effects(
     old_id: u16,
     new_id: u16,
 ) {
-    if old_id == new_id {
+    if old_id == new_id || new_id != AIR_BLOCK_ID {
         return;
     }
-    let state = if new_id == AIR_BLOCK_ID { old_id } else { new_id } as i32;
     let chunk = mc_world::chunk_of_block(x, z);
-    hub.broadcast(except, chunk, PLAY_LEVEL_EVENT_S2C_ID, &break_level_event_body(x, y, z, state));
     hub.broadcast(
         except,
         chunk,
-        PLAY_LEVEL_PARTICLES_S2C_ID,
-        &break_particles_body(x, y, z, state),
+        PLAY_LEVEL_EVENT_S2C_ID,
+        &break_level_event_body(x, y, z, old_id as i32),
     );
 }
 
@@ -356,7 +340,8 @@ mod tests {
 
     #[test]
     fn break_bodies_carry_blockstate_and_center() {
-        // 破坏（新 air）：data 取旧；放置（旧 air）：data 取新。
+        // 破坏 2001：data 取被破坏的旧 blockstate；客户端收到自带粒子+音，
+        // 服务端不再另发 LevelParticles（与 2001 重复，真机“播两次”）。
         let lv = break_level_event_body(369, 72, 381, 9);
         let (e, used) = PLevelEvent::decode_body(&lv).unwrap();
         assert_eq!(used, lv.len());
@@ -371,13 +356,6 @@ mod tests {
                 disable_relative_volume: false
             }
         );
-        let pt = break_particles_body(369, 72, 381, 9);
-        let (p, used) = PLevelParticles::decode_body(&pt).unwrap();
-        assert_eq!(used, pt.len());
-        assert_eq!(p.particle_id, PARTICLE_BLOCK);
-        assert_eq!(p.data, ParticleData::BlockState { state: 9 });
-        assert_eq!((p.x, p.y, p.z), (369.5, 72.5, 381.5), "方块中心");
-        assert_eq!(p.count, BREAK_PARTICLE_COUNT);
         // 爆炸占位：1023 + global=true。
         let boom = explosion_level_event_body(0, 64, 0);
         let (b, _) = PLevelEvent::decode_body(&boom).unwrap();
@@ -395,29 +373,18 @@ mod tests {
         hub.register(2, btx, 2, (373.5, 73.0, 381.5));
         let (ctx, crx) = crossbeam_channel::unbounded();
         hub.register(3, ctx, 2, (900.5, 73.0, 900.5));
-        // 破坏草（9→air）：视者收到 2001 + block 粒子，操作者/远端收不到。
+        // 破坏草（9→air）：视者只收 2001（客户端自带粒子+音），操作者/远端收不到。
         broadcast_break_effects(&hub, 1, 369, 72, 381, 9, AIR_BLOCK_ID);
         assert!(arx.try_recv().is_err(), "operator must not receive own effects");
         assert!(crx.try_recv().is_err(), "far conn must not receive view effects");
         let first = brx.try_recv().unwrap();
-        let second = brx.try_recv().unwrap();
         assert_eq!(first.id, PLAY_LEVEL_EVENT_S2C_ID);
-        assert_eq!(second.id, PLAY_LEVEL_PARTICLES_S2C_ID);
         let (e, _) = PLevelEvent::decode_body(&first.body).unwrap();
         assert_eq!((e.event, e.x, e.y, e.z, e.data), (2001, 369, 72, 381, 9));
-        let (p, _) = PLevelParticles::decode_body(&second.body).unwrap();
-        assert_eq!(p.particle_id, PARTICLE_BLOCK);
-        assert_eq!(p.data, ParticleData::BlockState { state: 9 });
-        assert_eq!((p.x, p.y, p.z), (369.5, 72.5, 381.5));
-        // 放置（air→石头 1）：data 取新。
+        assert!(brx.try_recv().is_err(), "break must not fan out a second particles packet");
+        // 放置（air→石头 1）：不发碎裂特效（原版放置无 2001）。
         broadcast_break_effects(&hub, 1, 370, 72, 381, AIR_BLOCK_ID, 1);
-        let first = brx.try_recv().unwrap();
-        let (e, _) = PLevelEvent::decode_body(&first.body).unwrap();
-        assert_eq!((e.event, e.data), (2001, 1));
-        let second = brx.try_recv().unwrap();
-        assert_eq!(second.id, PLAY_LEVEL_PARTICLES_S2C_ID);
-        let (p, _) = PLevelParticles::decode_body(&second.body).unwrap();
-        assert_eq!(p.data, ParticleData::BlockState { state: 1 });
+        assert!(brx.try_recv().is_err(), "place must not fan out break effects");
         // 无变化不扇出（回滚包不带效果）。
         broadcast_break_effects(&hub, 1, 370, 72, 381, 1, 1);
         assert!(brx.try_recv().is_err());

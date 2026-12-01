@@ -1,4 +1,5 @@
-//! P88 端到端：音效粒子反馈接线（破坏 LevelEvent 2001 + block 粒子扇出 + 进服提示音）。
+//! P88 端到端：破坏只发 LevelEvent 2001（原版口径，客户端自带粒子+音），
+//! 放置不发碎裂特效 + 进服提示音。
 //! 共享脚手架见 common.rs；Ack 只回操作者、效果本人直写 + 视距内其它连接扇出。
 mod common;
 
@@ -51,15 +52,25 @@ async fn read_level_event(s: &mut tokio::net::TcpStream) -> packets::LevelEvent 
     panic!("no level-event packet");
 }
 
-/// 读到第一个 LevelParticles（0x30）包，返回解码体。
-async fn read_particles(s: &mut tokio::net::TcpStream) -> packets::LevelParticles {
-    for _ in 0..80 {
-        let (id, payload) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
-        if id == packets::PLAY_LEVEL_PARTICLES_S2C_ID {
-            return packets::LevelParticles::decode_body(&payload).unwrap().0;
+/// 700ms 内断言收不到碎裂特效包（0x2F/0x30），其它包（掉落/区块）跳过。
+async fn assert_no_break_fx(s: &mut tokio::net::TcpStream, what: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(700);
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        match read_frame_timeout(s, left).await {
+            Ok((id, _)) => {
+                assert!(
+                    id != packets::PLAY_LEVEL_EVENT_S2C_ID
+                        && id != packets::PLAY_LEVEL_PARTICLES_S2C_ID,
+                    "{what} must not emit break fx, got {id:#04x}"
+                );
+            }
+            Err(_) => return,
         }
     }
-    panic!("no level-particles packet");
 }
 
 /// 读到 Ack(seq) 为止，沿途收集见过的包 id（操作者本人直写效果不断言缺席）。
@@ -141,34 +152,31 @@ async fn join_emits_one_levelup_sound() {
 }
 
 #[tokio::test]
-async fn dig_broadcasts_level_event_and_particles_to_viewer() {
+async fn dig_broadcasts_level_event_only_to_viewer() {
     let (_addr, mut a, mut b, mut c, (gx, gy, gz)) = setup_trio("dig-fx").await;
     // 操作者本人先把 Join 提示音消费掉，避免与效果包混淆。
     let _ = read_sound(&mut a).await;
     let _ = read_sound(&mut b).await;
     let _ = read_sound(&mut c).await;
 
-    // 完成挖掘（grass → air）：本人收 BlockUpdate + 效果 + Ack。
+    // 完成挖掘（grass → air）：本人收 BlockUpdate + LevelEvent 2001 + Ack，
+    // 不再有第二套 LevelParticles（与 2001 重复，真机“播两次”）。
     dig(&mut a, gx, gy, gz, packets::PLAYER_ACTION_FINISH_DIG, 61).await;
     let seen = read_ack_collecting(&mut a, 61).await;
     assert!(seen.contains(&packets::PLAY_BLOCK_UPDATE_S2C_ID), "actor must see BlockUpdate");
     assert!(seen.contains(&packets::PLAY_LEVEL_EVENT_S2C_ID), "actor must see own LevelEvent");
     assert!(
-        seen.contains(&packets::PLAY_LEVEL_PARTICLES_S2C_ID),
-        "actor must see own particles"
+        !seen.contains(&packets::PLAY_LEVEL_PARTICLES_S2C_ID),
+        "actor must not see a second particles packet"
     );
 
-    // 视者收到 LevelEvent 2001（pos 一致，data=草 blockstate）+ block 粒子（同 state，
-    // 方块中心）；本人 Ack 不扇出（沿途无 Ack）。
+    // 视者收到 LevelEvent 2001（pos 一致，data=草 blockstate）；本人 Ack 不扇出（沿途无 Ack）。
     let e = read_level_event(&mut b).await;
     assert_eq!(e.event, packets::LEVEL_EVENT_BLOCK_BREAK);
     assert_eq!((e.x, e.y, e.z), (gx, gy, gz), "event pos must match dug block");
     assert_eq!(e.data, mc_world::GRASS_BLOCK_ID as i32);
     assert!(!e.disable_relative_volume);
-    let p = read_particles(&mut b).await;
-    assert_eq!(p.particle_id, packets::PARTICLE_BLOCK);
-    assert_eq!(p.data, packets::ParticleData::BlockState { state: mc_world::GRASS_BLOCK_ID as i32 });
-    assert_eq!((p.x, p.y, p.z), (gx as f64 + 0.5, gy as f64 + 0.5, gz as f64 + 0.5));
+    assert_no_break_fx(&mut b, "viewer after break 2001").await;
     // 远端视距外：700ms 内收不到 0x2F/0x30（其它包如掉落不在其视距，亦忽略）。
     let deadline = tokio::time::Instant::now() + Duration::from_millis(700);
     loop {
@@ -190,15 +198,14 @@ async fn dig_broadcasts_level_event_and_particles_to_viewer() {
 }
 
 #[tokio::test]
-async fn place_broadcasts_level_event_with_new_state() {
+async fn place_emits_no_break_effects() {
     let (_addr, mut a, mut b, _c, (gx, gy, gz)) = setup_trio("place-fx").await;
     let _ = read_sound(&mut a).await;
     let _ = read_sound(&mut b).await;
-    // 先挖空，再放石头（use_item_on 点目标顶面；face=1 向上）。
+    // 先挖空（grass → air，真破坏，视者消费掉 2001）。
     dig(&mut a, gx, gy, gz, packets::PLAYER_ACTION_FINISH_DIG, 71).await;
     let _ = read_ack_collecting(&mut a, 71).await;
     let _ = read_level_event(&mut b).await;
-    let _ = read_particles(&mut b).await;
     // 放置：目标是被挖空的位置上方？直接点下方泥土顶面放石头。
     // 用手持石头（开局 64 石头在 hotbar 36）：目标=(gx,gy-1,gz) face=1 → 落子 (gx,gy,gz)。
     let spot = WorldGen::new(DEFAULT_SEED).spawn_pos();
@@ -225,11 +232,10 @@ async fn place_broadcasts_level_event_with_new_state() {
         .unwrap();
     let seen = read_ack_collecting(&mut a, 72).await;
     assert!(seen.contains(&packets::PLAY_BLOCK_UPDATE_S2C_ID), "place must update");
-    assert!(seen.contains(&packets::PLAY_LEVEL_EVENT_S2C_ID));
-    let e = read_level_event(&mut b).await;
-    assert_eq!(e.event, packets::LEVEL_EVENT_BLOCK_BREAK);
-    assert_eq!((e.x, e.y, e.z), (gx, gy, gz));
-    assert_eq!(e.data, mc_world::STONE_BLOCK_ID as i32, "place event carries the new state");
-    let p = read_particles(&mut b).await;
-    assert_eq!(p.data, packets::ParticleData::BlockState { state: mc_world::STONE_BLOCK_ID as i32 });
+    assert!(
+        !seen.contains(&packets::PLAY_LEVEL_EVENT_S2C_ID)
+            && !seen.contains(&packets::PLAY_LEVEL_PARTICLES_S2C_ID),
+        "place must not emit break fx to actor"
+    );
+    assert_no_break_fx(&mut b, "place must not emit break fx to viewer").await;
 }
