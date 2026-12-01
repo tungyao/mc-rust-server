@@ -1893,6 +1893,106 @@ async fn scenario_fall(s: &mut TcpStream, spawn: (f64, f64, f64)) {
     println!("PASS fall: death -> button -> respawn -> move all live");
 }
 
+/// dig_hold: 仿真真机按住左键 3 秒（START→等→STOP），抓服务端在按住期间有无多发病包.
+/// 先放 1 石头在脚下格，再 START(600)→等 3s→STOP(601)，期间所有 S2C 包打时间戳。
+/// 若按住期间收到 BlockUpdate 同格（回滚/重发），真机就会重播动画。
+async fn scenario_dig_hold(s: &mut TcpStream, spawn: (f64, f64, f64)) {
+    let (fx, fy, fz) = spawn;
+    send_move(s, fx, fy, fz, true).await;
+    let (gx, gy, gz) = (fx as i32, fy as i32, fz as i32);
+    // 先清脚再放 1 石头，保证目标是石头（硬度 1.5，按住约 0.75s，真机必播动画）。
+    for seq in [500, 501] {
+        let mut body = Vec::new();
+        packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: seq }
+            .encode_body(&mut body);
+        framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+        let t1 = std::time::Instant::now();
+        while t1.elapsed() < Duration::from_secs(8) {
+            let (id, payload) = next_packet(s).await.unwrap();
+            if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+                let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+                if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut body = Vec::new();
+    packets::UseItemOn {
+        hand: 0, x: gx, y: fy as i32 - 1, z: gz, face: 1,
+        cursor_x: 0.5f32, cursor_y: 1.0f32, cursor_z: 0.5f32,
+        inside_block: false, world_border_hit: false, sequence: 502,
+    }
+    .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body).await.unwrap();
+    let t1 = std::time::Instant::now();
+    loop {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+            if bu.x == gx && bu.y == gy && bu.z == gz && bu.block_id != 0 {
+                println!("- placed stone id={} at ({},{},{})", bu.block_id, bu.x, bu.y, bu.z);
+                break;
+            }
+        }
+        check!(t1.elapsed() < Duration::from_secs(30), "stone never placed");
+    }
+    // START（真机按住开始）。
+    let t0 = std::time::Instant::now();
+    let mut body = Vec::new();
+    packets::PlayerAction { status: 0, x: gx, y: gy, z: gz, face: 1, sequence: 600 }
+        .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+    println!("- sent START seq=600 t=0.0s");
+    // 按住 3s：所有 S2C 包逐个打点（BlockUpdate/Ack/chunk/其它）。
+    let mut mid_pkts = 0;
+    loop {
+        if t0.elapsed() >= Duration::from_secs(3) {
+            break;
+        }
+        let remain = Duration::from_secs(3) - t0.elapsed();
+        match tokio::time::timeout(remain, next_packet(s)).await {
+            Ok(Ok((id, payload))) => {
+                mid_pkts += 1;
+                let extra = if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+                    let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+                    format!(" BlockUpdate ({},{},{}) id={}", bu.x, bu.y, bu.z, bu.block_id)
+                } else if id == packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID {
+                    format!(" Ack len={}", payload.len())
+                } else {
+                    String::new()
+                };
+                println!("- HOLD t={:.1}s id={id:#x}{extra}", t0.elapsed().as_secs_f32());
+            }
+            _ => break,
+        }
+    }
+    println!("- hold done, {mid_pkts} pkts during 3s hold (want only Ack(600)+keepalive)");
+    // STOP（真机进度满后松手）。
+    let mut body = Vec::new();
+    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 601 }
+        .encode_body(&mut body);
+    framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+    println!("- sent STOP seq=601 t=3.0s");
+    let t1 = std::time::Instant::now();
+    let mut saw_air = false;
+    while t1.elapsed() < Duration::from_secs(15) {
+        let (id, payload) = next_packet(s).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            let bu = packets::BlockUpdate::decode_body(&payload).unwrap().0;
+            if bu.x == gx && bu.y == gy && bu.z == gz {
+                println!("- after STOP t={:.1}s BlockUpdate id={}", t0.elapsed().as_secs_f32(), bu.block_id);
+                if bu.block_id == 0 {
+                    saw_air = true;
+                    break;
+                }
+            }
+        }
+    }
+    check!(saw_air, "held stone never broke");
+    println!("PASS dig_hold: START-hold-3s-STOP broke with {mid_pkts} mid pkts");
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
@@ -1922,6 +2022,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "session_persist" => scenario_session_persist(&addr, &mut s, &name, spawn, &content).await,
         "campfire" => scenario_campfire(&addr, &mut s, &name, spawn, &content).await,
         "campfire_race" => scenario_campfire_race(&addr, &mut s, &name).await,
+        "dig_hold" => scenario_dig_hold(&mut s, spawn).await,
         _ => {
             println!("FAIL unknown scenario {scenario}");
             std::process::exit(1);
