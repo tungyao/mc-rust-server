@@ -1,39 +1,47 @@
-//! recipe_book: P83 配方书 Join 下发 + P92 空书修复（只兼容 26.3/777）。
+//! recipe_book: P93 配方书 Join 真格式下发（只兼容 26.3/777）。
 //!
-//! 口径（最小可用，字段含义见 `mc_protocol::packets::{play_recipe_book, play_update_recipes}`）：
-//! Join 完成后直写三个包：UpdateRecipes（0x88 全量 1185）→ Add（0x4B 空 replace，
-//! 2026-11-30 真机回退）→ Settings（crafting_open=true，其余关）。内容对所有连接相同，
-//! 直接走本人 socket 直写，不进 hub 合并队列（与 P82 0x41 同形）。
+//! 口径（真值，见 `mc_protocol::packets::play_recipe_book` 模块头）：
+//! Join 完成后直写三个包：UpdateRecipes（0x88 空真形 `[0x00,0x00]`，见下）→
+//! Add（0x4B 真格式全量 1185，`replace=true`）→ Settings（crafting_open=true，其余关）。
+//! 内容对所有连接相同，直接走本人 socket 直写，不进 hub 合并队列（与 P82 0x41 同形）。
 //!
-//! 生成规则（`0311` 起草，二选一已锁定，不两种混用；P92 补分类/组真值）：
+//! 生成规则（二选一已锁定）：
 //! - 条目来源：`mc_world::crafting::RECIPES` 全量（1185 条，`check_recipes.py`
-//!   复核 0 缺失 0 重复；去重后数 = 原数，无需去重）。
+//!   复核 0 缺失 0 重复；顺序即 Join 下发顺序，`id` 为表序 `0..1185`，与
+//!   `RecipeManager.unpackRecipeInfo` 的 `nextDisplayId = result.size()` 同口径）。
 //! - `shaped=true` → display type 1：宽高取 `cells` 去边包络（max_x+1/max_y+1），
-//!   格子行序（y 行 x 列）逐格填料（空缺填 `Empty`），产物走 `ItemStack`。
-//! - `shaped=false` → display type 0：`needs` 逐条目发一格（count>1 不展开，
-//!   客户端仅展示，匹配语义仍走服务端 `RECIPES`；条目名/顺序即表序）。
-//! - 炉子系（type 2）：1185 表全是工作台配方，生产包里 0 条；编解码支持 type 2，
-//!   单测用合成条目覆盖（`fuel=AnyFuel` 口径见协议层；UpdateRecipes 炉子为配料+产物最小形）。
-//! - tag 料：Pumpkin 同款 composite 口径（**非首成员展开**）：成员数 1 → `Item`，
-//!   多成员 → `Composite`（裸物品 id 数组），解析不到 → `Empty`。
-//!   燃料格恒 `AnyFuel`（type 1；仅合成测试条目出现，生产包无炉子条目）。
-//! - category：P92 起按 `Recipe.category` 真值（原版 JSON category：building 0 /
-//!   redstone 1 / equipment 2 / misc 3，缺省 3；分布 493/120/108/464，exact pin）。
-//! - group：P92 起按 `Recipe.group` 真值（原版 JSON group，缺省 ""；展示/同步用）。
-//! - flags：Join 是 `replace=true` 全量替换，按 Pumpkin `entry_flags` 全填 0。
-//! - 条目名：`Recipe.name` 原样（不补 `minecraft:` 命名空间；旧 custom 条目同样原样）。
-//! - 物品 id：与本服 Slot 同口径（`mc_registry::ITEMS` 生成表）；与 Pumpkin
-//!   `item.id` 是否逐项同值未核对，真机配方书目视回归待补跑（见 HANDOFF §5.81）。
+//!   格子行序（y 行 x 列）逐格填料（空缺填 `Empty`），产物走 `ItemStack`，另带
+//!   `craftingStation = Item(crafting_table)`（与 `ShapedRecipe.display()` 同形）。
+//! - `shaped=false` → display type 0：`needs` 逐条目发一格（count 不展开，展示用），
+//!   另带产物 + 工作台站（与 `ShapelessRecipe.display()` 同形）。
+//! - 配料槽位恒 `Tag`（type 6，直接 HolderSet 列表形）：单物品 need → 1 成员 Tag；
+//!   tag need → 成员表全量 Tag；未知 tag（成员空，生产中不出现）→ `Empty`
+//!   （Tag 空集是非法的 `Ingredient`，此处只能退化为空槽，requirements 侧跳过该料）。
+//!   旧 `Item`/`Composite` 口径已废（P83 自定形，真机证伪；真值恒 Tag，见 `Ingredient.display()`）。
+//! - `craftingRequirements`（`placementInfo.ingredients()` 同口径）：`Some(非空料列表)`，
+//!   shapeless 为全 needs，shaped 为网格行序非空格；special 本表无，故恒 `Some`。
+//! - `group`（`unpackRecipeInfo` 同口径）：组串为空 → `None`（线 `0x00`）；否则按表序首次
+//!   出现分配 `0,1,2...`（线 `index+1`）。
+//! - `category`：按 `Recipe.category` 真值（原版 JSON category：building 0 / redstone 1 /
+//!   equipment 2 / misc 3；分布 493/120/108/464，exact pin；与 `RECIPE_BOOK_CATEGORY`
+//!   真注册表 id 一致）。
+//! - `flags`：Join 全量替换恒 0（notification/highlight 全关）。
+//! - `UpdateRecipes`：仍发空真形 `[0x00,0x00]`（空 itemSets map + 空 stonecutter set）。
+//!   空形是 jar 真值且被原版精确消费；真内容（itemSets/stonecutterRecipes）是切石机 UI 与
+//!   属性同步口径，与配方书渲染无关，本任务不做（见残留）。
+//! - 物品 id：`mc_registry::ITEMS` 生成表（vanilla 注册表 id，同 Slot 口径）。
+//!
+//! 残留：UpdateRecipes 真内容（itemSets 9 键 + stonecutter 真集）、`place_ghost_recipe` 0x40 不做。
 
 use mc_protocol::packets::{
-    RecipeBookAdd, RecipeBookEntry, RecipeBookSettings, RecipeDisplay, SlotDisplay, UpdateRecipe,
-    UpdateRecipes,
+    Ingredient, RecipeBookAdd, RecipeBookEntry, RecipeBookSettings, RecipeDisplay, SlotDisplay,
+    UpdateRecipe, UpdateRecipes,
 };
 
 /// Join 下发的条目数（= `RECIPES.len()`；单测用字面量 1185 双 pin，表漂移即失败）。
 pub const RECIPE_BOOK_ENTRY_COUNT: usize = 1185;
 
-/// P92：UpdateRecipes 全量条数（= 1185，与 Add 同表；exact pin）。
+/// P92：UpdateRecipes 全量条数（= 1185，与 Add 同表；exact pin；构建器保留不上路线）。
 pub const UPDATE_RECIPES_ENTRY_COUNT: usize = 1185;
 
 /// P92：UpdateRecipes category 分布 exact pin（building/redstone/equipment/misc）。
@@ -55,93 +63,123 @@ pub fn join_recipe_book_packet_order() -> [i32; 3] {
     ]
 }
 
-/// tag/单物品成员列表 → 槽位展示（Pumpkin 同款 composite 口径，可单测，二选一已锁定）。
-///
-/// - 空集 → `Empty`（未知 tag 索引，生成器保证生产中不出现）；
-/// - 单成员 → `Item`（Pumpkin 同款退化）；
-/// - 多成员 → `Composite`（裸物品 id 数组，逐个隐含 type=4）。
-pub fn slot_display_for_members(members: &[i32], out: &mut Vec<u8>) {
-    match members {
-        [] => SlotDisplay::Empty.encode_body(out),
-        [one] => SlotDisplay::Item(*one).encode_body(out),
-        many => SlotDisplay::Composite(many.to_vec()).encode_body(out),
-    }
+/// 工作台站槽位（`ShapedRecipe.display()` / `ShapelessRecipe.display()` 真值：
+/// `SlotDisplay.ItemSlotDisplay(Items.CRAFTING_TABLE)`）。
+fn crafting_station_slot() -> SlotDisplay {
+    let id = mc_registry::item_id("minecraft:crafting_table").expect("items.json must contain crafting_table") as i32;
+    SlotDisplay::Item(id)
 }
 
-fn slot_for_need(need: i32) -> SlotDisplay {
+/// need（物品 id / 负 tag）→ 真形配料槽位（恒 `Tag`，见模块头）。
+fn tag_slot_for_need(need: i32) -> SlotDisplay {
     if need >= 0 {
-        SlotDisplay::Item(need)
+        SlotDisplay::Tag(vec![need])
     } else {
         match mc_world::crafting::tag_members_of(need) {
             [] => SlotDisplay::Empty,
-            [one] => SlotDisplay::Item(*one),
-            many => SlotDisplay::Composite(many.to_vec()),
+            many => SlotDisplay::Tag(many.to_vec()),
         }
     }
 }
 
-fn slot_for_cell(cell: i32) -> SlotDisplay {
-    slot_for_need(cell)
+/// cell（sparse 格料）→ 真形配料槽位（与 need 同口径）。
+fn tag_slot_for_cell(cell: i32) -> SlotDisplay {
+    tag_slot_for_need(cell)
 }
 
-/// 由 1185 表构造完整 Add（`replace=true`）。
-///
-/// 当前不上路线（Join 发空 Add，见 `recipe_book_add_body`）：保留给 P93 真格式
-/// 直接复用，单测继续 pin 住表→展示映射。
+/// need → 真形 requirement 配料（裸 HolderSet）。未知 tag（成员空）返回 `None`（调用方跳过）。
+fn ingredient_for_need(need: i32) -> Option<Ingredient> {
+    if need >= 0 {
+        Some(Ingredient(vec![need]))
+    } else {
+        match mc_world::crafting::tag_members_of(need) {
+            [] => None,
+            many => Some(Ingredient(many.to_vec())),
+        }
+    }
+}
+
+/// 由 1185 表构造完整真格式 Add（`replace=true`，Join 上路线）。
 pub fn recipe_book_add_entries() -> RecipeBookAdd {
-    let mut entries = Vec::with_capacity(mc_world::crafting::RECIPES.len());
+    // group 表：非空组串按表序首次出现分配 0,1,2...（与 unpackRecipeInfo 同口径）。
+    let mut groups: Vec<&'static str> = Vec::new();
     for r in mc_world::crafting::RECIPES {
+        if !r.group.is_empty() && !groups.contains(&r.group) {
+            groups.push(r.group);
+        }
+    }
+    let station = crafting_station_slot();
+    let mut entries = Vec::with_capacity(mc_world::crafting::RECIPES.len());
+    for (idx, r) in mc_world::crafting::RECIPES.iter().enumerate() {
+        let group = if r.group.is_empty() {
+            None
+        } else {
+            Some(groups.iter().position(|g| *g == r.group).expect("group table built above") as i32)
+        };
         let result = SlotDisplay::ItemStack { item: r.result.0, count: r.result.1 };
-        let display = if r.shaped && !r.cells.is_empty() {
+        let (display, requirements) = if r.shaped && !r.cells.is_empty() {
             let w = r.cells.iter().map(|c| c.0).max().unwrap_or(0) + 1;
             let h = r.cells.iter().map(|c| c.1).max().unwrap_or(0) + 1;
             let mut slots = Vec::with_capacity((w as usize) * (h as usize));
+            let mut reqs = Vec::new();
             for y in 0..h {
                 for x in 0..w {
                     match r.cells.iter().find(|c| c.0 == x && c.1 == y) {
-                        Some(c) => slots.push(slot_for_cell(c.2)),
+                        Some(c) => {
+                            slots.push(tag_slot_for_cell(c.2));
+                            if let Some(ing) = ingredient_for_need(c.2) {
+                                reqs.push(ing);
+                            }
+                        }
                         None => slots.push(SlotDisplay::Empty),
                     }
                 }
             }
-            RecipeDisplay::Shaped {
+            let display = RecipeDisplay::Shaped {
                 width: w as i32,
                 height: h as i32,
                 slots,
                 result,
-            }
+                station: station.clone(),
+            };
+            (display, Some(reqs))
         } else {
-            // shapeless：needs 逐条目一格；count 不展开（展示用，见模块头）。
+            // shapeless：needs 逐条目一格；requirements 同序。
             let mut ingredients = Vec::with_capacity(r.needs.len());
+            let mut reqs = Vec::with_capacity(r.needs.len());
             for (need, _) in r.needs {
-                ingredients.push(slot_for_need(*need));
+                ingredients.push(tag_slot_for_need(*need));
+                if let Some(ing) = ingredient_for_need(*need) {
+                    reqs.push(ing);
+                }
             }
-            RecipeDisplay::Shapeless { ingredients, result }
+            let display = RecipeDisplay::Shapeless {
+                ingredients,
+                result,
+                station: station.clone(),
+            };
+            (display, Some(reqs))
         };
         entries.push(RecipeBookEntry {
-            name: r.name.to_string(),
-            category: r.category,
+            id: idx as i32,
             display,
+            group,
+            category: r.category,
+            requirements,
             flags: 0,
         });
     }
     RecipeBookAdd { replace: true, entries }
 }
 
-/// Join 下发的 Add 包体。
-///
-/// 2026-11-30 真机证伪：旧 1185 条自定格式被原版解码器拒绝（`No value with id 11`，
-/// 直接断线），在 P93 按 jar 真值（entries 先行 + `RecipeDisplayEntry` 完整形）重写
-/// codecs 之前，只发空 Add（`replace=true` + 0 条目，体 `[0x00, 0x01]`）。
-/// 配方书回到 P83 前的空白行为，先保证能进服。1185 构建器
-/// （`recipe_book_add_entries`）保留给 P93 直接复用，单测继续 pin 住表映射。
+/// Join 下发的 Add 包体（P93 真格式全量 1185，`replace=true`）。
 pub fn recipe_book_add_body() -> Vec<u8> {
     let mut body = Vec::new();
-    RecipeBookAdd { replace: true, entries: Vec::new() }.encode_body(&mut body);
+    recipe_book_add_entries().encode_body(&mut body);
     body
 }
 
-/// 由 1185 表构造完整 UpdateRecipes（P92 全量；调用方编码或检查）。
+/// 由 1185 表构造完整 UpdateRecipes（P92 全量；调用方编码或检查；不上路线，保留给后续真内容）。
 pub fn update_recipes_entries() -> UpdateRecipes {
     let mut recipes = Vec::with_capacity(mc_world::crafting::RECIPES.len());
     for r in mc_world::crafting::RECIPES {
@@ -155,7 +193,7 @@ pub fn update_recipes_entries() -> UpdateRecipes {
             for y in 0..h {
                 for x in 0..w {
                     match r.cells.iter().find(|c| c.0 == x && c.1 == y) {
-                        Some(c) => slots.push(slot_for_cell(c.2)),
+                        Some(c) => slots.push(tag_slot_for_cell(c.2)),
                         None => slots.push(SlotDisplay::Empty),
                     }
                 }
@@ -171,7 +209,7 @@ pub fn update_recipes_entries() -> UpdateRecipes {
         } else {
             let mut ingredients = Vec::with_capacity(r.needs.len());
             for (need, _) in r.needs {
-                ingredients.push(slot_for_need(*need));
+                ingredients.push(tag_slot_for_need(*need));
             }
             recipes.push(UpdateRecipe::Shapeless { group, category, ingredients, result });
         }
@@ -179,13 +217,7 @@ pub fn update_recipes_entries() -> UpdateRecipes {
     UpdateRecipes { recipes }
 }
 
-/// Join 下发的 UpdateRecipes 包体。
-///
-/// 2026-11-30 真机证伪：旧 1185 条 DynamicRecipe 自定形被原版拒绝
-///（`IdentifierException: ... minecraft:\u0004`；真 `update_recipes` 是
-/// `(itemSets map, stonecutterRecipes set)`，见 `play_update_recipes` 头部）。
-/// 在 P93 按真值实现之前，只发空真形 `[0x00, 0x00]`。1185 构建器
-///（`update_recipes_entries`）保留给 P93 直接复用，单测继续 pin 住表映射。
+/// Join 下发的 UpdateRecipes 包体（空真形 `[0x00, 0x00]`，见模块头）。
 pub fn update_recipes_body() -> Vec<u8> {
     mc_protocol::packets::empty_update_recipes_body()
 }
@@ -200,22 +232,23 @@ mod tests {
 
     #[test]
     fn add_covers_the_whole_1185_table_exactly() {
-        // exact 数双 pin：字面量 + 表长 + 生成条目数三者一致（表漂移即失败）。
         assert_eq!(mc_world::crafting::RECIPES.len(), 1185);
         assert_eq!(RECIPE_BOOK_ENTRY_COUNT, 1185);
         let add = recipe_book_add_entries();
         assert!(add.replace);
         assert_eq!(add.entries.len(), 1185);
         assert_eq!(add.entries.len(), RECIPE_BOOK_ENTRY_COUNT);
-        // 首条即表序（gen 按名排序追加；产物/名原样）。
-        assert_eq!(add.entries[0].name, mc_world::crafting::RECIPES[0].name);
-        // 全条目：flags 全 0（replace 全量）+ category 真值 + 名非空。
+        // id 按表序 0..1185（与 unpackRecipeInfo 的 nextDisplayId 同口径）。
+        for (i, e) in add.entries.iter().enumerate() {
+            assert_eq!(e.id, i as i32, "display id must be table order");
+        }
+        // 全条目：flags 全 0（replace 全量）+ category 真值 + requirements 恒 Some。
         for (e, r) in add.entries.iter().zip(mc_world::crafting::RECIPES.iter()) {
             assert_eq!(e.flags, 0);
             assert_eq!(e.category, r.category, "category must follow table {}", r.name);
-            assert!(!e.name.is_empty());
+            assert!(e.requirements.is_some(), "crafting requirements must be Some {}", r.name);
         }
-        // P92：category 四页非全零 + exact 分布 493/120/108/464。
+        // category 四页非全零 + exact 分布 493/120/108/464。
         let (mut b, mut re, mut eq, mut mi) = (0, 0, 0, 0);
         for e in &add.entries {
             match e.category {
@@ -229,7 +262,7 @@ mod tests {
         assert!(b > 0 && re > 0 && eq > 0 && mi > 0, "crafting four pages must be non-empty");
         assert_eq!((b, re, eq, mi), UPDATE_RECIPES_CATEGORY_DISTRIBUTION);
         assert_eq!((b, re, eq, mi), (493, 120, 108, 464));
-        // display 分布 = 表的 shaped 分布（生产包只有 0/1，无炉子条目，见模块头）。
+        // display 分布 = 表的 shaped 分布（生产包只有 0/1，无炉子条目）。
         let shaped_n = mc_world::crafting::RECIPES.iter().filter(|r| r.shaped).count();
         let mut shaped_seen = 0;
         let mut shapeless_seen = 0;
@@ -237,58 +270,96 @@ mod tests {
             match &e.display {
                 mc_protocol::packets::RecipeDisplay::Shaped { .. } => shaped_seen += 1,
                 mc_protocol::packets::RecipeDisplay::Shapeless { .. } => shapeless_seen += 1,
-                mc_protocol::packets::RecipeDisplay::Furnace { .. } => {
-                    panic!("production Add must not contain furnace entries")
-                }
+                other => panic!("production Add must not contain furnace/stonecutter/smithing, got {other:?}"),
             }
         }
         assert!(shaped_n > 0 && shaped_n < 1185);
         assert_eq!(shaped_seen, shaped_n);
         assert_eq!(shapeless_seen, 1185 - shaped_n);
         assert_eq!(shaped_n, 827);
+        // 配料槽位恒 Tag/Empty（真值恒 Tag，旧 Item/Composite 口径已废）。
+        for e in &add.entries {
+            let slots: Vec<&SlotDisplay> = match &e.display {
+                mc_protocol::packets::RecipeDisplay::Shapeless { ingredients, .. } => ingredients.iter().collect(),
+                mc_protocol::packets::RecipeDisplay::Shaped { slots, .. } => slots.iter().collect(),
+                _ => unreachable!(),
+            };
+            for s in slots {
+                assert!(matches!(s, SlotDisplay::Tag(_) | SlotDisplay::Empty),
+                    "ingredient slots must be Tag/Empty, got {s:?}");
+                if let SlotDisplay::Tag(members) = s {
+                    assert!(!members.is_empty(), "Tag must be non-empty direct set");
+                    for m in members {
+                        assert!(*m >= 0, "tag member must be item id");
+                    }
+                }
+            }
+            // 站恒 Item(crafting_table)。
+            let station_ok = match &e.display {
+                mc_protocol::packets::RecipeDisplay::Shapeless { station, .. } => station,
+                mc_protocol::packets::RecipeDisplay::Shaped { station, .. } => station,
+                _ => unreachable!(),
+            };
+            assert!(matches!(station_ok, SlotDisplay::Item(_)), "station must be Item");
+        }
     }
 
     #[test]
-    fn shaped_entry_carries_trimmed_cells_and_dims() {
-        // acacia_door：cells 包络 w=2/h=3（6 格行序），逐字节结构可解回。
+    fn shaped_entry_carries_trimmed_cells_dims_and_station() {
+        // acacia_door：cells 包络 w=2/h=3（6 格行序），逐格 Tag + 工作台站。
         let add = recipe_book_add_entries();
-        let e = add.entries.iter().find(|e| e.name == "acacia_door").expect("acacia_door");
+        let e = add.entries.iter().find(|e| {
+            mc_world::crafting::RECIPES[e.id as usize].name == "acacia_door"
+        }).expect("acacia_door");
         assert_eq!(e.category, 1, "acacia_door JSON category redstone");
         match &e.display {
-            mc_protocol::packets::RecipeDisplay::Shaped { width, height, slots, result } => {
+            mc_protocol::packets::RecipeDisplay::Shaped { width, height, slots, result, station } => {
                 assert_eq!((*width, *height), (2, 3));
                 assert_eq!(slots.len(), 6);
-                assert!(slots.iter().all(|s| matches!(s, SlotDisplay::Item(_))));
+                assert!(slots.iter().all(|s| matches!(s, SlotDisplay::Tag(_))));
                 assert!(matches!(result, SlotDisplay::ItemStack { count: 3, .. }));
+                assert!(matches!(station, SlotDisplay::Item(_)));
+                // requirements = 6 个非空 Tag（placement 行序）。
+                let reqs = e.requirements.as_ref().expect("door requirements");
+                assert_eq!(reqs.len(), 6);
             }
             other => panic!("acacia_door must be shaped, got {other:?}"),
         }
-        // 稀疏形：acacia_button（shapeless，单料单格，category redstone）。
-        let e = add.entries.iter().find(|e| e.name == "acacia_button").expect("acacia_button");
+        // 稀疏形：acacia_button（shapeless，单料单 Tag，category redstone）。
+        let e = add.entries.iter().find(|e| {
+            mc_world::crafting::RECIPES[e.id as usize].name == "acacia_button"
+        }).expect("acacia_button");
         assert_eq!(e.category, 1);
         match &e.display {
-            mc_protocol::packets::RecipeDisplay::Shapeless { ingredients, result } => {
+            mc_protocol::packets::RecipeDisplay::Shapeless { ingredients, result, station } => {
                 assert_eq!(ingredients.len(), 1);
+                assert!(matches!(ingredients[0], SlotDisplay::Tag(_)));
                 assert!(matches!(result, SlotDisplay::ItemStack { count: 1, .. }));
+                assert!(matches!(station, SlotDisplay::Item(_)));
+                assert_eq!(e.requirements.as_ref().unwrap().len(), 1);
             }
             other => panic!("acacia_button must be shapeless, got {other:?}"),
         }
         // building 页示例：acacia_planks（shapeless，category building=0）。
-        let e = add.entries.iter().find(|e| e.name == "acacia_planks").expect("acacia_planks");
+        let e = add.entries.iter().find(|e| {
+            mc_world::crafting::RECIPES[e.id as usize].name == "acacia_planks"
+        }).expect("acacia_planks");
         assert_eq!(e.category, 0);
     }
 
     #[test]
-    fn tag_ingredient_uses_composite_not_first_member() {
-        // 二选一锁定：Pumpkin 同款 composite 口径（acacia_planks 的料 tag 多成员）。
+    fn tag_ingredient_is_tag_not_composite() {
+        // 二选一锁定：真值恒 Tag（`Ingredient.display()` = `TagSlotDisplay`）。
         let add = recipe_book_add_entries();
-        let e = add.entries.iter().find(|e| e.name == "acacia_planks").expect("acacia_planks");
+        let e = add.entries.iter().find(|e| {
+            mc_world::crafting::RECIPES[e.id as usize].name == "acacia_planks"
+        }).expect("acacia_planks");
         match &e.display {
             mc_protocol::packets::RecipeDisplay::Shapeless { ingredients, .. } => {
                 assert_eq!(ingredients.len(), 1);
                 match &ingredients[0] {
-                    SlotDisplay::Composite(members) => {
-                        assert!(members.len() > 1, "tag must stay composite, not first-member");
+                    SlotDisplay::Tag(members) => {
+                        assert!(members.len() > 1, "tag must stay multi-member");
                         assert_eq!(
                             members.len(),
                             mc_world::crafting::tag_members_of(
@@ -302,53 +373,67 @@ mod tests {
                             .len()
                         );
                     }
-                    other => panic!("tag ingredient must be composite, got {other:?}"),
+                    other => panic!("tag ingredient must be Tag, got {other:?}"),
                 }
             }
             other => panic!("acacia_planks must be shapeless, got {other:?}"),
         }
-        // 纯函数口径 pin：空→Empty / 单→Item / 多→Composite（生产表无单成员 tag，
-        // 此分支仅合成输入覆盖，防首成员展开回潮）。
-        let mut out = Vec::new();
-        slot_display_for_members(&[], &mut out);
-        assert_eq!(out, vec![0x00]);
-        out.clear();
-        slot_display_for_members(&[7], &mut out);
-        assert_eq!(out, vec![0x04, 0x07]);
-        out.clear();
-        slot_display_for_members(&[7, 8, 300], &mut out);
-        assert_eq!(out, vec![0x0A, 0x03, 0x07, 0x08, 0xAC, 0x02]);
     }
 
     #[test]
-    fn join_add_body_is_empty_replace_while_builder_still_covers_1185() {
-        // Join 上路线体：空 Add（replace=true + 0 条目），精确消费。
-        // 真机已证伪 1185 自定格式（`No value with id 11` 断线），P93 真格式前保底可解。
+    fn group_mapping_follows_unpack_recipe_info() {
+        // 组串为空 → None；否则按表序首次出现分配序号（exact pin 两例）。
+        let add = recipe_book_add_entries();
+        // 无组配方：activator_rail（JSON 无 group 键 → ""）→ None。
+        let e = add.entries.iter().find(|e| {
+            mc_world::crafting::RECIPES[e.id as usize].name == "activator_rail"
+        }).unwrap();
+        assert_eq!(e.group, None);
+        // 有组配方：首个 "boat" 组即序号 0（表序首个非空组）。
+        let first_grouped = mc_world::crafting::RECIPES.iter().find(|r| !r.group.is_empty()).unwrap();
+        let e = add.entries.iter().find(|e| {
+            mc_world::crafting::RECIPES[e.id as usize].name == first_grouped.name
+        }).unwrap();
+        assert_eq!(e.group, Some(0));
+        // 同组同号：同组两配方序号一致。
+        let same: Vec<_> = mc_world::crafting::RECIPES.iter()
+            .zip(add.entries.iter())
+            .filter(|(r, _)| r.group == first_grouped.group)
+            .map(|(_, e)| e.group)
+            .collect();
+        assert!(same.len() > 1);
+        assert!(same.iter().all(|g| *g == Some(0)));
+    }
+
+    #[test]
+    fn join_add_body_is_full_true_1185_and_self_decodes() {
+        // Join 上路线体：真格式全量 1185（replace=true），自编码解回 1185 + 精确消费。
         let body = recipe_book_add_body();
-        assert_eq!(body, vec![0x00, 0x01]);
+        // 体量 sanity：1185 真条目约数百 KB（单包 < 2MB 上限，Join 可发）。
+        assert!(body.len() > 10_000, "full Add must be sizable, got {}", body.len());
+        assert!(body.len() < 2_000_000, "Add must fit single packet, got {}", body.len());
         let (got, used) = Add::decode_body(&body).unwrap();
         assert_eq!(used, body.len());
         assert!(got.replace);
-        assert!(got.entries.is_empty());
-        // 构建器保留给 P93：1185 表→展示映射仍全量 pin（不上路线）。
-        let add = recipe_book_add_entries();
-        assert!(add.replace);
-        assert_eq!(add.entries.len(), 1185);
-        assert_eq!(add.entries.len(), RECIPE_BOOK_ENTRY_COUNT);
+        assert_eq!(got.entries.len(), 1185);
+        assert_eq!(got.entries.len(), RECIPE_BOOK_ENTRY_COUNT);
+        // 首条即表序 id=0，category 与表一致。
+        assert_eq!(got.entries[0].id, 0);
+        assert_eq!(got.entries[0].category, mc_world::crafting::RECIPES[0].category);
         // Settings 生产包体：P92 crafting_open=true（[1,0,0,0,0,0,0,0]）。
         assert_eq!(recipe_book_settings_body(), vec![1, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
-    fn display_type_ids_match_pumpkin_vocab() {
-        // 类型 id 锚点（生产包实际出现的只有 0/1；2 由协议层合成条目覆盖）。
+    fn display_type_ids_match_true_registry() {
+        // 类型 id 锚点（生产包实际出现的只有 0/1；2/3/4 由协议层对称覆盖）。
         assert_eq!((RECIPE_DISPLAY_SHAPELESS, RECIPE_DISPLAY_SHAPED), (0, 1));
         for e in recipe_book_add_entries().entries {
             match e.display {
                 mc_protocol::packets::RecipeDisplay::Shapeless { .. }
                 | mc_protocol::packets::RecipeDisplay::Shaped { .. } => {}
-                mc_protocol::packets::RecipeDisplay::Furnace { .. } => {
-                    panic!("no furnace entries from the crafting table")
+                _ => {
+                    panic!("no furnace/stonecutter/smithing entries from the crafting table")
                 }
             }
         }
@@ -356,15 +441,12 @@ mod tests {
 
     #[test]
     fn join_update_body_is_empty_true_shape_while_builder_still_covers_1185() {
-        // Join 上路线体：空真形 `[0x00, 0x00]`（空 map + 空 set；真机证伪旧 1185 自定形后回退）。
         assert_eq!(update_recipes_body(), vec![0x00, 0x00]);
-        // 构建器保留给 P93：1185 表映射仍全量 pin（不上路线）。
         assert_eq!(mc_world::crafting::RECIPES.len(), 1185);
         assert_eq!(UPDATE_RECIPES_ENTRY_COUNT, 1185);
         let ur = update_recipes_entries();
         assert_eq!(ur.recipes.len(), 1185);
         assert_eq!(ur.recipes.len(), UPDATE_RECIPES_ENTRY_COUNT);
-        // 首条即表序；group/category 与表一致。
         match &ur.recipes[0] {
             UpdateRecipe::Shaped { group, category, .. } => {
                 assert_eq!(group, mc_world::crafting::RECIPES[0].group);
@@ -372,7 +454,6 @@ mod tests {
             }
             other => panic!("first recipe must be shaped, got {other:?}"),
         }
-        // category 四页非全零 + exact 分布。
         let (mut b, mut re, mut eq, mut mi) = (0, 0, 0, 0);
         for r in &ur.recipes {
             let cat = match r {
@@ -389,7 +470,6 @@ mod tests {
             }
         }
         assert_eq!((b, re, eq, mi), UPDATE_RECIPES_CATEGORY_DISTRIBUTION);
-        // type 分布 = 表 shaped 分布。
         let shaped_n = mc_world::crafting::RECIPES.iter().filter(|r| r.shaped).count();
         let shaped_seen = ur
             .recipes
@@ -398,7 +478,6 @@ mod tests {
             .count();
         assert_eq!(shaped_n, 827);
         assert_eq!(shaped_seen, shaped_n);
-        // 构建器自洽（不上路线）：自编码解回 1185 + 精确消费。
         let mut enc = Vec::new();
         ur.encode_body(&mut enc);
         let (got, used) = UR::decode_body(&enc).unwrap();
@@ -408,7 +487,6 @@ mod tests {
 
     #[test]
     fn join_packet_order_is_update_then_add_then_settings() {
-        // P92 包序 pin：0x88 → 0x4B → 0x4D（不插既有 P82 0x41/天气包序）。
         let order = join_recipe_book_packet_order();
         assert_eq!(
             order,

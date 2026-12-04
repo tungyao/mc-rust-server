@@ -736,10 +736,10 @@ async fn send_join_commands<S: AsyncRead + AsyncWrite + Unpin>(
     debug!("play join commands sync conn_id={} nodes={}", opts.conn_id, crate::commands::COMMANDS_NODE_COUNT);
     Ok(())
 }
-/// P83 Join 配方书直补 + P92 空书修复：UpdateRecipes（0x88 全量 1185）→ Add
-///（0x4B 空 replace，2026-11-30 真机证伪 1185 自定格式后回退，见 recipe_book.rs）
+/// P83 Join 配方书直补 + P93 真格式：UpdateRecipes（0x88 空真形 `[0x00,0x00]`，
+/// 空 map + 空 set，原版精确消费）→ Add（0x4B 真格式全量 1185，`replace=true`）
 /// → Settings（0x4D crafting_open=true，其余关），
-/// P92 包序 pin（见 `join_recipe_book_packet_order`），不插既有包序。
+/// 包序 pin（见 `join_recipe_book_packet_order`），不插既有包序。
 ///
 /// 给本连接直写三次（内容静态，所有人相同；不进 hub 合并队列）。
 /// 开关默认关（旧包流逐字节不变）。
@@ -747,7 +747,7 @@ async fn send_join_recipe_book<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
 ) -> io::Result<()> {
-    // P92：先发 0x88 全量注册表（原版无此包不渲染条目），再发 0x4B 解锁。
+    // P93：先发 0x88 空真形（原版精确消费），再发 0x4B 真格式全量解锁。
     debug_assert_eq!(
         crate::recipe_book::join_recipe_book_packet_order(),
         [
@@ -762,7 +762,7 @@ async fn send_join_recipe_book<S: AsyncRead + AsyncWrite + Unpin>(
     write_packet_any(stream, packets::PLAY_RECIPE_BOOK_ADD_S2C_ID, &add, opts.threshold).await?;
     let settings = crate::recipe_book::recipe_book_settings_body();
     write_packet_any(stream, packets::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, &settings, opts.threshold).await?;
-    debug!("play join recipe book sync conn_id={} add_entries=0(table {} held for P93)", opts.conn_id, crate::recipe_book::RECIPE_BOOK_ENTRY_COUNT);
+    debug!("play join recipe book sync conn_id={} add_entries={}", opts.conn_id, crate::recipe_book::RECIPE_BOOK_ENTRY_COUNT);
     Ok(())
 }
 /// 给本连接直写一个 0x41（创造 `0x0D` / 生存 `0x00` + 默认速度）。

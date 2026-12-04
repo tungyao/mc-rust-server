@@ -2771,6 +2771,45 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   （与缓存无关的另一条慢路径，join/编码侧若变慢再看）；release 下 chunk
   生成快一个量级，本缓存主要保 debug/低端机手感。
 
+### 5.85 P93 配方书真格式落地（Add 全量 1185 真下发，关闭 Issue 2）
+
+> 背景：§5.82 空 Add 保底 + §5.83 空 0x88 回退后，配方书回到空白行为（界面能开、
+> 书是空的），`docs/open-issues.md#Issue 2` 待 P93 真格式重写。本任务按用户指令
+> “从已知的源码/逆向得来”补上：26.3 反编译真值（mc-packet-reference 26.x verbatim，
+> MIT 可引）+ 本地 `26.3.jar` `javap -c` 交叉确认，Pumpkin 只读参照未进仓库。
+> 关键真值：`RecipeDisplayEntry = (id VAR_INT, display 注册表派发, group OPTIONAL_VAR_INT,
+> category 注册表, requirements optional(list(Ingredient)))`（`RecipeDisplayEntry.java:19-31`）；
+> display 注册表序 `shapeless=0/shaped=1/furnace=2/stonecutter=3/smithing=4`
+> （`RecipeDisplays.bootstrap`）；slot 注册表序
+> `empty=0/any_fuel=1/with_any_potion=2/only_with_component=3/item=4/item_stack=5/tag=6/
+> dyed=7/smithing_trim=8/with_remainder=9/composite=10`（`SlotDisplays.bootstrap`）；
+> group/requirements/id 分配按 `RecipeManager.unpackRecipeInfo`（组串空→absent 否则表序首现序号；
+> special→None 否则 placement 非空料；id 按表序 `0..1185`）；`Tag` 只编直接列表形
+> （`N+1 + holders`，具名形需标签名表，本服只有成员表，见模块头偏差）。
+
+- 协议（`play_recipe_book.rs` 重写，1158 行）：`SlotDisplay` 11 型全量 +
+  `Ingredient` 裸 HolderSet + `OPTIONAL_VAR_INT`（0=absent）+
+  `RecipeDisplay` 5 型（含 station/duration/experience/stonecutter/smithing 对称）+
+  `RecipeBookEntry` 真形（id/display/group/category/requirements/flags）+
+  `RecipeBookAdd` 真序 [entries][replace] + `RecipeBookRemove` 真形（display-id 数组，
+  旧名数组已修正，服务端不下发）。旧 `Item`/`Composite` 配料口径已删（真值恒 Tag）。
+- 服务端（`recipe_book.rs` 重写，502 行）：1185 构建器按真口径重建（Tag 配料/工作台站/
+  group 表/requirements 行序/id 表序/flags 0），Join 改发真格式全量 Add
+  （`replace=true`，体约数百 KB、单包 <2MB 上限，自编码解回 pin）；
+  `UpdateRecipes` 仍空真形 `[0x00,0x00]`（真内容是切石机/属性同步口径，与书渲染无关，后续接）。
+- 单测/e2e：协议 8（包号/注册表序/真条目逐字节/全形状 roundtrip/reject/Remove 真形）+
+  net 联动 8（1185 exact/category 四页 493/120/108/464/shaped 827/Tag 恒定/group 表序/
+  全量自解回体量 pin）+ e2e 1（Join 收 0x88 空形 + 0x4B 全量 1185 id 表序/四页分布 +
+  0x4D 开盖）。`cargo test --workspace --exclude mc-server` **709 passed / 0 failed**
+  （P91 基线 698 + 本轮 11），`cargo test -p mc-server` 101 全绿；
+  6 个 `gen --check` 全一致，`check_recipes.py` 1185/0/0/0，
+  `check_budget.sh` 无新增 WARN（仍基线 3 处）。
+- 文档：`docs/packet-map-777.md §13` 翻为 P93 真值；`docs/open-issues.md Issue 2` 删节
+  （剩余真机目视回归见 real-machine-checklist）；`tasks/p93` 待 done。
+- 残留：`UpdateRecipes` 真内容（itemSets 9 键 + stonecutter 真集）、`place_ghost_recipe`
+  0x40、具名 Tag（需标签名表）、`ItemStack` 非空补丁均不做；真机四页非空 + 绿书默认展开
+  + 进服不断线待用户补跑（通过即关闭）。
+
 ## 8. Git 状态 / 提交注意
 
 - **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；

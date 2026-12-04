@@ -247,7 +247,7 @@ mod tests {
         v.encode_body(&mut body);
         assert_eq!(body, vec![
             0x01, 0x00, 0x02, b'a', b'b', 0x00,
-            0x01, 0x04, 0x01, 0x05, 0x02, 0x01,
+            0x01, 0x04, 0x01, 0x05, 0x02, 0x01, 0x00, 0x00,
         ]);
         let (got, used) = UpdateRecipes::decode_body(&body).unwrap();
         assert_eq!(used, body.len());
@@ -273,7 +273,7 @@ mod tests {
                     height: 3,
                     slots: vec![
                         SlotDisplay::Item(10), SlotDisplay::Item(10),
-                        SlotDisplay::Composite(vec![11, 12]),
+                        SlotDisplay::Composite(vec![SlotDisplay::Item(11), SlotDisplay::Item(12)]),
                         SlotDisplay::Item(11),
                         SlotDisplay::Empty, SlotDisplay::Empty,
                     ],
@@ -337,8 +337,9 @@ mod tests {
             b.splice(4..5, tmp);
             assert!(UpdateRecipes::decode_body(&b).is_err(), "category {bad}");
         }
-        // 未知 slot type（2 / 3 / 6 / 99）：整包拒绝（首个 ingredient 的 type）。
-        for bad_slot in [2i32, 3, 6, 99] {
+        // 未知 slot type（11 / 99）：整包拒绝（首个 ingredient 的 type）。
+        // 注：真注册表 0..10 全合法（P93 起含 tag=6 等），旧测试的 2/3/6 已转正。
+        for bad_slot in [11i32, 99] {
             let mut b = body.clone();
             let mut tmp = Vec::new();
             write_varint(bad_slot, &mut tmp);

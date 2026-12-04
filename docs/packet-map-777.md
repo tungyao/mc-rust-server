@@ -246,40 +246,40 @@ Join 序列尾部（P81 0x47 之后、天气直补之前）按当前模式给本
 `/api/gamemode` 切换后联动真发（创造 `0x0D` / 生存 `0x00`，飞行中切生存先清 `0x02`）；
 服务端仍做权威校验（飞行位只影响客户端表现，移动/挖掘判定不动；C2S SB 40 上报忽略）。
 
-## 13. Play 配方书（P83 新增，26.3/777）
+## 13. Play 配方书（P83 新增，P93 真格式落地，26.3/777）
 
-> 来源：本页 Play 包表（clientbound `recipe_book_add` 75 / `recipe_book_remove` 76 /
-> `recipe_book_settings` 77）+ 开源服 Pumpkin（master，V_26_3=777）
-> `recipe_book_add.rs`（display type id 0 shapeless / 1 shaped / 2 furnace；slot type id
-> 0 empty / 1 any_fuel / 4 item / 5 item_stack / 10 composite；entry flags `0x01`
-> notification / `0x02` highlight；category id 0..12）+
-> `recipe_book_settings.rs`（8 bool，crafting 开/过滤、furnace 开/过滤、blast 开/过滤、
-> smoker 开/过滤）+ `recipe_book_remove.rs` 全文 + 本仓库 `data/777/packets.json` 三方确认。
-> Add 包体：**2026-11-30 真机证伪** —— 旧自定格式（replace 先行 + name/category/display/
-> flags 条目）被原版解码器拒绝（`DecoderException: Failed to decode packet
-> 'clientbound/minecraft:recipe_book_add'`，`Caused by: IllegalArgumentException:
-> No value with id 11`）。jar 真值（`26.3.jar`，`javap -c` 直读，未混淆）：
-> `ClientboundRecipeBookAddPacket = (entries: List<Entry>, replace: bool)`，
-> 线序 **[entries...][replace]**（replace 殿后）；`Entry = (contents: RecipeDisplayEntry,
-> flags: u8)`；`contents = (id: RecipeDisplayId VarInt, display: 类型注册表派发,
-> group: OptionalVarInt, category: category注册表id,
-> craftingRequirements: optional(list(Ingredient)))`。
-> 在 P93 按此重写 codecs 之前，Join 只发空 Add（`replace=true` + 0 条目）保底可解；
-> 1185 构建器保留给 P93 直接复用。
->
-> 旧类型 id 口径（Pumpkin 参照，已证伪，仅供 P93 重写参考，不再上路）：
-> display 0 shapeless / 1 shaped / 2 furnace；slot 0 empty / 1 any_fuel /
-> 4 item / 5 item_stack / 10 composite；entry flags `0x01` / `0x02`；category 0..12。
+> 来源：26.3 反编译真值（mc-packet-reference 26.x verbatim + 本地 `26.3.jar` `javap -c`
+> 交叉确认，Pumpkin 只读参照，未进仓库）+ 本仓库 `data/777/packets.json`
+> （`recipe_book_add` 75 / `recipe_book_remove` 76 / `recipe_book_settings` 77）三方确认。
+> - `ClientboundRecipeBookAddPacket.STREAM_CODEC`：`(entries: List<Entry>, replace: bool)`，
+>   线序 **[entries...][replace]**（replace 殿后）；`Entry = (contents: RecipeDisplayEntry, flags: u8)`。
+> - `RecipeDisplayEntry.STREAM_CODEC`：`id: RecipeDisplayId`（VAR_INT 顺序号）+
+>   `display: RecipeDisplay`（注册表派发）+ `group: OPTIONAL_VAR_INT`（`0`=absent，否则 `index+1`）+
+>   `category: registry(RECIPE_BOOK_CATEGORY)` + `craftingRequirements: optional(list(Ingredient))`
+>   （bool + 有位时 `list`）。
+> - `RecipeDisplay` 注册表顺序（`RecipeDisplays.bootstrap`）：`crafting_shapeless=0` /
+>   `crafting_shaped=1` / `furnace=2` / `stonecutter=3` / `smithing=4`；
+>   shaped 载荷 = `宽高 + 格数 + 逐格 + 产物 + 工作台站`，shapeless = `料数 + 逐料 + 产物 + 工作台站`。
+> - `SlotDisplay` 注册表顺序（`SlotDisplays.bootstrap`）：`empty=0` / `any_fuel=1` /
+>   `with_any_potion=2` / `only_with_component=3` / `item=4` / `item_stack=5` / `tag=6` /
+>   `dyed=7` / `smithing_trim=8` / `with_remainder=9` / `composite=10`。
+>   配料恒 `tag(6)`（直接 HolderSet 列表形 `N+1 + holders`），旧 `Item`/`Composite` 口径已废。
+> - `RecipeManager.unpackRecipeInfo` 同口径：`id` 按表序 `0..1185`，`group` 空→absent
+>   否则按首次出现分配，`requirements` 为 placement 非空料（本表恒 `Some`），`category` 为
+>   `RECIPE_BOOK_CATEGORY` 注册表 id（crafting 四页 `0..3` 与真值一致）。
+> - `RecipeBookRemove` 真形 = `list(RecipeDisplayId)`（旧名数组已修正；服务端不下发）。
+> - 旧自定形（replace 先行 + name/category/display/flags）已删除，真机两次证伪见 HANDOFF §5.82/§5.83。
 
 | 方向 | 包 | 777 ID | 线格式（本服实现） |
 |---|---|---|---|
-| S2C | Recipe Book Settings（配方书开关） | `77` = `0x4D` | 8 bool（Pumpkin 顺序 + jar `RecipeBookSettings` 4×TypeSettings 实证，见下）；本服 Join 发 crafting_open=true、其余关（P92） |
-| S2C | Recipe Book Add（配方书条目） | `75` = `0x4B` | VarInt 条目数 + 条目数组 + replace bool（**真序 entries 先行**）；当前只发空 Add（`[0x00, 0x01]`，replace=true + 0 条目），1185 构建器保留给 P93 |
-| S2C | Recipe Book Remove（配方书移除） | `76` = `0x4C` | VarInt 人数 + 条目名 String 数组（服务端当前不下发，编解码先行；Pumpkin 侧是 display-id 数组，偏差见协议头） |
+| S2C | Recipe Book Settings（配方书开关） | `77` = `0x4D` | 8 bool（crafting 开/过滤、furnace 开/过滤、blast 开/过滤、smoker 开/过滤）；本服 Join 发 crafting_open=true、其余关 |
+| S2C | Recipe Book Add（配方书条目） | `75` = `0x4B` | VarInt 条目数 + 真形条目数组 + replace bool（**真序 entries 先行**）；Join 发全量 1185（`replace=true`，id 按表序，Tag 配料 + 工作台站 + group/requirements 真值） |
+| S2C | Recipe Book Remove（配方书移除） | `76` = `0x4C` | VarInt 条数 + 逐个 VarInt display id（真形；服务端当前不下发，编解码对称保留） |
 
 服务端（`recipe_book` 开关，库默认关、生产开，既有 e2e 包流不变）：
-Join 序列尾部（P82 0x41 之后、天气直补之前）给本连接直写 UpdateRecipes 0x88 全量
-1185 + 空 Add 0x4B + Settings 0x4D。真机配方书目视回归待补跑（P93 真格式后补）。
+Join 序列尾部（P82 0x41 之后、天气直补之前）给本连接直写 UpdateRecipes 0x88 空真形
+`[0x00,0x00]`（空 map + 空 set，原版精确消费；真内容后续接）+ 真格式 Add 0x4B 全量
+1185 + Settings 0x4D。真机配方书目视回归（四页非空 + 绿书默认展开）待补跑。
 
 ## 14. Play 挖掘动画广播（P84 新增，26.3/777）
 
