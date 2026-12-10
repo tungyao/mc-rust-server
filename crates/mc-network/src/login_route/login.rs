@@ -581,7 +581,7 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     let center = world.spawn_chunk();
     let mut view = ChunkView::new(center, radius);
     let mutable = opts.mutable_world.as_deref();
-    let keepalive_id =
+    let (keepalive_id, keepalive_sent_at) =
         send_join_sequence(stream, profile, opts, &mut view, &world, cache, mutable).await?;
     info!(
         "play join sent uuid={} name={} conn_id={} keepalive={} view_sent={} view_radius={} seed={} spawn=({},{},{})",
@@ -641,9 +641,18 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
             crate::broadcast::announce_join(hub, opts.conn_id, &profile.username);
         }
     }
-    // P81：Tab 全网状同步（新人补旧人 + 全服发新人；开关默认关，旧包流不变）。
+    // P81/P99：Tab 全网状同步（新人补旧人 + 全服发新人；开关默认关，旧包流不变）。
+    // Join 序列的 KeepAlive 在 hub 注册之前已发出，这里以其真实发送时刻补记首跳，
+    // 供首次回显测 RTT；HAT 只在此时按背包头槽（5）快照一次写入 hub。
     if opts.player_info {
         if let Some(hub) = &opts.hub {
+            crate::player_info::note_keepalive_sent(hub, opts.conn_id, keepalive_id, keepalive_sent_at);
+            if let Some(drops) = &opts.drops {
+                let hat = drops
+                    .with_inventory(opts.conn_id, |inv| !inv.protocol_slot(5).is_empty())
+                    .unwrap_or(false);
+                hub.set_hat(opts.conn_id, hat);
+            }
             crate::player_info::send_join_player_info(
                 hub,
                 opts.conn_id,
@@ -921,7 +930,7 @@ async fn send_join_sequence<S: AsyncRead + AsyncWrite + Unpin>(
     world: &WorldGen,
     cache: Option<&ChunkCache>,
     mutable: Option<&MutableWorld>,
-) -> io::Result<i64> {
+) -> io::Result<(i64, Instant)> {
     let threshold = opts.threshold;
     let radius = view.radius();
     // LoginPlay 的 view_distance/simulation_distance 必须等于实际有效半径（不再是固定 10）。
@@ -974,7 +983,8 @@ async fn send_join_sequence<S: AsyncRead + AsyncWrite + Unpin>(
     body.clear();
     packets::KeepAliveS2C(keepalive_id).encode_body(&mut body);
     write_packet_any(stream, packets::PLAY_KEEPALIVE_S2C_ID, &body, threshold).await?;
-    Ok(keepalive_id)
+    // P99：首跳 KeepAlive 的发送时刻随 id 一并返回（hub 注册后补记测 RTT）。
+    Ok((keepalive_id, Instant::now()))
 }
 
 /// 压缩感知读包：threshold>=0 按压缩帧解析，否则普通帧。

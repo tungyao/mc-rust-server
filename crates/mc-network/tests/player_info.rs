@@ -1,5 +1,6 @@
-//! P81：双连接玩家列表 Tab e2e（B 进服 A 收到 0x47 完整条目、B 收到旧人+自己、
-//! KeepAlive 回显触发 0x10 延迟刷新、B 退服 A 收到 0x46 移除）。
+//! P81/P99：双连接玩家列表 Tab e2e（B 进服 A 收到 0x47 完整条目 + DISPLAY_NAME
+//! extras、B 收到旧人+自己、KeepAlive 回显触发 0x10 真延迟刷新（非 50 常数）、
+//! B 退服 A 收到 0x46 移除）。
 //! 与 P43/P78 同口径：显式 `.with_player_info(true)`——旧入口默认关闭，
 //! 保证既有包流一字不变。无 drops 配置（Join 序列干净，见 P78 脚手架说明）。
 mod common;
@@ -53,25 +54,40 @@ async fn two_connections_sync_tab_list_latency_and_remove() {
     let uuid_b = packets::stable_offline_uuid("InfoB");
     let mut a = login_and_join(addr, "InfoA", 2).await;
     // A 进服时全服只有自己：新人广播含自己（客户端需要自己的 Tab 条目），先读掉。
+    // full 条目延迟在首次回显前为 0；ADD 之后紧跟 extras 包（显示名=用户名）。
     let self_a = read_info(&mut a, "A(self)").await;
     assert_eq!(self_a.actions, 0x1D);
     assert_eq!(self_a.players.len(), 1);
     assert_eq!(self_a.players[0].uuid, uuid_a);
     assert_eq!(self_a.players[0].name.as_deref(), Some("InfoA"));
+    assert_eq!(self_a.players[0].latency, Some(0), "before first echo latency is 0");
+    let self_a_ex = read_info(&mut a, "A(self extras)").await;
+    assert_eq!(self_a_ex.actions, 0xE0);
+    assert_eq!(self_a_ex.players[0].uuid, uuid_a);
+    assert_eq!(self_a_ex.players[0].display_name.as_deref(), Some("InfoA"));
+    assert_eq!(self_a_ex.players[0].priority, Some(0));
+    assert_eq!(self_a_ex.players[0].hat, Some(false), "fresh inventory has no helmet");
     let mut b = login_and_join(addr, "InfoB", 2).await;
 
-    // B 进服：A 收到 B 的完整条目（含 uuid 与名字，四分支全带）。
+    // B 进服：A 收到 B 的完整条目（含 uuid 与名字，四分支全带）+ extras。
     let to_a = read_info(&mut a, "A(B join)").await;
     assert_eq!(to_a.actions, 0x1D);
     assert_eq!(to_a.players.len(), 1);
     assert_eq!(to_a.players[0].uuid, uuid_b);
     assert_eq!(to_a.players[0].name.as_deref(), Some("InfoB"));
-    assert!(to_a.players[0].properties.is_empty(), "properties stay empty until skin signatures land");
+    assert!(to_a.players[0].properties.is_empty(), "properties stay empty (offline, no skin source)");
     assert_eq!(to_a.players[0].gamemode, Some(0), "default survival");
     assert_eq!(to_a.players[0].listed, Some(true));
-    assert_eq!(to_a.players[0].latency, Some(mc_network::PLAYER_INFO_LATENCY_MS));
+    assert_eq!(to_a.players[0].latency, Some(0), "B has not echoed yet -> 0");
+    let to_a_ex = read_info(&mut a, "A(B extras)").await;
+    assert_eq!(to_a_ex.actions, 0xE0);
+    assert_eq!(to_a_ex.players[0].uuid, uuid_b);
+    assert_eq!(to_a_ex.players[0].display_name.as_deref(), Some("InfoB"));
+    assert_eq!(to_a_ex.players[0].priority, Some(1));
+    assert_eq!(to_a_ex.players[0].hat, Some(false));
 
-    // B 收到两包：旧人 A（unicast）+ 自己（broadcast），顺序固定。
+    // B 收到四包，顺序固定：旧人 A full（unicast）+ 自己 full（broadcast）+
+    // 自己 extras（broadcast）+ 旧人 A extras（unicast）。
     let old = read_info(&mut b, "B(old A)").await;
     assert_eq!(old.players.len(), 1);
     assert_eq!(old.players[0].uuid, uuid_a);
@@ -80,8 +96,17 @@ async fn two_connections_sync_tab_list_latency_and_remove() {
     assert_eq!(me.players.len(), 1);
     assert_eq!(me.players[0].uuid, uuid_b);
     assert_eq!(me.players[0].name.as_deref(), Some("InfoB"));
+    let me_ex = read_info(&mut b, "B(self extras)").await;
+    assert_eq!(me_ex.actions, 0xE0);
+    assert_eq!(me_ex.players[0].display_name.as_deref(), Some("InfoB"));
+    let old_ex = read_info(&mut b, "B(old A extras)").await;
+    assert_eq!(old_ex.actions, 0xE0);
+    assert_eq!(old_ex.players[0].uuid, uuid_a);
+    assert_eq!(old_ex.players[0].display_name.as_deref(), Some("InfoA"));
+    assert_eq!(old_ex.players[0].priority, Some(0));
 
-    // A 回 KeepAlive 心跳：全服收到 A 的延迟刷新（0x10 单分支）。
+    // A 回 Join 的 KeepAlive(1) 心跳：全服收到 A 的真延迟刷新（0x10 单分支；
+    // 本机回环实测 RTT 应远小于旧固定值 50 且非恰 50，合理区间内）。
     let mut kb = Vec::new();
     packets::KeepAliveC2S(1).encode_body(&mut kb);
     mc_network::framing::write_packet(&mut a, packets::PLAY_KEEPALIVE_C2S_ID, &kb)
@@ -93,7 +118,9 @@ async fn two_connections_sync_tab_list_latency_and_remove() {
         assert_eq!(v.players.len(), 1);
         assert_eq!(v.players[0].uuid, uuid_a);
         assert_eq!(v.players[0].name, None);
-        assert_eq!(v.players[0].latency, Some(mc_network::PLAYER_INFO_LATENCY_MS));
+        let lat = v.players[0].latency.expect("latency branch must carry a value");
+        assert!((0..5000).contains(&lat), "measured RTT must be sane, got {lat}ms");
+        assert_ne!(lat, 50, "latency must be measured, not the old fixed 50ms constant");
     }
 
     // B 退服：A 收到 0x46 移除（含 B 的 uuid）；服务端走统一清理（Disconnect 恰好一次，
