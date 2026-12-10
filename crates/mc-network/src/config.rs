@@ -109,6 +109,9 @@ pub struct NetConfig {
     pub world_time: Arc<WorldTimeState>,
     /// A8：工作台会话跨重连落盘（恒开，仅在 redb 模式下真正写表）。
     pub craft_session_persist: bool,
+    /// P96 箱子容器（窗口 6/generic_9x3）开关：库默认关保持旧 e2e 包流，
+    /// 生产入口显式开；关闭时右键箱子回退现状（只 Ack、无 OpenScreen）。
+    pub chest_container: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -153,6 +156,7 @@ impl Default for NetConfig {
             journal_keep: DEFAULT_JOURNAL_KEEP,
             world_time: Arc::new(WorldTimeState::default()),
             craft_session_persist: true,
+            chest_container: false,
         }
     }
 }
@@ -202,6 +206,7 @@ impl NetConfig {
             journal_keep: DEFAULT_JOURNAL_KEEP,
             world_time: Arc::new(WorldTimeState::default()),
             craft_session_persist: true,
+            chest_container: false,
         }
     }
 
@@ -413,6 +418,13 @@ impl NetConfig {
         self.craft_session_persist = enabled;
         self
     }
+
+    /// P96：开启箱子容器（右键箱子发 0x3c + 0x12，C2S 点击窗口 6 走共享格）。
+    /// 默认关闭以保持既有包流；生产入口显式打开。
+    pub fn with_chest_container(mut self, enabled: bool) -> Self {
+        self.chest_container = enabled;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -437,7 +449,12 @@ mod tests {
         assert!(!cfg.equipment, "P89 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.scoreboard && !cfg.award_stats, "P86 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.commands, "P87 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.chest_container, "P96 chest GUI must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
+        assert!(
+            NetConfig::default().with_chest_container(true).chest_container,
+            "P96 chest container passthrough"
+        );
     }
 
     #[test]

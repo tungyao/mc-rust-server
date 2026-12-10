@@ -5,8 +5,8 @@
 //! 子树内可见）；外部一律经既有 `pub` 方法访问，外部 API 零变更。
 
 use super::sessions::{
-    BrewSession, CampfireSession, Craft9Session, CropEntry, DragState, FurnaceSession, PlantEntry,
-    SmithSession, StoneSession,
+    BrewSession, CampfireSession, ChestSession, Craft9Session, CropEntry, DragState, FurnaceSession,
+    PlantEntry, SmithSession, StoneSession,
 };
 use crate::broadcast::BroadcastHub;
 use crate::chunk_cache::ChunkCache;
@@ -116,6 +116,11 @@ pub struct DropState {
     pub(super) campfire: Mutex<HashMap<(i32, i32, i32), CampfireSession>>,
     /// P70 营火观看关系：conn_id → 火堆 pos（断线清理）。
     pub(super) campfire_watch: Mutex<HashMap<u64, (i32, i32, i32)>>,
+    /// P96 箱子共享格：全服唯一，按方块 pos 键（多人同看同取，断线不丢）。
+    /// 谁在看哪箱另记 `chest_watch`（断线只清观看关系，不清共享格）。
+    pub(super) chest: Mutex<HashMap<(i32, i32, i32), ChestSession>>,
+    /// P96 箱子观看关系：conn_id → 箱子 pos（断线/关窗清理）。
+    pub(super) chest_watch: Mutex<HashMap<u64, (i32, i32, i32)>>,
     /// P69 锻造/酿造会话（P70 起断线落盘 + 重进恢复，瓶内类型一并落盘）。
     pub(super) smith: Mutex<HashMap<u64, SmithSession>>,
     pub(super) brew: Mutex<HashMap<u64, BrewSession>>,
@@ -195,6 +200,8 @@ impl DropState {
             furnace: Mutex::new(HashMap::new()),
             campfire: Mutex::new(HashMap::new()),
             campfire_watch: Mutex::new(HashMap::new()),
+            chest: Mutex::new(HashMap::new()),
+            chest_watch: Mutex::new(HashMap::new()),
             smith: Mutex::new(HashMap::new()),
             brew: Mutex::new(HashMap::new()),
             drag: Mutex::new(HashMap::new()),

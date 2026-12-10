@@ -72,6 +72,23 @@ pub const SMOKER_MENU_TYPE_ID: i32 = 22;
 pub const BREWING_STAND_MENU_TYPE_ID: i32 = 11;
 pub const SMITHING_MENU_TYPE_ID: i32 = 21;
 pub const STONECUTTER_MENU_TYPE_ID: i32 = 24;
+/// P96 箱子菜单类型 ID = **2**（`generic_9x3`，单箱 27 槽）。双源确认（不猜字节）：
+/// 1. jar 源：上方 `MenuType.<clinit>` 注册顺序真值 `generic_9x1..9x6(0–5)`，
+///    故 generic_9x3 为第 3 个 = 2（且与已校准的 crafting=12 同一推导链互证：
+///    0..5 六个 generic_9xN、6 generic_3x3、7 crafter、8 anvil、9 beacon、
+///    10 blast_furnace、11 brewing_stand、**12 crafting**，与真机 12 一致）。
+/// 2. Pumpkin 源（只读参照，master）：`crates/pumpkin-data/src/generated/screen.rs`
+///    的 `WindowType` 枚举序 Generic9x1(0)/Generic9x2(1)/Generic9x3(2)/… 与
+///    `assets/screens.json` 的同序列表一致，其 `GenericContainerScreenHandler::
+///    create_generic_9x3` 明确「Creates a generic 9x3 container (single chest)」。
+/// 两源同得 2 才发 GUI；数值对不上时应停发而非猜（见 mc-network chest 头注）。
+pub const GENERIC_9X3_MENU_TYPE_ID: i32 = 2;
+/// P96 C2S 关闭容器：`container_close`（777 serverbound.play=19，生成表真值；
+/// Pumpkin `SCloseContainer` 同形：仅 VarInt window_id 一个字段）。
+pub const PLAY_CLOSE_CONTAINER_C2S_ID: i32 = super::packet_id("serverbound.play", "container_close");
+/// P96 S2C 关闭容器：`container_close`（777 clientbound.play=17，生成表真值）。
+/// 本任务只消费 C2S 侧（回收会话）；S2C 侧暂不发送（见 chest 头注残留）。
+pub const PLAY_CLOSE_CONTAINER_S2C_ID: i32 = super::packet_id("clientbound.play", "container_close");
 /// C2S Set Held Item / Click Container 的 ID 见 `play_block`
 ///（`PLAY_SET_HELD_ITEM_C2S_ID` 0x36 / `PLAY_CLICK_CONTAINER_C2S_ID` 0x12）：
 /// C2S 0x36 是 Short（本文件 `decode_set_held_item_c2s`），注意 S2C 同名包是 VarInt。
@@ -1291,6 +1308,13 @@ pub fn decode_container_button_click(buf: &[u8]) -> Result<(ContainerButtonClick
     Ok((ContainerButtonClick { container_id, button }, n + m))
 }
 
+/// P96：解析 C2S 关闭容器（`container_close`，包体仅 VarInt window_id；
+/// Pumpkin `SCloseContainer { window_id: VarInt }` 同形）。越界/截断返回 Err，
+/// 调用方只忽略不断线（与其它点击解析同口径）。
+pub fn decode_close_container(buf: &[u8]) -> Result<(i32, usize), ProtocolError> {
+    read_varint(buf)
+}
+
 /// 解析 C2S ContainerClick（0x12），changedSlots/carried 只跳过。
 pub fn decode_container_click(buf: &[u8]) -> Result<(ContainerClick, usize), ProtocolError> {
     let mut off = 0;
@@ -1378,6 +1402,22 @@ mod tests {
         assert_eq!(framed[0] as usize, body.len() + 1, "VarInt packet id 0x3c is 1 byte");
         assert_eq!(framed[1], PLAY_OPEN_SCREEN_S2C_ID as u8);
         assert_eq!(&framed[2..], body.as_slice());
+    }
+
+    /// P96：箱子菜单 ID 与关闭容器包 ID 锁定（双源见常量头注；包 ID 来自生成表）。
+    #[test]
+    fn p96_chest_menu_and_close_ids_match_dual_source() {
+        // jar 注册序 generic_9x1..9x6(0–5) 与 Pumpkin generated WindowType 枚举序同得 2。
+        assert_eq!(GENERIC_9X3_MENU_TYPE_ID, 2, "generic_9x3 is 3rd builtin menu (0-based 2)");
+        assert_eq!(PLAY_CLOSE_CONTAINER_C2S_ID, 19, "777 serverbound.play container_close");
+        assert_eq!(PLAY_CLOSE_CONTAINER_S2C_ID, 17, "777 clientbound.play container_close");
+        // C2S 包体仅 VarInt window_id（Pumpkin SCloseContainer 同形）。
+        let mut b = Vec::new();
+        write_varint(6, &mut b);
+        let (win, used) = decode_close_container(&b).unwrap();
+        assert_eq!(win, 6);
+        assert_eq!(used, b.len());
+        assert!(decode_close_container(&[]).is_err());
     }
 
     /// P31：经验球 Spawn/Data 与 SetExperience 的包体往返（保守复用已验证布局）。

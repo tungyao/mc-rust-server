@@ -58,6 +58,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 settings_persist: config.settings_persist,
                 stats: config.stats,
                 craft_session_persist: config.craft_session_persist,
+                chest_container: config.chest_container,
                 player_info: config.player_info,
                 tab_list: config.tab_list,
                 player_team: config.player_team,

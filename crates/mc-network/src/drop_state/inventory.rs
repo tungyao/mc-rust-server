@@ -198,6 +198,8 @@ impl DropState {
         if let Some(pos) = watched {
             self.persist_campfire_pos(pos);
         }
+        // P96：箱子同样只清观看关系；27 槽内容按 pos 留在共享格/redb（重进同坐标仍见）。
+        self.close_chest(conn_id);
         self.drag.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.lock_tags().remove(&conn_id);
         self.survival.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);

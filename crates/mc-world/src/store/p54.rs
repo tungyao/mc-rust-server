@@ -45,6 +45,14 @@ pub fn campfire_state_key(pos: (i32, i32, i32)) -> String {
     format!("campfire|{},{},{}", pos.0, pos.1, pos.2)
 }
 
+/// P96：箱子内容键（全服唯一、不分 owner）。理由：箱子内容是方块坐标的
+/// 物理属性，任何玩家打开同一坐标必须看到同一份 27 槽（抄营火共享口径，
+/// 不抄炉子/切石机的 `<kind>|<owner>|pos` 按玩家分键——那会让两名玩家
+/// 打开同一箱子各看各的一份、落盘互相覆盖）。
+pub fn chest_state_key(pos: (i32, i32, i32)) -> String {
+    format!("chest|{},{},{}", pos.0, pos.1, pos.2)
+}
+
 fn encode_craft_snapshot(s: &CraftSnapshot) -> Vec<u8> {
     let mut out = Vec::new();
     let owner = s.owner.as_bytes();

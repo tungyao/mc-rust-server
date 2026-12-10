@@ -92,6 +92,8 @@ pub struct PlayOptions {
     pub stats: bool,
     /// P54 A8：工作台会话断开写盘/重连恢复（恒开；仅 redb 模式生效）。
     pub craft_session_persist: bool,
+    /// P96 箱子容器（窗口 6/generic_9x3）开关：默认关闭，生产入口显式打开。
+    pub chest_container: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -118,6 +120,7 @@ impl PlayOptions {
             settings_persist: false,
             stats: false,
             craft_session_persist: true,
+            chest_container: false,
             player_info: false,
             tab_list: false,
             player_team: false,
@@ -259,6 +262,12 @@ impl PlayOptions {
     /// P54 A8：透传工作台会话落盘开关（生产恒开）。
     pub fn with_craft_session_persist(mut self, enabled: bool) -> Self {
         self.craft_session_persist = enabled;
+        self
+    }
+
+    /// P96：打开箱子容器（右键箱子开窗 6 + C2S 点击/关窗走共享格）；默认关闭。
+    pub fn with_chest_container(mut self, enabled: bool) -> Self {
+        self.chest_container = enabled;
         self
     }
 

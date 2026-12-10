@@ -33,8 +33,8 @@ mod timer_io;
 
 pub use gameplay::{enchant_code, gamemode_code, stat_name};
 pub use sessions::{
-    BrewSession, CampfireSession, Craft9Session, DragState, FurnaceSession, SmithSession,
-    StoneSession,
+    BrewSession, CampfireSession, ChestSession, Craft9Session, DragState, FurnaceSession,
+    SmithSession, StoneSession,
 };
 pub use state::{
     DropState, DEFAULT_HUNGER_TICKS, DEFAULT_STARVATION_TICKS, DROP_TICK_MS, FIRST_DROP_ENTITY_ID,
