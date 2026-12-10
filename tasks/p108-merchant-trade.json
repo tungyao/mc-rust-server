@@ -1,7 +1,7 @@
 {
   "id": "p108-merchant-trade",
   "title": "B14村民交易:merchant_offers+交易会话",
-  "status": "doing",
+  "status": "done",
   "owner": "p108-merchant-trade",
   "priority": "p3",
   "deps": [
@@ -9,7 +9,10 @@
   ],
   "branch": "p108-merchant-trade",
   "created": "2026-12-10T07:53:46+00:00",
-  "updated": "2026-12-10T09:02:23+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-10T09:49:19+00:00",
+  "detail": "村民交易MVP:merchant_offers0x35/select_trade0x34+窗口9菜单19+5条简化报价+api/trades;de1503e;858+119测试",
+  "files": [
+    "mc-protocol/play_merchant.rs",
+    "mc-world/trading.rs"
+  ]
 }

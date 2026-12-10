@@ -1,7 +1,7 @@
 {
   "id": "p106-enchant-table",
   "title": "B11残留:附魔台GUI+真附魔组件",
-  "status": "doing",
+  "status": "done",
   "owner": "p106-enchant-table",
   "priority": "p2",
   "deps": [
@@ -9,7 +9,11 @@
   ],
   "branch": "p106-enchant-table",
   "created": "2026-12-10T07:53:46+00:00",
-  "updated": "2026-12-10T09:02:22+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-10T12:20:33+00:00",
+  "detail": "附魔台:菜单13真值+registry_21.bin 43附魔+4条附魔写组件+青金石/经验消耗+api/enchant;c7eb4929;854+118测试;无书架/3槽候选",
+  "files": [
+    "mc-world/enchanting.rs",
+    "mc-network/login_route/enchanting.rs",
+    "mc-server/admin_enchant.rs"
+  ]
 }

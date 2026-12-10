@@ -1,7 +1,7 @@
 {
   "id": "p105-tool-durability",
   "title": "B7残留:工具耐久+挖掘速度计时",
-  "status": "doing",
+  "status": "done",
   "owner": "p105-tool-durability",
   "priority": "p2",
   "deps": [
@@ -9,7 +9,10 @@
   ],
   "branch": "p105-tool-durability",
   "created": "2026-12-10T07:53:46+00:00",
-  "updated": "2026-12-10T09:02:22+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-10T12:01:21+00:00",
+  "detail": "工具耐久+速度门:max_damage从26.3 items.json生成+damage组件单槽同步+耐久耗尽清槽+START/STOP时长门槛;api/tools+repair;406cac0;854+117测试",
+  "files": [
+    "mc-world/tool_durability.rs",
+    "mc-registry/build.rs"
+  ]
 }

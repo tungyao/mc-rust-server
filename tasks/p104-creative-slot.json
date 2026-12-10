@@ -1,7 +1,7 @@
 {
   "id": "p104-creative-slot",
   "title": "B5创造槽:0x39解析+创造背包",
-  "status": "doing",
+  "status": "done",
   "owner": "p104-creative-slot",
   "priority": "p2",
   "deps": [
@@ -9,7 +9,11 @@
   ],
   "branch": "p104-creative-slot",
   "created": "2026-12-10T07:53:46+00:00",
-  "updated": "2026-12-10T09:02:22+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-10T09:42:18+00:00",
+  "detail": "创造槽0x39:BE Short+delimited Slot双源;9格per-conn状态+0x14回同步+api/give target=creative;0ad323a;856+115测试;纯内存断线清",
+  "files": [
+    "mc-protocol/play_creative_slot.rs",
+    "mc-network/drop_state/creative.rs",
+    "tests/give_creative_target.rs"
+  ]
 }

@@ -51,8 +51,8 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 ### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main` @ `86b34c0`（P94–P103 第一波全合，已提交；`origin/main` 停在 P74 `fe623fb`，P75 起 30+ 提交待 push）；
-`cargo test --workspace --exclude mc-server` + `cargo test -p mc-server` 全绿（合入 10 个任务后重跑；并行跑偶发 p27 flake，单跑即过）；
+**仓库状态**：`main` @ `fdc0ffb`（P94–P110 共 17 个任务全合，已提交；`origin/main` 停在 P74 `fe623fb`，P75 起 40+ 提交待 push）；
+`cargo test --workspace --exclude mc-server` **922 passed** + `cargo test -p mc-server` **140 passed**（17 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
 `cargo check --workspace --tests`、`scripts/check_budget.sh`（仅 mod.rs/crafting.rs 旧 WARN）、
 `node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
 任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
@@ -2835,12 +2835,35 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
 （依赖 p100 已合）；p107 载具、p108 村民交易、p109 敌对战斗（依赖 p102 已合）；
 p110 包级残留收尾。完成后同样逐个合并并跑全量回归。
 
+## 5.87 第二波缺口任务 P104–P110 合入（2026-12-10，7 个任务全绿）
+
+> 同样每任务独立 worktree + 分支，主线逐个 `git merge --no-ff` 解决 additive 冲突
+> （`config.rs`/`login.rs` 的函数块截断、`login_route/mod.rs` 多分支合并、
+> `mc-world/lib.rs` 导出去重、`mob.rs` 规格表与测试重建）。合入后
+> `cargo test --workspace --exclude mc-server` **922 passed** + `cargo test -p mc-server` **140 passed**，
+> 全绿；`check_budget.sh` 仍为基线 3 个 WARN，无新增。
+
+| 任务 | 提交 | 能力 / 口径 | 关键残留 |
+|---|---|---|---|
+| P104 创造槽 | `0ad323a` | C2S `0x39` = BE Short + delimited Slot（三方真值）；9 格 per-conn 状态、写后 0x14 单槽回同步、`/api/give?target=creative` | 纯内存断线清；S2C 过滤未知组件；仅 9 格快捷栏 |
+| P105 工具耐久 | `406cac0` | `max_damage` 从 26.3 `items.json` 生成（84 项），damage 组件扣减/单槽同步/耗尽清槽；START→STOP 时长速度门；`/api/tools` 增耐久 + `/api/repair` | 固定每挖扣 1、无破损音效；速度门槛为项目常量非 vanilla 精确 |
+| P106 附魔台 | `c7eb4929` | 菜单 13 + 附魔注册表 `registry_21.bin` 43 条（fortune13/protection28/silk34/unbreaking40）；2 槽 GUI、青金石+经验消耗、真附魔组件写入；真组件优先于旧连接级开关；`/api/enchant` | 无书架 power/3 槽候选；protection/unbreaking 仅展示；会话不落盘 |
+| P107 载具 | `3c5a4e1` | 船/矿车复用 mob 池（category=Vehicle），`SetPassengers 0x6D` + S2C `MoveVehicle 0x3A` + C2S `0x22/0x23` 双源；骑乘/下船/断线清/redb `entities`；`/api/vehicles` + `/api/vehicle-spawn` | 单乘客、无物理/浮力/轨道；S2C MoveVehicle 无 entity id，视者视觉缺口 |
+| P108 村民交易 | `de1503e` | `merchant_offers 0x35` / `select_trade 0x34` 三源；窗口 9/menu merchant=19；5 条简化报价 + 次数/库存 + SystemChat 失败反馈；`/api/trades` + `/api/trade-open` | 无 AI/职业/声望/补货/村民库存落盘；完整 NBT 组件载荷未验 |
+| P109 敌对战斗 | `b7b50f8` | `HurtAnimation 0x2B` / `DamageEvent 0x19` 双源；僵尸/骷髅/蜘蛛仇恨 AI（<16 格、1s 冷却）、玩家受伤 `SetHealth`、手持档位伤害、击退；`/api/mob-spawn?category=hostile` | 无视线遮挡/护甲抗性；AI 受 16 格锚点钳制；面板源码未重建 |
+| P110 包级残留 | `f5273af` | `ResetScore 0x50` + `Explode 0x24` 真包 + 天气渐变服务端展示（0x27 包序不变）；`/api/scoreboard/scores/reset` + `/api/effects/explode` | 复杂粒子 item/vibration/trail 双源 ID 冲突未做；Explode 无破坏列表；面板源码未重建 |
+
+**任务库最终状态**：80 done / 0 todo / 0 doing / **1 blocked**（`p32-broadcast-chat`，
+PlayerChat 签名链 + INITIALIZE_CHAT 密钥交换仍缺，P78 SystemChat 路径已解）。
+`docs/packet-map-777.md` §20/§21 记录全部新包真值；`HANDOFF.md` §5.86/§5.87 记录实现与残留。
+
+
 ## 8. Git 状态 / 提交注意
 
-- **P75 起未 push**：`main` @ `86b34c0`（第一波 10 任务全合；后续还有测试兼容修复提交）超前 `origin/main`（`fe623fb`）30+ 个提交；
+- **P75 起未 push**：`main` @ `fdc0ffb`（P94–P110 共 17 任务全合）超前 `origin/main`（`fe623fb`）40+ 个提交；
   下轮 push 前先确认 live 服无新 world 脏数据。不提交：
   `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
-- 当前分支 `main` @ `86b34c0`（P94–P103 第一波全合；全量 workspace + mc-server 全绿）；P19–P103 均已合入，历史提交见
+- 当前分支 `main` @ `fdc0ffb`（P94–P110 共 17 任务全合；922+140 测试全绿）；P19–P110 均已合入，历史提交见
   `git log` / `tasks/events.jsonl`；任务真相源是 `tasks/*.json` + `events.jsonl`（见 `tasks/README.md`）。
   近期关键提交：P84 `7ea6259`、P85 `f9b8b51`、P86 `2ebfa2c`、P87 `46c01f9`、P88 `6d71dd0`、P89 `dd457f8`、
   P90 `e496ab7`、P91 `a372e78`、P92 `be68ab1`、P93 `2ef5a9a`；更早 P70 `3c26889`、P75 `92b9e26`。
@@ -2854,3 +2877,4 @@ p110 包级残留收尾。完成后同样逐个合并并跑全量回归。
 - 不要提交：`scripts/check_budget.sh` 的纯行尾/文件 mode 变化、`Cargo.lock`（如无依赖变更）、`logs/`、`target/`、临时日志。
 - `HANDOFF.md`、`MEMORY.md` 按仓库习惯更新。
 - 旧的 `.gitignore` / `desk_log/conn.log` 删除是历史工作区噪声，已从 HEAD 恢复，不要误提交。
+

@@ -539,3 +539,22 @@ entity=对外 id（`player_visibility` 的 `next_player_entity_id`），item=真
 122 条（potion_contents=53 与既有 pin 一致）；P101 红石只改 blockstate（线 power 属性
 真实存在，可视衰减已做），无新包；P96 箱子菜单 `generic_9x3 = 2`（jar 注册序 +
 Pumpkin WindowType 双源），`block_entity_data 0x06` 因箱子 BlockEntityType id 无双源未发。
+
+### §21 第二波缺口任务（P104–P110）包表增补（2026-12-10）
+
+> 来源同为 Pumpkin 源码 + wiki 26.3 + 本地 `data/777/packets.json` 至少两方交叉；
+> ID 一律走生成表 `packet_id()`。实现见 HANDOFF §5.87。
+
+| 方向 | 包 | 777 ID | 本轮实现口径 |
+|---|---|---|---|
+| C2S | set_creative_mode_slot | `57 = 0x39` | P104：slot 2 字节大端 Short（i16，不是 VarInt）+ Slot 用 untrusted/delimited 形状（每条组件 `type VarInt + byte_len VarInt + bytes`）；截断/残字节整包拒，未知组件按 P100 `Raw` 透传。 |
+| S2C | set_passengers | `109 = 0x6D` | P107：载具 entity VarInt + 乘客 VarInt 前缀数组；上船/下船/断线清空都发。 |
+| S2C | move_vehicle | `58 = 0x3A` | P107：3×Double 位置 + Yaw/Pitch Float，**无速度字段、无 entity id**（三源核实；任务书旧描述已勘误）。 |
+| C2S | move_vehicle / paddle_boat | `34 / 35` = `0x22 / 0x23` | P107：3×Double + Yaw/Pitch Float + OnGround Boolean / 2×Boolean；严格校验后安全忽略，载具位置由玩家移动包驱动。 |
+| S2C | merchant_offers | `53 = 0x35` | P108：窗口 id + offers（买 1/买 2/可交易/uses/max_uses/XP/special_price/demand/price_multiplier + Trade Item = id VarInt + count VarInt + 组件数组）；uses/max_uses/xp/special_price/demand 为 i32 BE、倍率 f32 BE。 |
+| C2S | select_trade | `52 = 0x34` | P108：VarInt 选择序号；校验价格/次数后扣料给货，失败 SystemChat 反馈。 |
+| S2C | hurt_animation | `43 = 0x2B` | P109：entity VarInt + Yaw Float（wiki 26.3 + Pumpkin `CHurtAnimation`）。 |
+| S2C | damage_event | `25 = 0x19` | P109：entity + source type + cause + direct + Prefixed Optional(Double×3)；无死亡 bool（双源均无）；cause/direct 写 `id+1`，0=无。damage type id 28=mob_attack / 34=player_attack 取自 `registry_19.bin`。 |
+| S2C | reset_score | `80 = 0x50` | P110：String + Prefixed Optional String（None=清该玩家全部分数）；全服广播 + admin 删分端点。 |
+| S2C | explode | `36 = 0x24` | P110：f64×3 + f32 半径 + f32 knockback + IdOr 音 + 空粒子池 + play_sound；全服广播 + admin 触发；无破坏方块列表/逐玩家 knockback。 |
+| S2C | update_advancements 等 | — | P109 未新增；天气渐变仅服务端 state（0x27 二值 snap 不变），复杂粒子 item/vibration/trail 因双源 ID 冲突未实现（§20 之后仍列残留）。 |

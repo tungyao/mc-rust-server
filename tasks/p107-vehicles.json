@@ -1,7 +1,7 @@
 {
   "id": "p107-vehicles",
   "title": "C3载具:船/矿车实体+乘客移动",
-  "status": "doing",
+  "status": "done",
   "owner": "p107-vehicles",
   "priority": "p3",
   "deps": [
@@ -9,7 +9,10 @@
   ],
   "branch": "p107-vehicles",
   "created": "2026-12-10T07:53:46+00:00",
-  "updated": "2026-12-10T09:02:22+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-10T09:56:59+00:00",
+  "detail": "载具MVP:boat/minecart+SetPassengers0x6D/MoveVehicle0x3A/C2S0x22+0x23+骑乘/持久化+api/vehicles;3c5a4e1;857+117测试;无物理/多乘客",
+  "files": [
+    "mc-protocol/play_vehicle.rs",
+    "mc-network/vehicle_sync.rs"
+  ]
 }

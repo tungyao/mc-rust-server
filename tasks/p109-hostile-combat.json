@@ -1,7 +1,7 @@
 {
   "id": "p109-hostile-combat",
   "title": "C2二期:敌对生物AI+玩家战斗受伤",
-  "status": "doing",
+  "status": "done",
   "owner": "p109-hostile-combat",
   "priority": "p2",
   "deps": [
@@ -9,7 +9,11 @@
   ],
   "branch": "p109-hostile-combat",
   "created": "2026-12-10T07:53:46+00:00",
-  "updated": "2026-12-10T09:02:23+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-10T12:10:03+00:00",
+  "detail": "敌对战斗:HurtAnimation0x2B/DamageEvent0x19双源+僵尸骷髅蜘蛛仇恨AI+玩家受伤/反击/掉落+api/mob-spawn hostile;b7b50f8;858+115测试",
+  "files": [
+    "mc-protocol/play_combat.rs",
+    "mc-network/drop_state/hostile.rs",
+    "tests/hostile_combat_e2e.rs"
+  ]
 }

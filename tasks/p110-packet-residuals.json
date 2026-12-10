@@ -1,13 +1,16 @@
 {
   "id": "p110-packet-residuals",
   "title": "包级残留收尾:Explode 0x24+ResetScore 0x50+天气渐变+复杂粒子按需",
-  "status": "doing",
+  "status": "done",
   "owner": "p110-packet-residuals",
   "priority": "p3",
   "deps": [],
   "branch": "p110-packet-residuals",
   "created": "2026-12-10T07:53:46+00:00",
-  "updated": "2026-12-10T09:02:23+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-10T09:54:00+00:00",
+  "detail": "包级残留:ResetScore0x50+Explode0x24真包+天气渐变展示(0x27不变);复杂粒子data双源冲突未做;f5273af;855+117测试",
+  "files": [
+    "mc-protocol/play_reset_score.rs",
+    "play_explode.rs"
+  ]
 }
