@@ -4,6 +4,7 @@
 //!（`drop_sync` 连接侧直接锁），其余字段 `pub(super)`（仅 `drop_state`
 //! 子树内可见）；外部一律经既有 `pub` 方法访问，外部 API 零变更。
 
+use super::creative::CreativeSlotState;
 use super::sessions::{
     BrewSession, CampfireSession, ChestSession, Craft9Session, CropEntry, DragState, FurnaceSession,
     PlantEntry, SmithSession, StoneSession,
@@ -52,6 +53,8 @@ pub struct DropState {
     /// 物理只由 [`Self::physics_tick`] 的全服唯一 ticker 推进，known 集独立于物品）。
     pub mobs: Mutex<MobEntities>,
     pub(super) inventories: Mutex<HashMap<u64, PlayerInventory>>,
+    /// P104 创造快捷栏 9 格 per-conn 状态（纯内存，断线清；不落盘，见 creative.rs 头）。
+    pub(super) creative: Mutex<HashMap<u64, CreativeSlotState>>,
     /// P40 per-conn 生存状态（health/food/saturation）；与背包同锁外独立，
     /// 只在全服唯一 ticker 内推进（连接侧只发包/应用伤害结果）。
     pub(super) survival: Mutex<HashMap<u64, SurvivalState>>,
@@ -195,6 +198,7 @@ impl DropState {
             orbs: Mutex::new(XpOrbEntities::new()),
             mobs: Mutex::new(MobEntities::new()),
             inventories: Mutex::new(HashMap::new()),
+            creative: Mutex::new(HashMap::new()),
             survival: Mutex::new(HashMap::new()),
             hunger_ticks: AtomicU64::new(DEFAULT_HUNGER_TICKS),
             starvation_ticks: AtomicU64::new(DEFAULT_STARVATION_TICKS),

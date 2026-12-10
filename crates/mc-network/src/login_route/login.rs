@@ -113,6 +113,9 @@ pub struct PlayOptions {
     pub craft_session_persist: bool,
     /// P96 箱子容器（窗口 6/generic_9x3）开关：默认关闭，生产入口显式打开。
     pub chest_container: bool,
+    /// P104 创造槽 C2S 0x39（Short + delimited Slot）开关：库默认关，
+    /// 关时 0x39 仍安全忽略、包流不变；生产入口显式打开。
+    pub with_creative_slot: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -141,6 +144,7 @@ impl PlayOptions {
             stats: false,
             craft_session_persist: true,
             chest_container: false,
+            with_creative_slot: false,
             player_info: false,
             tab_list: false,
             player_team: false,
@@ -336,6 +340,12 @@ impl PlayOptions {
     /// P96：打开箱子容器（右键箱子开窗 6 + C2S 点击/关窗走共享格）；默认关闭。
     pub fn with_chest_container(mut self, enabled: bool) -> Self {
         self.chest_container = enabled;
+        self
+    }
+
+    /// P104：打开创造槽 0x39 解析（Short + delimited Slot → 9 格状态 + 单槽回同步）；默认关闭。
+    pub fn with_creative_slot(mut self, enabled: bool) -> Self {
+        self.with_creative_slot = enabled;
         self
     }
 

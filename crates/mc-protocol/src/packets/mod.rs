@@ -21,6 +21,7 @@ pub mod play_chunk;
 pub mod play_command_execute;
 pub mod play_commands;
 pub mod play_components;
+pub mod play_creative_slot; // P104：C2S 创造槽 0x39（Short + delimited Slot，双源见文件头）
 pub mod play_effects;
 pub mod play_entity;
 pub mod play_equipment;
@@ -103,6 +104,7 @@ pub use play_chunk::*;
 pub use play_command_execute::*;
 pub use play_commands::*;
 pub use play_components::*;
+pub use play_creative_slot::*;
 pub use play_effects::*;
 pub use play_entity::*;
 pub use play_equipment::*;

@@ -351,6 +351,9 @@ struct GiveReq {
     /// P29 新增：数字 id 直发（与 `item` 二选一，`item` 优先；旧字段不动）。
     item_id: Option<i32>,
     count: Option<i32>,
+    /// P104：`survival`（默认，旧行为）或 `creative`（写入 9 格创造快捷栏）。
+    #[serde(default)]
+    target: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -615,26 +618,45 @@ fn handle_give(state: &AdminState, body: &[u8]) -> AdminResponse {
         Ok(v) => v,
         Err(e) => return AdminResponse::err(400, e),
     };
-    // 计划 §5.3：背包锁内只做 `add_item`（结果带出）；落盘在锁外；
-    // 组包纯函数；最后 unicast。永不丢物品：写入+落盘先生效，投递失败只影响即时显示。
-    let leftover = match state.drops.with_inventory(conn, |inv| inv.add_item(item_id, count)) {
-        Some(l) => l,
-        None => return AdminResponse::err(400, format!("offline conn {conn}")),
-    };
-    state.drops.save_inventory(conn, &user);
-    let delivered = match mc_network::login_route::drop_sync::build_full_inventory_body(
-        &state.drops,
-        conn,
-    ) {
-        Some(body) => {
-            state.hub.unicast(conn, mc_protocol::packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body)
+    // P104：`target=creative` 写 9 格创造快捷栏（纯内存，S2C 单槽包 unicast）；
+    // 缺省/`survival` 完全走旧路径（add_item + 全量背包同步 + 落盘），旧响应不变。
+    let target = req.target.as_deref().unwrap_or("survival");
+    match target {
+        "creative" => {
+            let Some((index, delivered)) =
+                mc_network::give_creative(&state.drops, &state.hub, conn, item_id, count)
+            else {
+                return AdminResponse::err(400, format!("offline conn {conn}"));
+            };
+            AdminResponse::json(200, serde_json::json!({
+                "ok": true, "target": "creative", "slot": index,
+                "leftover": 0, "delivered": delivered,
+            }))
         }
-        None => false,
-    };
-    AdminResponse::json(
-        200,
-        serde_json::json!({"ok": true, "leftover": leftover, "delivered": delivered}),
-    )
+        "survival" => {
+            // 计划 §5.3：背包锁内只做 `add_item`（结果带出）；落盘在锁外；
+            // 组包纯函数；最后 unicast。永不丢物品：写入+落盘先生效，投递失败只影响即时显示。
+            let leftover = match state.drops.with_inventory(conn, |inv| inv.add_item(item_id, count)) {
+                Some(l) => l,
+                None => return AdminResponse::err(400, format!("offline conn {conn}")),
+            };
+            state.drops.save_inventory(conn, &user);
+            let delivered = match mc_network::login_route::drop_sync::build_full_inventory_body(
+                &state.drops,
+                conn,
+            ) {
+                Some(body) => {
+                    state.hub.unicast(conn, mc_protocol::packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body)
+                }
+                None => false,
+            };
+            AdminResponse::json(
+                200,
+                serde_json::json!({"ok": true, "leftover": leftover, "delivered": delivered}),
+            )
+        }
+        other => AdminResponse::err(400, format!("unknown target: {other} (expected survival|creative)")),
+    }
 }
 
 fn handle_inventory(state: &AdminState, query: &str) -> AdminResponse {
@@ -1573,6 +1595,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // P104 `/api/give?target=creative` 的端到端断言见 tests/give_creative_target.rs
+    //（admin.rs 已接近 2000 行预算，按 FILE_BUDGET 拆到独立测试文件）。
     #[test]
     fn give_reports_leftover_when_full_and_undelivered_when_gone() {
         let st = test_state();

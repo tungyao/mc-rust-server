@@ -205,6 +205,9 @@ fn main() {
         // P96：生产入口开启箱子容器（窗口 6/generic_9x3，27 槽按坐标共享 +
         // redb 落盘；库默认关保持既有 e2e 包流）。
         .with_chest_container(true)
+        // P104：生产入口开启创造槽 0x39 解析（Short + delimited Slot，9 格状态 +
+        // 写后单槽回同步；库默认关保持既有 e2e 包流）。
+        .with_creative_slot(true)
         // P47：生产入口开启挖掘进度 0x05 广播（旧 e2e 默认关闭，包流不变）。
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。

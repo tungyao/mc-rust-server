@@ -130,6 +130,9 @@ pub struct NetConfig {
     /// P96 箱子容器（窗口 6/generic_9x3）开关：库默认关保持旧 e2e 包流，
     /// 生产入口显式开；关闭时右键箱子回退现状（只 Ack、无 OpenScreen）。
     pub chest_container: bool,
+    /// P104 创造槽（0x39，Short + delimited Slot → 9 格 per-conn 状态 + 单槽回同步）开关；
+    /// 库默认 false 保持既有 e2e 包流，关时 0x39 仍安全忽略，生产入口显式打开。
+    pub with_creative_slot: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -181,6 +184,7 @@ impl Default for NetConfig {
             world_time: Arc::new(WorldTimeState::default()),
             craft_session_persist: true,
             chest_container: false,
+            with_creative_slot: false,
         }
     }
 }
@@ -237,6 +241,7 @@ impl NetConfig {
             world_time: Arc::new(WorldTimeState::default()),
             craft_session_persist: true,
             chest_container: false,
+            with_creative_slot: false,
         }
     }
 
@@ -494,6 +499,13 @@ impl NetConfig {
         self.chest_container = enabled;
         self
     }
+
+    /// P104：开启创造槽 0x39 解析（9 格 per-conn 状态 + 写后单槽回同步）。
+    /// 默认关闭保持既有包流逐字节不变；生产入口显式打开。
+    pub fn with_creative_slot(mut self, enabled: bool) -> Self {
+        self.with_creative_slot = enabled;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -523,10 +535,15 @@ mod tests {
         assert!(!cfg.command_execute, "P95 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.potion_effects, "P94 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.chest_container, "P96 chest GUI must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.with_creative_slot, "P104 creative slot must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
         assert!(
             NetConfig::default().with_chest_container(true).chest_container,
             "P96 chest container passthrough"
+        );
+        assert!(
+            NetConfig::default().with_creative_slot(true).with_creative_slot,
+            "P104 creative slot passthrough"
         );
     }
 

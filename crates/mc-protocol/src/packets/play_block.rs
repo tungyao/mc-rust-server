@@ -8,9 +8,11 @@
 //! - CB `block_update` 0x08：Position + blockstate VarInt（全局 palette ID）
 //! - CB `block_changed_ack` 0x04：Sequence VarInt（确认客户端预测，拒绝时先发 BlockUpdate 回滚）
 //!
-//! P17 只用以上包：创造风格即时破坏/放置；`Set Held Item`(0x36) 与
-//! `Set Creative Mode Slot`(0x39) 暂不解析（Slot 格式的 data component 需要
-//! 注册表驱动解码，误解析会错位整条 TCP 流），放置统一用服务端默认材料。
+//! P17 只用以上包：创造风格即时破坏/放置；`Set Held Item`(0x36) 按 Short 解析切手持；
+//! `Set Creative Mode Slot`(0x39) 在 P104 起由 `play_creative_slot` 按
+//! **Short + delimited Slot** 双源确认布局解析（仍受 NetConfig 开关控制，关时安全忽略），
+//! 早期“暂不解析”口径仅指 P18–P103；误解析会错位整条 TCP 流，故不猜字节。
+//! 放置统一用服务端默认材料。
 use crate::packets::codec::{
     encode_packet, read_bool, read_f32_be, read_i64_be, write_bool, write_f32_be, write_i64_be,
 };
@@ -38,7 +40,8 @@ pub const CLIENT_COMMAND_REQUEST_STATS: i32 = 1;
 pub const PLAY_CLICK_CONTAINER_C2S_ID: i32 = super::packet_id("serverbound.play", "container_click");
 /// C2S Set Held Item（切换手持槽位）包 ID（777 SB `0x36`）：P17 暂不解析，只忽略。
 pub const PLAY_SET_HELD_ITEM_C2S_ID: i32 = super::packet_id("serverbound.play", "set_carried_item");
-/// C2S Set Creative Mode Slot（创造模式点物品）包 ID（777 SB `0x39`）：P17 暂不解析，只忽略。
+/// C2S Set Creative Mode Slot（创造模式点物品）包 ID（777 SB `0x39`）：
+/// P104 起由 `play_creative_slot` 解析（Short + delimited Slot，双源见该模块头）。
 pub const PLAY_SET_CREATIVE_SLOT_C2S_ID: i32 = super::packet_id("serverbound.play", "set_creative_mode_slot");
 /// S2C Block Update（单方块变更）包 ID（777 CB `0x08`）。
 pub const PLAY_BLOCK_UPDATE_S2C_ID: i32 = super::packet_id("clientbound.play", "block_update");
