@@ -14,6 +14,7 @@ pub mod brewing;
 pub mod crops;
 pub mod drop_sync;
 pub mod login;
+pub mod potion_drink;
 pub mod survival_sync;
 pub mod view_sync;
 
@@ -1459,12 +1460,27 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             Ok((id, payload)) if id == packets::PLAY_USE_ITEM_C2S_ID => {
                 // 空手使用：无世界影响，只 ack 序列号让客户端预测对齐。
                 // P40：手持食物右键（对空使用）→ 权威扣 1 个 + 恢复饥饿/饱和 + SetHealth。
+                // P94：先行药水分支（开关开 + 手持 potion 本体且 holder 有效果时
+                // 扣 1 个 + 上效果/瞬时结算 + 单槽同步）；未命中再走进食路径逐字节不变。
                 match packets::UseItem::decode_body(&payload) {
                     Ok((act, _)) => {
                         if let Some(ds) = &opts.drops {
-                            if let Err(e) = survival_sync::eat_held(stream, opts, ds).await {
-                                debug!("play uuid={} eat sync failed ({e}), closing", profile.uuid);
-                                break;
+                            let drank = if opts.potion_effects {
+                                match potion_drink::drink_held(stream, opts, ds, act.hand).await {
+                                    Ok(drank) => drank,
+                                    Err(e) => {
+                                        debug!("play uuid={} drink sync failed ({e}), closing", profile.uuid);
+                                        break;
+                                    }
+                                }
+                            } else {
+                                false
+                            };
+                            if !drank {
+                                if let Err(e) = survival_sync::eat_held(stream, opts, ds).await {
+                                    debug!("play uuid={} eat sync failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
                             }
                         }
                         let mut ack = Vec::new();

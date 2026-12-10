@@ -11,6 +11,7 @@ pub mod crops;
 pub mod drops;
 pub mod fluid;
 pub mod load;
+pub mod potion_effects; // P94：药水 holder -> 状态效果映射 + 活跃效果纯状态
 pub mod survival;
 pub mod mutable;
 pub mod save;

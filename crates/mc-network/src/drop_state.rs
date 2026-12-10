@@ -20,6 +20,7 @@
 //! 玩法开关见 `gameplay`，会话落盘见 `session_persist`。
 
 mod gameplay;
+mod mob_effects;
 mod growth;
 mod inventory;
 mod session_persist;
@@ -32,6 +33,7 @@ mod tick;
 mod timer_io;
 
 pub use gameplay::{enchant_code, gamemode_code, stat_name};
+pub use mob_effects::AppliedEffect;
 pub use sessions::{
     BrewSession, CampfireSession, Craft9Session, DragState, FurnaceSession, SmithSession,
     StoneSession,

@@ -15,6 +15,7 @@ pub mod play_events;
 pub mod player_abilities;
 pub mod player_info;
 pub mod player_visibility;
+pub mod potion_effects;
 pub mod recipe_book;
 pub mod scoreboard;
 pub mod socket_ecs;
@@ -49,6 +50,10 @@ pub use play_events::PlayEvent;
 pub use player_abilities::{abilities_body, abilities_for_mode, apply_gamemode};
 pub use player_info::{announce_leave_info, gamemode_id, note_keepalive_sent, refresh_latency, send_join_player_info};
 pub use equipment::{broadcast_held_change, broadcast_inv_change, broadcast_single, send_join_equipment};
+pub use potion_effects::{
+    apply_and_notify, clear_and_notify, MobEffectOpError, MOB_EFFECT_AMPLIFIER_MAX,
+    MOB_EFFECT_DURATION_MAX,
+};
 pub use recipe_book::{join_recipe_book_packet_order, recipe_book_add_body, recipe_book_add_entries, recipe_book_settings_body, update_recipes_body, update_recipes_entries, RECIPE_BOOK_ENTRY_COUNT, UPDATE_RECIPES_CATEGORY_DISTRIBUTION, UPDATE_RECIPES_ENTRY_COUNT};
 pub use player_visibility::{next_player_entity_id, FIRST_PLAYER_ENTITY_ID};
 pub use socket_ecs::{handoff_to_ecs, AcceptedSocket, EcsSocket, SocketEcsRuntime, SocketMode};
@@ -119,6 +124,8 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
         );
         // P54 A8：会话落盘开关（默认开；legacy 无 store 时为空操作）。
         drops.set_craft_session_persist(config.craft_session_persist);
+        // P94：药水效果开关注入唯一 ticker（库默认关；关时 ticker 不推进、饮用不生效）。
+        drops.set_potion_effects(config.potion_effects);
         // P22 生长广播/缓存失效：hub 与 cache 齐备时注入 DropState，生长变更才能
         // fan-out 到视距内连接并使 chunk 缓存失效；缺谁都不影响落子本身。
         if let Some(hub) = &config.hub {
