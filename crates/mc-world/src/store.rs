@@ -49,6 +49,11 @@ const STATS: TableDefinition<&str, u64> = TableDefinition::new("stats");
 /// key = `craft9|<uuid>|<x>,<y>,<z>`；旧库缺表按空处理，不递增 SCHEMA_VERSION
 /// （与 P53 `stats` 表同样只增不删，v4 存档/stats 布局逐字节不变）。
 const BLOCK_ENTITIES: TableDefinition<&str, &[u8]> = TableDefinition::new("block_entities");
+/// P103：per-player 成就进度表（独立于 `players` 记录，不改其 v1–v4 布局）。
+/// key = 身份（稳定 UUID 主键 / 用户名镜像键，与 `stats` 表同口径），
+/// value = 编码条目（见 `encode_advancements`）；旧库缺表视为空，
+/// 不递增 SCHEMA_VERSION（与 P53 `stats` / P54 `block_entities` 同先例）。
+const ADVANCEMENTS: TableDefinition<&str, &[u8]> = TableDefinition::new("advancements");
 
 /// stat_id 是本服内部口径（不占用客户端 stat 注册表，也不发包）。
 pub mod stat_id {
@@ -162,6 +167,7 @@ pub struct TimerRecord {
 }
 
 mod p54;
+mod p103;
 pub use p54::{
     brew_session_key, campfire_state_key, craft_container_key, furnace_session_key, smith_session_key,
     stone_session_key, CraftSnapshot,
@@ -587,6 +593,7 @@ impl WorldStore {
             let _ = tx.open_table(TIMERS)?;
             let _ = tx.open_table(STATS)?;
             let _ = tx.open_table(BLOCK_ENTITIES)?;
+            let _ = tx.open_table(ADVANCEMENTS)?;
             let v = SCHEMA_VERSION.to_be_bytes();
             meta_put(&tx, META_SCHEMA, v.as_slice())?;
             let s = seed.to_be_bytes();

@@ -62,3 +62,14 @@ done
 
 然后用与上述精简规则相同的脚本覆盖 `data/777/*.json`，`cargo build` 会自动重跑 codegen
 （`build.rs` 已对 `data/` 目录声明 `rerun-if-changed`）。
+
+## P103 advancements.json（成就定义，非上游原文件）
+
+`full/advancements.json`（1866 条）由 Pumpkin 生成表
+`crates/pumpkin-data/src/generated/advancement.rs`（master 只读参照）逐条提取，
+字段口径与生成规则见 `scripts/gen_advancements.py` 文件头；本机无 26.3.jar，
+故未从客户端 jar 直接提取 datapack JSON。条件只保留 kind + 关键参数
+（inventorychanged 全部谓词 / placed_block 的 block·item / recipe 类 arg），
+其余条件只记 variant 名（服务端不评估）。重新生成/校验：
+`python3 scripts/gen_advancements.py [--check]`（读本文件 + items/tags_item，
+写 `crates/mc-network/src/advancements_data.rs`）。

@@ -1,5 +1,7 @@
 //! mc-network: tokio 监听 + 包收发，只兼容26.3/777
 //! 模块上限200行：config/framing/handshake_route/status_route/login_route
+pub mod advancements;
+pub mod advancements_data;
 pub mod broadcast;
 pub mod chunk_cache;
 pub mod chunk_view;

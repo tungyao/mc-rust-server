@@ -19,6 +19,7 @@
 //! 背包/身份见 `inventory`，计时认领见 `timer_io`，生存见 `survival`，
 //! 玩法开关见 `gameplay`，会话落盘见 `session_persist`。
 
+mod advancements;
 mod gameplay;
 mod growth;
 mod inventory;

@@ -177,6 +177,8 @@ fn main() {
         .with_player_abilities(true)
         // P83：生产入口开启配方书（Join 直补 Settings 全关 + Add 全量 1185；旧 e2e 默认关闭）。
         .with_recipe_book(true)
+        // P103：生产入口开启成就同步（0x85 Join 全量定义+进度；旧 e2e 默认关闭）。
+        .with_advancements(true)
         // P87：生产入口开启命令声明（Join 直补 Commands 0x10；旧 e2e 默认关闭）。
         .with_commands(true)
         // P88：生产入口开启音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音；

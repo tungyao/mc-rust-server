@@ -656,6 +656,10 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
         }
         send_full_inventory(stream, opts, drops).await?;
         drops.save_inventory(opts.conn_id, conn_user);
+        // P103：拾取入包后评估 inventory_changed（如圆石→mine_stone）。
+        if opts.advancements {
+            crate::advancements::notify_inventory(&opts.hub, drops, opts.conn_id);
+        }
     }
     // P31 拾取经验球：delay 到期 + 距离 <1.5 → TakeItem(count=1，wiki 777 口径)
     // + Remove + 累加 XP + SetExperience + 刷盘。与物品拾取同一把 orbs 锁先到先得。

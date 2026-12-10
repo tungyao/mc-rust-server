@@ -140,6 +140,11 @@ pub struct DropState {
     pub(super) pending_settings: Mutex<HashMap<u64, (u8, u8)>>,
     /// legacy（无 redb）模式的内存统计兜底；redb 模式真相源是 `stats` 表。
     pub(super) stats_mem: Mutex<HashMap<(String, u32, u32), u64>>,
+    /// P103 成就进度内存镜像（身份键：UUID 主键 + 用户名镜像）；
+    /// redb 模式真相源是 `advancements` 表，legacy 模式仅进程内保留。
+    pub(super) advancement_mem: Mutex<
+        HashMap<String, std::collections::BTreeMap<String, std::collections::BTreeMap<String, i64>>>,
+    >,
 }
 
 impl DropState {
@@ -209,6 +214,7 @@ impl DropState {
             orb_synced: Mutex::new(HashMap::new()),
             pending_settings: Mutex::new(HashMap::new()),
             stats_mem: Mutex::new(HashMap::new()),
+            advancement_mem: Mutex::new(HashMap::new()),
         };
         if let Some(store) = &me.store {
             match store.timers() {
