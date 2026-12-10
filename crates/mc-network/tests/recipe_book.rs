@@ -228,8 +228,8 @@ async fn place_recipe_fills_2x2_and_result_slot_settles() {
             let (c, used) = packets::SetContainerContent::decode_body(&payload).unwrap();
             assert_eq!(used, payload.len());
             if c.window_id == 0
-                && c.slots[0] == (packets::Slot { item_id: button.0, count: button.1, potion: None })
-                && c.slots[1] == (packets::Slot { item_id: stone, count: 1, potion: None })
+                && c.slots[0] == (packets::Slot { item_id: button.0, count: button.1, potion: None, components: Vec::new(), removed: Vec::new() })
+                && c.slots[1] == (packets::Slot { item_id: stone, count: 1, potion: None, components: Vec::new(), removed: Vec::new() })
             {
                 settled = Some(c);
                 break;
@@ -237,7 +237,7 @@ async fn place_recipe_fills_2x2_and_result_slot_settles() {
         }
     }
     let c = settled.expect("place_recipe must settle a filled window-0 content");
-    assert_eq!(c.slots[36], packets::Slot { item_id: stone, count: 63, potion: None }, "one stone moved into the grid");
+    assert_eq!(c.slots[36], packets::Slot { item_id: stone, count: 63, potion: None, components: Vec::new(), removed: Vec::new() }, "one stone moved into the grid");
     assert_eq!(c.slots[2], packets::Slot::empty());
     assert_eq!(c.slots[3], packets::Slot::empty());
     assert_eq!(c.slots[4], packets::Slot::empty());
@@ -290,7 +290,7 @@ async fn place_recipe_without_materials_ghosts_first() {
     for i in 1..=4 {
         assert_eq!(c.slots[i], packets::Slot::empty(), "grid slot {i} stays empty on ghost");
     }
-    assert_eq!(c.slots[36], packets::Slot { item_id: stone, count: 64, potion: None }, "backpack untouched by ghost");
+    assert_eq!(c.slots[36], packets::Slot { item_id: stone, count: 64, potion: None, components: Vec::new(), removed: Vec::new() }, "backpack untouched by ghost");
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }

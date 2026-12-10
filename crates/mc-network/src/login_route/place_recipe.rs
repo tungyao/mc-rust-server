@@ -382,7 +382,7 @@ mod tests {
         let table = crafting::RECIPES.iter().find(|r| r.name == "crafting_table").unwrap().result;
         assert_eq!(
             c.slots[mc_world::crafting::CRAFT9_RESULT_SLOT as usize],
-            mc_protocol::packets::Slot { item_id: table.0, count: table.1, potion: None }
+            mc_protocol::packets::Slot { item_id: table.0, count: table.1, potion: None, components: Vec::new(), removed: Vec::new() }
         );
         cleanup(&ds);
     }
@@ -466,7 +466,7 @@ mod tests {
         let stick = crafting::RECIPES.iter().find(|r| r.name == "stick").unwrap().result;
         assert_eq!(
             inv.craft_result_protocol_slot(),
-            mc_protocol::packets::Slot { item_id: stick.0, count: stick.1, potion: None }
+            mc_protocol::packets::Slot { item_id: stick.0, count: stick.1, potion: None, components: Vec::new(), removed: Vec::new() }
         );
         cleanup(&ds);
     }
