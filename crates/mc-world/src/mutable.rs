@@ -169,6 +169,10 @@ pub struct MutableWorld {
     /// `None` = 旧稀疏档模式（`save_to_dir`）；`Some` = redb 生产模式。
     /// `new()` 保持 `None`，旧测试/旧调用方行为逐字节不变。
     store: Option<Arc<WorldStore>>,
+    /// P101 红石派生可见态缓存（pos → 派生 blockstate）：不落盘、不进 journal，
+    /// 只在 `generate_chunk` 编码时叠加到原始 override 之上（见 `redstone` 模块头）。
+    /// 独立小锁：提交时只短持本锁、绝不在持锁期间调用 `get`/`set`（锁序见 redstone 集成）。
+    derived: RwLock<HashMap<(i32, i32, i32), u16>>,
 }
 
 /// 基底 chunk 缓存上限（块）。单块约 200KB（24 节），64 块约 13MB 封顶；
@@ -189,6 +193,7 @@ impl MutableWorld {
             inner: RwLock::new(Inner::default()),
             base_cache: Mutex::new(HashMap::new()),
             store: None,
+            derived: RwLock::new(HashMap::new()),
         }
     }
 
@@ -338,6 +343,36 @@ impl MutableWorld {
         chunk.sections[section][local_y * 256 + lz * 16 + lx]
     }
 
+    /// P101：派生可见态（红石线功率/灯 lit/门 open 等内存派生）优先，否则原始态。
+    /// 挖掘/放置判定与掉落仍走 `get`（原始态），本函数供区块编码等价读与诊断/测试。
+    pub fn visible_block(&self, x: i32, y: i32, z: i32) -> u16 {
+        if let Some(id) = self.derived_get((x, y, z)) {
+            return id;
+        }
+        self.get(x, y, z)
+    }
+
+    pub(crate) fn derived_get(&self, pos: (i32, i32, i32)) -> Option<u16> {
+        self.derived.read().unwrap_or_else(|p| p.into_inner()).get(&pos).copied()
+    }
+
+    pub(crate) fn set_derived_block(&self, pos: (i32, i32, i32), id: Option<u16>) {
+        let mut map = self.derived.write().unwrap_or_else(|p| p.into_inner());
+        match id {
+            Some(id) => {
+                map.insert(pos, id);
+            }
+            None => {
+                map.remove(&pos);
+            }
+        }
+    }
+
+    /// 原始 override 全量快照（红石重算种子/后台计数用）。
+    pub(crate) fn overrides_snapshot(&self) -> Vec<((i32, i32, i32), u16)> {
+        self.lock_read().overrides.iter().map(|(&k, &v)| (k, v)).collect()
+    }
+
     /// 写方块：返回旧值；y 越界时 no-op（返回空气）。
     /// 与基底相同的值会删除 override 条目（保持稀疏）；所在 chunk 记 dirty。
     pub fn set(&self, x: i32, y: i32, z: i32, id: u16) -> u16 {
@@ -376,6 +411,12 @@ impl MutableWorld {
             });
         }
         inner.dirty.insert(chunk_of_block(x, z));
+        // P101：原始写入使该格旧派生态失效（生长/覆盖/活塞搬运同样经此路径；
+        // 红石重算随后按新原始态重新提交）。锁序与 generate_chunk 一致（inner→derived）。
+        self.derived
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&(x, y, z));
         old
     }
 
@@ -420,6 +461,11 @@ impl MutableWorld {
             });
         }
         inner.dirty.insert(chunk_of_block(x, z));
+        // P101：同 set_with_context——原始写入使该格旧派生态失效。
+        self.derived
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&(x, y, z));
         Some(old)
     }
 
@@ -497,6 +543,26 @@ impl MutableWorld {
             let local_y = ((y - MIN_Y) & 15) as usize;
             chunk.sections[section][local_y * 256 + lz as usize * 16 + lx as usize] = *id;
             touched[lz as usize * 16 + lx as usize] = true;
+        }
+        // P101：叠加红石派生可见态（同格 blockstate 切换，不改变非空气列顶，故不置 touched）。
+        {
+            let derived = self.derived.read().unwrap_or_else(|p| p.into_inner());
+            for ((x, y, z), id) in derived.iter() {
+                let lx = *x - base_x;
+                let lz = *z - base_z;
+                if !(0..16).contains(&lx) || !(0..16).contains(&lz) {
+                    continue;
+                }
+                if !(MIN_Y..=WORLD_TOP_Y).contains(y) {
+                    continue;
+                }
+                let section = ((*y - MIN_Y) >> 4) as usize;
+                if section >= chunk.sections.len() {
+                    continue;
+                }
+                let local_y = ((*y - MIN_Y) & 15) as usize;
+                chunk.sections[section][local_y * 256 + lz as usize * 16 + lx as usize] = *id;
+            }
         }
         drop(inner);
         for (col, hit) in touched.iter().enumerate() {

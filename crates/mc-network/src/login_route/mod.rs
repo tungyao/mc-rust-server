@@ -900,6 +900,21 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 }
                             }
                         }
+                        // P101：右键已存在拉杆 → 翻转 powered（开关开时优先于放置/种植，
+                        // 不扣手持；重算灯门在 apply_block_outcome 钩子里）。
+                        if opts.redstone {
+                            match block_edit::handle_lever_use(
+                                stream, addr, profile, opts, cache, &act,
+                                eye_of(last_pos), view.center(), view.radius(),
+                            ).await {
+                                Ok(true) => continue,
+                                Ok(false) => {}
+                                Err(e) => {
+                                    debug!("play uuid={} lever use failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                            }
+                        }
                         // P27：手持骨粉右键小麦/树苗本身 → 催熟（专属路径，不走种植/放置）。
                         // 小麦推进 1~2 阶段扣 1；树苗直接长成扣 1；成熟/非作物不扣。
                         let held_bonemeal: bool = opts

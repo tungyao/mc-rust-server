@@ -96,6 +96,8 @@ pub struct NetConfig {
     pub potion_effects: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
+    /// P101 红石信号 MVP 开关；库默认 false（红石方块仍可放挖、灯门无响应），生产入口显式打开。
+    pub redstone: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
     pub socket_mode: SocketMode,
     /// ECS 模式下的 accept 交接通道；由 `SocketEcsRuntime::incoming_sender()` 注入。
@@ -155,6 +157,7 @@ impl Default for NetConfig {
             equipment: false,
             potion_effects: false,
             tool_rules: false,
+            redstone: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
             xp_merge: false,
@@ -207,6 +210,7 @@ impl NetConfig {
             equipment: false,
             potion_effects: false,
             tool_rules: false,
+            redstone: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
             xp_merge: false,
@@ -385,6 +389,12 @@ impl NetConfig {
         self
     }
 
+    /// P101：开启红石信号 MVP（编辑路径同步重算 + 拉杆右键）；默认关闭保持旧包流。
+    pub fn with_redstone(mut self, enabled: bool) -> Self {
+        self.redstone = enabled;
+        self
+    }
+
     /// P52：启动期锁定 socket 归属；不做运行时热切（Ack 生产者必须唯一）。
     pub fn with_socket_mode(mut self, mode: SocketMode) -> Self {
         self.socket_mode = mode;
@@ -558,12 +568,14 @@ mod tests {
     fn p53_feature_switches_are_opt_in() {
         let base = NetConfig::default();
         assert!(!base.xp_merge && !base.hunger_detail && !base.settings_persist && !base.stats);
+        assert!(!base.redstone, "P101 redstone must be opt-in (library default off)");
         let cfg = NetConfig::default()
             .with_xp_merge(true)
             .with_hunger_detail(true)
             .with_settings_persist(true)
+            .with_redstone(true)
             .with_stats(true);
-        assert!(cfg.xp_merge && cfg.hunger_detail && cfg.settings_persist && cfg.stats);
+        assert!(cfg.xp_merge && cfg.hunger_detail && cfg.settings_persist && cfg.stats && cfg.redstone);
         assert_eq!(XP_ATTRACT_RADIUS, 7.25);
         assert_eq!(XP_MERGE_MAX_ORBS, 16);
         assert_eq!(EXHAUSTION_THRESHOLD, 4.0);

@@ -14,6 +14,7 @@ pub mod load;
 pub mod potion_effects; // P94：药水 holder -> 状态效果映射 + 活跃效果纯状态
 pub mod survival;
 pub mod mutable;
+pub mod redstone; // P101：红石信号 MVP（纯逻辑 + MutableWorld 派生 overlay）
 pub mod save;
 pub mod store; // P36：redb 自有世界存储原型（不接入生产路径，不做 Anvil）
 pub mod worldgen;

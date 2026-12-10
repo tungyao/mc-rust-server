@@ -9,8 +9,8 @@
 //!（作物方块同名但小麦物品不可手放、也不是食物；吃/种路径不受影响）。
 //! 其余同名对（含支撑物如火把/梯子、双格门/床、蛋糕）按简化口径直接放置
 //! default_state，不做支撑/多格校验——挖掉同名返还，不断链，不凭空销毁。
-//! 名字对不上原版的（红石粉→线、线→绊线、种子→作物）保持旧行为（只 ack），
-//! 与本模块无关，改动模式见 HANDOFF。
+//! 例外（P101）：红石粉 `minecraft:redstone` 无同名方块，但原版放出红石线，
+//! 特配此一对（见下两函数显式臂）。其余名字对不上的（绊线钩等）保持旧行为只 ack。
 //!
 //! 性能：`ITEMS`（1658）× `block_id` 线性查表只在首次使用时建一次（OnceLock）。
 
@@ -36,15 +36,25 @@ fn table() -> &'static HashMap<i32, u16> {
     })
 }
 
+/// P101：红石粉物品（编译期查生成表）。
+const ITEM_REDSTONE_DUST: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:redstone") as i32;
+
 /// 手持物品 → 可放置方块 default_state（同名口径；`drops::block_for_item` 的
-/// 手写特例优先命中，本函数只接未知物品）。
+/// 手写特例优先命中，本函数只接未知物品）。P101 例外：红石粉 → 红石线默认态。
 pub(crate) fn block_state_for_item(item_id: i32) -> Option<u16> {
+    if item_id == ITEM_REDSTONE_DUST {
+        return Some(crate::redstone::REDSTONE_WIRE_DEFAULT_ID);
+    }
     table().get(&item_id).copied()
 }
 
 /// 方块 → 同名掉落物品（`drops_for_block` 默认臂；crops/特殊臂优先命中）。
 /// 非默认态查不到名时返回 None（行为与旧默认臂一致：不掉）。
 pub(crate) fn item_for_block_state(block_id: u16) -> Option<i32> {
+    // P101：红石线任意状态挖掉返还红石粉（无同名物品，不能走通用反查）。
+    if crate::redstone::is_redstone_wire(block_id) {
+        return Some(ITEM_REDSTONE_DUST);
+    }
     let name = mc_registry::block_name(block_id as u32)?;
     if DENY_ITEMS.contains(&name) {
         return None;
@@ -80,8 +90,13 @@ mod tests {
         assert_eq!(block_state_for_item(0), None);
         assert_eq!(block_state_for_item(crate::drops::ITEM_WHEAT), None);
         // 名字对不上的保持 None（旧行为：只 ack）。
+        // P101 例外：红石粉 → 红石线默认态（唯一特配）。
         assert_eq!(block_state_for_item(crate::drops::ITEM_STICK), None);
         assert_eq!(block_state_for_item(crate::drops::ITEM_COAL), None);
+        assert_eq!(
+            block_state_for_item(crate::registry_id(mc_registry::ITEMS, "minecraft:redstone") as i32),
+            Some(crate::redstone::REDSTONE_WIRE_DEFAULT_ID)
+        );
     }
 
     #[test]
@@ -93,5 +108,11 @@ mod tests {
         // 空气/水没有同名物品（空气还被拒绝表挡掉）。
         assert_eq!(item_for_block_state(crate::AIR_BLOCK_ID), None);
         assert_eq!(item_for_block_state(crate::WATER_BLOCK_ID), None);
+        // P101：线任意状态返还红石粉；默认态可放置判定随之成立。
+        assert_eq!(
+            item_for_block_state(crate::redstone::REDSTONE_WIRE_DEFAULT_ID),
+            Some(crate::registry_id(mc_registry::ITEMS, "minecraft:redstone") as i32)
+        );
+        assert!(is_block_item(crate::redstone::REDSTONE_WIRE_DEFAULT_ID));
     }
 }

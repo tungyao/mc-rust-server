@@ -72,6 +72,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 sound_particles: config.sound_particles,
                 equipment: config.equipment,
                 potion_effects: config.potion_effects,
+                redstone: config.redstone,
             };
             handle_login_with_options(stream, addr, &tx, opts).await?;
         }

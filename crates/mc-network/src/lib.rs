@@ -148,6 +148,14 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
             debug!("global drop physics ticker already running");
         }
     }
+    // P101 红石：派生状态不落盘，启动期按持久化原始 override 全量重算一次（编辑路径
+    // 后续同步增量重算，不走 ticker）。开关关时跳过（灯门保持原始态、无响应）。
+    if config.redstone {
+        if let Some(world) = &config.mutable_world {
+            let effects = world.recompute_redstone_all();
+            debug!("redstone derived state recomputed on startup: {} visible changes", effects.len());
+        }
+    }
     // P46 流体：全服唯一 50ms ticker，仅 V2 世界启动（V1 逐字节冻结）。
     // 与掉落 ticker 一样只启动一次，不随连接数增加；缺 fluid/hub 时仍不启动。
     if let (Some(fluid), Some(world)) = (&config.fluid, &config.mutable_world) {
