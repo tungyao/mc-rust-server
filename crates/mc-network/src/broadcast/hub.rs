@@ -138,6 +138,9 @@ impl BroadcastHub {
                     uuid,
                     addr,
                     since: Instant::now(),
+                    keepalive_sent: None,
+                    latency_ms: None,
+                    hat: false,
                 },
             );
     }
@@ -159,6 +162,8 @@ impl BroadcastHub {
                 radius: c.radius,
                 gamemode: c.gamemode,
                 online_secs: now.duration_since(c.since).as_secs(),
+                latency_ms: c.latency_ms.unwrap_or(0),
+                hat: c.hat,
             })
             .collect()
     }
@@ -238,5 +243,41 @@ impl BroadcastHub {
             .get(&conn_id)
             .map(|c| c.gamemode)
             .unwrap_or_default()
+    }
+
+    /// P99：记一次 KeepAlive 发送（seq 不动，只记发送时刻供回显测 RTT）。
+    /// 连接未注册（Join 序列里 hub 尚未登记）时无操作，调用方在注册后补记首跳。
+    pub fn note_keepalive_sent(&self, conn_id: u64, seq: i64, at: Instant) {
+        if let Some(c) = self.conns.write().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id) {
+            c.keepalive_sent = Some((seq, at));
+        }
+    }
+
+    /// P99：收到 KeepAlive 回显后测 RTT 并 EMA 平滑存入快照（见 `player_info`）。
+    /// 序号与最近发送不一致（迟到/重复回显）时不更新、只返回当前平滑值；
+    /// 从未测得时返回 0（快照口径：首次回显前发 0）。返回当前 Tab 延迟毫秒。
+    pub fn note_keepalive_echo(&self, conn_id: u64, echo: i64, at: Instant) -> i32 {
+        let mut guard = self.conns.write().unwrap_or_else(|p| p.into_inner());
+        let Some(c) = guard.get_mut(&conn_id) else { return 0 };
+        if let Some((seq, sent)) = c.keepalive_sent {
+            if seq == echo {
+                let sample = crate::player_info::rtt_ms(sent, at);
+                let smoothed = crate::player_info::smoothed_latency_ms(c.latency_ms, sample);
+                c.latency_ms = Some(smoothed);
+                c.keepalive_sent = None;
+                return smoothed;
+            }
+        }
+        c.latency_ms.unwrap_or(0)
+    }
+
+    /// P99：设置头槽穿戴标记（Join 时按背包 5 快照；离线返回 false）。
+    pub fn set_hat(&self, conn_id: u64, hat: bool) -> bool {
+        if let Some(c) = self.conns.write().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id) {
+            c.hat = hat;
+            true
+        } else {
+            false
+        }
     }
 }

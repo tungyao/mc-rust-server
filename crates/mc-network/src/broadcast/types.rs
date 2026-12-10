@@ -69,6 +69,12 @@ pub(super) struct HubConn {
     pub(super) addr: String,
     /// P25 管理面板：注册时刻（`snapshot` 由此算在线时长）。
     pub(super) since: Instant,
+    /// P99：最近一次 KeepAlive 发送的 (seq, 时刻)；回显序号匹配才测 RTT，未测为 None。
+    pub(super) keepalive_sent: Option<(i64, Instant)>,
+    /// P99：EMA 平滑后的 Tab 延迟（毫秒）；首次回显前为 None（快照报 0）。
+    pub(super) latency_ms: Option<i32>,
+    /// P99：头槽（背包 5）是否穿戴，Join 时快照一次（见 `player_info` 模块头）。
+    pub(super) hat: bool,
 }
 
 /// P25 管理面板在线条目（`snapshot` 快照的一行；`pos` 为 hub 记录的最近位置）。
@@ -85,6 +91,10 @@ pub struct OnlineEntry {
     pub gamemode: GameMode,
     /// 注册至今的秒数（快照时刻计算）。
     pub online_secs: u64,
+    /// P99：EMA 平滑延迟毫秒（首次 KeepAlive 回显前为 0）。
+    pub latency_ms: i32,
+    /// P99：Join 快照的头槽穿戴标记（背包 5 非空为 true）。
+    pub hat: bool,
 }
 
 /// P25 管理面板踢人信号：不是真实包 ID（真实包 ID 均为非负 varint），

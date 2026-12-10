@@ -439,6 +439,12 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 break;
             }
             last_keepalive = Instant::now();
+            // P99：记本次发送时刻（序号语义不动），回显时测真 RTT 刷 Tab 延迟。
+            if opts.player_info {
+                if let Some(hub) = &opts.hub {
+                    crate::player_info::note_keepalive_sent(hub, opts.conn_id, seq, last_keepalive);
+                }
+            }
             debug!("play keepalive send uuid={} seq={seq}", profile.uuid);
         }
         match next {
@@ -449,10 +455,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         info!("play keepalive echo uuid={} name={} id={echo}", profile.uuid, profile.username);
                         // ECS 用它刷新 PlayerKeepAlive.last_seen；在线数仍只在 ECS 删除点减。
                         emit_play_event(&opts.events, PlayEvent::KeepAlive { addr, conn_id: opts.conn_id });
-                        // P81：心跳刷新 Tab 延迟（固定值，真 RTT 后续接；开关默认关）。
+                        // P81/P99：心跳刷新 Tab 延迟（真 RTT 平滑值；开关默认关）。
                         if opts.player_info {
                             if let Some(hub) = &opts.hub {
-                                crate::player_info::refresh_latency(hub, profile.uuid);
+                                crate::player_info::refresh_latency(hub, opts.conn_id, profile.uuid, echo, Instant::now());
                             }
                         }
                     }
@@ -2203,6 +2209,12 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                     break;
                 }
                 last_keepalive = Instant::now();
+                // P99：同首跳口径记重发时刻（15s 超时踢出路径不变）。
+                if opts.player_info {
+                    if let Some(hub) = &opts.hub {
+                        crate::player_info::note_keepalive_sent(hub, opts.conn_id, seq, last_keepalive);
+                    }
+                }
             }
             Err(e) => {
                 debug!("play uuid={} closed ({e})", profile.uuid);
