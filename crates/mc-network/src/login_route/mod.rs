@@ -12,6 +12,7 @@ pub mod brewing;
 pub mod craft9;
 pub mod crops;
 pub mod drop_sync;
+pub mod enchanting; // P106：附魔台窗口 13（2 输入 + 结果，带组件）
 pub mod furnace;
 pub mod login;
 pub mod merchant; // P108：村民交易窗口 9（右键开窗 + select_trade 结算）
@@ -207,6 +208,32 @@ async fn open_smithing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
         y,
         z,
         mc_protocol::packets::SMITHING_MENU_TYPE_ID,
+    ) else {
+        return Ok(false);
+    };
+    for pkt in packets_to_send {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(true)
+}
+
+/// P106：右键附魔台方块 -> 打开窗口 13（menu=13），同序 0x3c + 0x12。
+/// 开关 `opts.enchant_table` 关闭时完全不发（回退现状只 Ack）。
+async fn open_enchant_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> io::Result<bool> {
+    let Some(packets_to_send) = enchanting::open_enchant_gui(
+        ds,
+        opts.conn_id,
+        x,
+        y,
+        z,
+        mc_protocol::packets::ENCHANTMENT_MENU_TYPE_ID,
     ) else {
         return Ok(false);
     };
@@ -874,13 +901,25 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     drops: Vec::new(),
                                 })
                             } else {
-                                // P47：手持镐档位 + 连接级附魔开关参与权威掉落判定；
-                                // 无 drops（旧入口）时退化为徒手无附魔，旧包流不变。
+                                // P47/P106：手持镐档位 + 真附魔组件参与权威掉落判定；
+                                // 真组件（fortune/silk_touch）优先，未带已实现附魔时才回退
+                                // 连接级调试开关（`/api/tool-enchant`）；旧开关不再覆盖真组件。
                                 let enchant = if opts.tool_rules {
-                                    opts.drops
-                                        .as_ref()
-                                        .map(|ds| ds.tool_enchant(opts.conn_id))
-                                        .unwrap_or_default()
+                                    let from_item = opts.drops.as_ref().and_then(|ds| {
+                                        ds.with_inventory(opts.conn_id, |inv| {
+                                            inv.held_with_components().and_then(|stack| {
+                                                mc_world::enchanting::tool_enchant_from_components(
+                                                    &stack.components,
+                                                )
+                                            })
+                                        })
+                                    }).flatten();
+                                    from_item.unwrap_or_else(|| {
+                                        opts.drops
+                                            .as_ref()
+                                            .map(|ds| ds.tool_enchant(opts.conn_id))
+                                            .unwrap_or_default()
+                                    })
                                 } else {
                                     mc_world::tools::ToolEnchant::None
                                 };
@@ -1212,6 +1251,29 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         Ok(false) => {}
                                         Err(e) => {
                                             debug!("play uuid={} brewing gui open failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // P106：右键已存在附魔台方块 -> 窗口 13（menu=13），同序 0x3c + 0x12。
+                        // 开关关闭时什么都不做，落到下面的现状路径（空手只 Ack）。
+                        if opts.enchant_table {
+                            if let (Some(ds), Some(world)) = (&opts.drops, mutable) {
+                                let in_reach_e = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&act.y)
+                                    && block_edit::in_view(view.center(), view.radius(), act.x, act.z)
+                                    && block_edit::eye_block_dist(eye_of(last_pos), act.x, act.y, act.z)
+                                        <= mc_world::MAX_REACH;
+                                if in_reach_e
+                                    && world.get(act.x, act.y, act.z)
+                                        == mc_world::enchanting::ENCHANTING_TABLE_BLOCK_ID
+                                {
+                                    match open_enchant_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} enchant gui open failed ({e}), closing", profile.uuid);
                                             break;
                                         }
                                     }
@@ -2505,6 +2567,43 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     if opts.advancements {
                                         crate::advancements::notify_inventory(&opts.hub, ds, opts.conn_id);
                                     }
+                                }
+                            }
+                            continue;
+                        }
+                        // P106：附魔台窗口 13 走独立会话（取结果扣经验后补 0x69）。
+                        // 开关关闭时不接管，落到下面「非玩家窗口忽略」原样路径。
+                        if opts.enchant_table && click.container_id == mc_world::enchanting::WINDOW_ID {
+                            if let Some(ds) = &opts.drops {
+                                debug!(
+                                    "play uuid={} enchant click win={} slot={} button={} type={} state={}",
+                                    profile.uuid, click.container_id, click.slot, click.button,
+                                    click.click_type, click.state_id
+                                );
+                                let (handled, xp) = enchanting::apply_click(ds, opts.conn_id, &click);
+                                if handled {
+                                    if let Some(body) =
+                                        enchanting::build_enchant_content_body(ds, opts.conn_id)
+                                    {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} enchant sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    if xp {
+                                        if let Err(e) = send_experience(stream, opts, ds).await {
+                                            debug!("play uuid={} enchant xp sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    ds.save_inventory(opts.conn_id, &conn_user);
                                 }
                             }
                             continue;

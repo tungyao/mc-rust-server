@@ -6,8 +6,8 @@
 
 use super::creative::CreativeSlotState;
 use super::sessions::{
-    BrewSession, CampfireSession, ChestSession, Craft9Session, CropEntry, DragState, FurnaceSession,
-    PlantEntry, SmithSession, StoneSession,
+    BrewSession, CampfireSession, ChestSession, Craft9Session, CropEntry, DragState, EnchantSession,
+    FurnaceSession, PlantEntry, SmithSession, StoneSession,
 };
 use crate::broadcast::BroadcastHub;
 use crate::chunk_cache::ChunkCache;
@@ -115,6 +115,8 @@ pub struct DropState {
     pub(super) craft9: Mutex<HashMap<u64, Craft9Session>>,
     /// P67 切石机会话（P70 起断线落盘 + 重进恢复，见 session_persist）。
     pub(super) stone: Mutex<HashMap<u64, StoneSession>>,
+    /// P106 附魔台会话（仅内存，断线即丢；输入带组件）。
+    pub(super) enchant: Mutex<HashMap<u64, EnchantSession>>,
     /// P68 炉子会话（P70 起断线落盘 + 重进恢复，进度/经验一并落盘）。
     pub(super) furnace: Mutex<HashMap<u64, FurnaceSession>>,
     /// P70 营火共享格：全服唯一，按方块 pos 键（多人同看同取；断线不丢）。
@@ -243,6 +245,7 @@ impl DropState {
             tool_enchants: Mutex::new(HashMap::new()),
             craft9: Mutex::new(HashMap::new()),
             stone: Mutex::new(HashMap::new()),
+            enchant: Mutex::new(HashMap::new()),
             furnace: Mutex::new(HashMap::new()),
             campfire: Mutex::new(HashMap::new()),
             campfire_watch: Mutex::new(HashMap::new()),

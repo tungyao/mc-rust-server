@@ -63,6 +63,8 @@ pub const PLAY_OPEN_SCREEN_S2C_ID: i32 = super::packet_id("clientbound.play", "o
 ///  （`0x08` + payload 直写，无空根名），不是 `writeNbt` 具名形式。
 /// `server.toml::workbench_menu_id` 仍可覆盖以便 A/B；真机抓包可作为最终复核。
 pub const CRAFTING_MENU_TYPE_ID: i32 = 12;
+/// P106: 同一条 `MenuType.<clinit>` 推导链的 enchantment（紧随 crafting=12）。
+pub const ENCHANTMENT_MENU_TYPE_ID: i32 = 13;
 /// P67: jar MenuType.<clinit> ldc顺序真值 crafting(12) enchantment(13) furnace(14) grindstone(15) hopper(16) lectern(17) loom(18) merchant(19) shulker_box(20) smithing(21) smoker(22) cartography_table(23) stonecutter(24)；切石机 INPUT=0/RESULT=1，经C2S container_button_click(0x11)选配方。
 pub const FURNACE_MENU_TYPE_ID: i32 = 14;
 pub const BLAST_FURNACE_MENU_TYPE_ID: i32 = 10;

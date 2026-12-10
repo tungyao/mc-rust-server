@@ -1311,6 +1311,8 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("POST", "/api/xp") => handle_xp(state, &req.body),
         ("POST", "/api/set-food") => handle_set_food(state, &req.body),
         ("POST", "/api/give") => handle_give(state, &req.body),
+        ("POST", "/api/enchant") => crate::admin_enchant::handle_enchant_post(state, &req.body),
+        // P106：旧连接级开关保留作调试覆盖（挖掘判定真组件优先、此开关仅回退）。
         ("POST", "/api/tool-enchant") => handle_tool_enchant(state, &req.body),
         ("POST", "/api/repair") => crate::admin_tool_durability::handle_repair(state, &req.body),
         ("POST", "/api/gamemode") => handle_gamemode(state, &req.body),

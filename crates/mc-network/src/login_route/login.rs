@@ -124,6 +124,8 @@ pub struct PlayOptions {
     /// P104 创造槽 C2S 0x39（Short + delimited Slot）开关：库默认关，
     /// 关时 0x39 仍安全忽略、包流不变；生产入口显式打开。
     pub with_creative_slot: bool,
+    /// P106 附魔台（窗口 13/menu=13）开关：默认关闭，生产入口显式打开。
+    pub enchant_table: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -154,6 +156,7 @@ impl PlayOptions {
             craft_session_persist: true,
             chest_container: false,
             with_creative_slot: false,
+            enchant_table: false,
             player_info: false,
             tab_list: false,
             player_team: false,
@@ -382,6 +385,12 @@ impl PlayOptions {
     /// P104：打开创造槽 0x39 解析（Short + delimited Slot → 9 格状态 + 单槽回同步）；默认关闭。
     pub fn with_creative_slot(mut self, enabled: bool) -> Self {
         self.with_creative_slot = enabled;
+        self
+    }
+
+    /// P106：打开附魔台（右键开窗 13 + C2S 点击组件会话）；默认关闭。
+    pub fn with_enchant_table(mut self, enabled: bool) -> Self {
+        self.enchant_table = enabled;
         self
     }
 

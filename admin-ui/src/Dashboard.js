@@ -241,6 +241,24 @@ const dashboardTemplate = `
         <n-button size="small" :disabled="!toolUser" @click="applyToolEnchant">设置附魔</n-button>
         <span class="muted">{{ toolMsg }}</span>
       </div>
+      <n-alert type="info" :show-icon="false" style="margin-top:8px">
+        P106 真附魔：右键附魔台开窗 13，放工具 + 青金石取回带 enchantments 组件的工具；
+        此处直接给背包槽写组件。优先级：物品真组件 &gt; 连接级调试开关（仅回退）。
+        保护/耐久仅展示无玩法；书架加成未实现。
+      </n-alert>
+      <div class="row">
+        <span class="label">玩家</span>
+        <n-select v-model:value="realEnchantUser" :options="userOptions" filterable clearable
+                  placeholder="选择在线玩家" size="small" style="width: 200px" />
+        <span class="label">背包槽</span>
+        <n-input-number v-model:value="realEnchantSlot" :min="0" :max="45" size="small" style="width: 100px" />
+        <span class="label">附魔</span>
+        <n-select v-model:value="realEnchantKind" :options="realEnchantOptions" size="small" style="width: 160px" />
+        <span class="label">等级</span>
+        <n-input-number v-model:value="realEnchantLevel" :min="1" :max="4" size="small" style="width: 90px" />
+        <n-button size="small" :disabled="!realEnchantUser" @click="applyRealEnchant">写入组件</n-button>
+        <span class="muted">{{ realEnchantMsg }}</span>
+      </div>
       <n-table :bordered="true" :single-line="false" size="small">
         <thead><tr><th>方块</th><th>block_id</th><th>所需档位</th><th>掉落物品</th><th>时运</th></tr></thead>
         <tbody>
@@ -432,6 +450,18 @@ export const Dashboard = {
     const toolUser = ref(null);
     const toolEnchant = ref('none');
     const toolMsg = ref('');
+    // P106：真附魔组件（/api/enchant）——与连接级调试开关分开。
+    const realEnchantOptions = [
+      { label: '时运', value: 'fortune' },
+      { label: '精准采集', value: 'silk_touch' },
+      { label: '保护（仅展示）', value: 'protection' },
+      { label: '耐久（仅展示）', value: 'unbreaking' },
+    ];
+    const realEnchantUser = ref(null);
+    const realEnchantSlot = ref(36);
+    const realEnchantKind = ref('fortune');
+    const realEnchantLevel = ref(1);
+    const realEnchantMsg = ref('');
     const recipes = ref([]);
     const recipeCat = ref('');
     const recipeQuery = ref('');
@@ -684,6 +714,24 @@ export const Dashboard = {
       }
     }
 
+    async function applyRealEnchant() {
+      if (!realEnchantUser.value) { message.warning('请选择在线玩家'); return; }
+      try {
+        const r = await jpost('/api/enchant', {
+          uuid: realEnchantUser.value,
+          slot: Number(realEnchantSlot.value),
+          enchant: realEnchantKind.value,
+          level: Number(realEnchantLevel.value),
+        });
+        realEnchantMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('组件已写入，背包已同步');
+        else message.error('写入失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        realEnchantMsg.value = 'enchant failed: ' + e;
+        message.error(realEnchantMsg.value);
+      }
+    }
+
     async function grantXp() {
       if (!xpUser.value) { message.warning('请选择在线玩家'); return; }
       try {
@@ -879,6 +927,8 @@ export const Dashboard = {
       gamemodeOptions, modeBusy, setMode,
       toolTier, tierOptions, selectedTool, toolOptions, toolUser, toolEnchant,
       enchantOptions, toolMsg, toolBlocks, giveTool, applyToolEnchant,
+      realEnchantOptions, realEnchantUser, realEnchantSlot, realEnchantKind,
+      realEnchantLevel, realEnchantMsg, applyRealEnchant,
       recipeCat, recipeCatOptions, recipeQuery, recipes, filteredRecipes,
       visibleRecipes, recipeHint, selectedRecipe, selectedRecipeDetail, craft9Text,
       timeTick, timeMsg, setTimePreset, setCustomTime,

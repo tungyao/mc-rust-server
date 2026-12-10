@@ -182,6 +182,8 @@ pub const REPAIR_COST_COMPONENT: i32 = 19;
 pub const ENCHANTMENTS_COMPONENT: i32 = 13;
 /// stored_enchantments：与 enchantments 同布局（附魔书）。
 pub const STORED_ENCHANTMENTS_COMPONENT: i32 = 45;
+/// enchantment_glint_override（P106）：`ByteBufCodecs.BOOL` 单字节 0/1（附魔光）。
+pub const GLINT_COMPONENT: i32 = 21;
 
 /// 单条 added 组件的载荷值（按双源确认的 STREAM_CODEC 形状分型；
 /// `Raw` 是 delimited 已知长度下整条透传的原始字节——可信编码时原样写回）。
@@ -216,6 +218,16 @@ impl ComponentEntry {
             type_id,
             value: ComponentValue::VarInt(v),
         }
+    }
+    pub fn bool(type_id: i32, v: bool) -> Self {
+        Self {
+            type_id,
+            value: ComponentValue::Bool(v),
+        }
+    }
+    /// enchantment_glint_override（type 21）：强制附魔光 true/false。
+    pub fn glint(v: bool) -> Self {
+        Self::bool(GLINT_COMPONENT, v)
     }
     pub fn damage(v: i32) -> Self {
         Self::varint(DAMAGE_COMPONENT, v)
@@ -451,6 +463,14 @@ impl Slot {
         match self.component(REPAIR_COST_COMPONENT)? {
             ComponentValue::VarInt(v) => Some(*v),
             ComponentValue::Raw(b) => parse_raw_varint(b),
+            _ => None,
+        }
+    }
+    /// enchantment_glint_override（type 21）当前值（单 Bool；Raw 单字节 0/1）。
+    pub fn glint(&self) -> Option<bool> {
+        match self.component(GLINT_COMPONENT)? {
+            ComponentValue::Bool(v) => Some(*v),
+            ComponentValue::Raw(b) if b.len() == 1 => Some(b[0] != 0),
             _ => None,
         }
     }
@@ -1105,10 +1125,20 @@ mod tests {
         assert_eq!(s.damage(), Some(20));
         s.set_enchantments(Some(vec![(1, 1)]));
         assert_eq!(s.enchantments(), Some(vec![(1, 1)]));
+        // P106：附魔光（type 21 Bool）单字节编码 + 往返。
+        s.set_component(ComponentEntry::glint(true));
+        assert_eq!(s.glint(), Some(true));
+        let mut body = Vec::new();
+        s.encode_body_delimited(&mut body);
+        let (back, used) = Slot::decode_body_delimited(&body).unwrap();
+        assert_eq!(used, body.len());
+        assert_eq!(back.enchantments(), Some(vec![(1, 1)]));
+        assert_eq!(back.glint(), Some(true));
         s.set_damage(None);
         assert_eq!(s.damage(), None);
-        assert_eq!(s.components.len(), 1);
+        assert_eq!(s.components.len(), 2, "enchantments + glint remain (P106)");
         s.remove_component(ENCHANTMENTS_COMPONENT);
+        s.remove_component(GLINT_COMPONENT);
         assert!(s.patch_is_empty());
         // decode_string 仅作连通性引用（Identifier Raw 路径走严格自实现读法）。
         let _ = decode_string(&[0]).unwrap();

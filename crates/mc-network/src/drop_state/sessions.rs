@@ -73,6 +73,18 @@ pub struct ChestSession {
     pub slots: [Option<(i32, i32)>; 27],
 }
 
+/// P106 附魔台会话：右键附魔台后按连接登记；槽 0 输入、1 青金石、2 结果。
+/// 输入/结果带通用组件（真附魔写 `enchantments` + glint），青金石只需 id/数量。
+/// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）。
+#[derive(Debug, Clone)]
+pub struct EnchantSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub input: Option<mc_world::inventory_components::StackWithComponents>,
+    pub lapis: Option<(i32, i32)>,
+}
+
 /// P69 锻造会话：右键锻造台后按连接登记；槽 template/base/addition。
 /// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）。
 #[derive(Debug, Clone)]

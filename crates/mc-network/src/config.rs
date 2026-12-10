@@ -154,6 +154,9 @@ pub struct NetConfig {
     /// P104 创造槽（0x39，Short + delimited Slot → 9 格 per-conn 状态 + 单槽回同步）开关；
     /// 库默认 false 保持既有 e2e 包流，关时 0x39 仍安全忽略，生产入口显式打开。
     pub with_creative_slot: bool,
+    /// P106 附魔台（窗口 13/menu=13）开关：库默认关保持旧 e2e 包流，
+    /// 生产入口显式开；关闭时不发 0x3c/0x12，窗口 13 的 click 原样忽略。
+    pub enchant_table: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -213,6 +216,7 @@ impl Default for NetConfig {
             craft_session_persist: true,
             chest_container: false,
             with_creative_slot: false,
+            enchant_table: false,
         }
     }
 }
@@ -277,6 +281,7 @@ impl NetConfig {
             craft_session_persist: true,
             chest_container: false,
             with_creative_slot: false,
+            enchant_table: false,
         }
     }
 
@@ -585,6 +590,13 @@ impl NetConfig {
         self.with_creative_slot = enabled;
         self
     }
+
+    /// P106：开启附魔台（右键方块发 0x3c + 0x12，C2S 点击窗口 13 走组件会话）。
+    /// 默认关闭以保持既有包流；生产入口显式打开。
+    pub fn with_enchant_table(mut self, enabled: bool) -> Self {
+        self.enchant_table = enabled;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -619,6 +631,11 @@ mod tests {
         assert!(
             NetConfig::default().with_tool_durability(true).tool_durability,
             "P105 tool durability passthrough"
+        );
+        assert!(!cfg.enchant_table, "P106 enchant table must be opt-in to preserve legacy packet streams");
+        assert!(
+            NetConfig::default().with_enchant_table(true).enchant_table,
+            "P106 enchant table passthrough"
         );
         assert_eq!(cfg.max_players, 42);
         assert!(
