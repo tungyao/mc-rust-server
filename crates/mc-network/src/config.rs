@@ -100,6 +100,9 @@ pub struct NetConfig {
     /// P102 生物（被动生物 MVP：生成/游走/同步/攻击击杀）开关；
     /// 默认 false 保持既有 e2e 包流（无生物同步、攻击包安全忽略），生产入口显式打开。
     pub with_mobs: bool,
+    /// P107 载具（船/矿车：生成/骑乘/MoveVehicle/持久化）开关；默认 false，
+    /// 生产入口显式打开；关闭时后台端点 400、Interact 只安全忽略、无载具包。
+    pub with_vehicles: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P101 红石信号 MVP 开关；库默认 false（红石方块仍可放挖、灯门无响应），生产入口显式打开。
@@ -167,6 +170,7 @@ impl Default for NetConfig {
             equipment: false,
             potion_effects: false,
             with_mobs: false,
+            with_vehicles: false,
             tool_rules: false,
             redstone: false,
             socket_mode: SocketMode::Net,
@@ -223,6 +227,7 @@ impl NetConfig {
             equipment: false,
             potion_effects: false,
             with_mobs: false,
+            with_vehicles: false,
             tool_rules: false,
             redstone: false,
             socket_mode: SocketMode::Net,
@@ -411,6 +416,12 @@ impl NetConfig {
         self
     }
 
+    /// P107：开启载具（船/矿车）同步与骑乘（需带 drops/mutable_world/hub）；默认关闭。
+    pub fn with_vehicles(mut self, enabled: bool) -> Self {
+        self.with_vehicles = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -583,6 +594,10 @@ mod tests {
         assert!(cfg.with_mobs);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).with_mobs);
         assert!(!NetConfig::default().with_mobs, "P102 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_vehicles(true);
+        assert!(cfg.with_vehicles);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).with_vehicles);
+        assert!(!NetConfig::default().with_vehicles, "P107 must be opt-in to preserve legacy packet streams");
     }
 
     #[test]

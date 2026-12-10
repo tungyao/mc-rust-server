@@ -1237,6 +1237,10 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("GET", "/api/mobs") => crate::admin_mobs::handle_mobs_get(state),
         ("POST", "/api/mob-spawn") => crate::admin_mobs::handle_mob_spawn_post(state, &req.body),
         ("POST", "/api/mob-kill") => crate::admin_mobs::handle_mob_kill_post(state, &req.body),
+        ("GET", "/api/vehicles") => crate::admin_vehicles::handle_vehicles_get(state),
+        ("POST", "/api/vehicle-spawn") => {
+            crate::admin_vehicles::handle_vehicle_spawn_post(state, &req.body)
+        }
         ("POST", "/api/effects/sound") => crate::admin_effects::handle_effects_sound_post(state, &req.body),
         ("POST", "/api/effects/particles") => {
             crate::admin_effects::handle_effects_particles_post(state, &req.body)

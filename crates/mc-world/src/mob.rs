@@ -123,15 +123,50 @@ pub fn passive_specs() -> Vec<MobSpec> {
     ]
 }
 
-/// 按实体类型 id 查规格（未支持类型返回 None，生成时拒绝）。
+/// P107 载具规格（船/矿车；type id 同样由 registry 生成表查，不写死数字）。
+/// 777 已把旧 `boat` 拆成木材变体，本阶段取 `oak_boat`（`boat` 作为 API 别名）；
+/// `minecart` 为裸矿车。hp/drops/xp 对载具无玩法意义，仅满足既有记录格式。
+pub fn vehicle_specs() -> Vec<MobSpec> {
+    let ty = |short: &str| {
+        mc_registry::entity_id(short)
+            .unwrap_or_else(|| panic!("vehicle entity type missing from registry: {short}"))
+            as i32
+    };
+    vec![
+        MobSpec {
+            name: "boat",
+            entity_type_id: ty("minecraft:oak_boat"),
+            max_hp: 1.0,
+            xp: 0,
+            drops: &[],
+            category: MobCategory::Vehicle,
+        },
+        MobSpec {
+            name: "minecart",
+            entity_type_id: ty("minecraft:minecart"),
+            max_hp: 1.0,
+            xp: 0,
+            drops: &[],
+            category: MobCategory::Vehicle,
+        },
+    ]
+}
+
+/// 按实体类型 id 查规格（未支持类型返回 None，生成时拒绝）。含 P107 载具。
 pub fn spec_by_type_id(entity_type_id: i32) -> Option<MobSpec> {
     passive_specs()
         .into_iter()
+        .chain(vehicle_specs())
         .find(|s| s.entity_type_id == entity_type_id)
 }
 
-/// 按名查规格（接受短名与 `minecraft:` 全名；后台 `/api/mob-spawn` 用）。
+/// 按名查规格（接受短名与 `minecraft:` 全名；后台 `/api/mob-spawn`、
+/// `/api/vehicle-spawn` 共用）。777 无 `boat` 全名，`boat` 映射到 `oak_boat`。
 pub fn spec_by_name(name: &str) -> Option<MobSpec> {
+    let name = match name {
+        "boat" | "minecraft:boat" => "minecraft:oak_boat",
+        other => other,
+    };
     let id = mc_registry::entity_id(name)? as i32;
     spec_by_type_id(id)
 }
@@ -143,6 +178,8 @@ pub struct MobEntity {
     pub id: i32,
     pub uuid: u128,
     pub entity_type_id: i32,
+    /// P107：大类（从规格取，载具不参与游走/重力；恢复时按类型重算）。
+    pub category: MobCategory,
     pub pos: (f64, f64, f64),
     pub vel: (f64, f64, f64),
     pub yaw: f32,
@@ -168,6 +205,11 @@ pub struct MobEntity {
 impl MobEntity {
     pub fn spec(&self) -> Option<MobSpec> {
         spec_by_type_id(self.entity_type_id)
+    }
+
+    /// P107：是否为载具（船/矿车）。载具不游走、不受重力、由乘客移动驱动。
+    pub fn is_vehicle(&self) -> bool {
+        self.category == MobCategory::Vehicle
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -433,6 +475,7 @@ impl MobEntities {
             id,
             uuid: items::uuid_for_entity(id),
             entity_type_id,
+            category: spec.category,
             pos: (pos.0, feet_y, pos.2),
             vel: (0.0, 0.0, 0.0),
             yaw,
@@ -472,6 +515,7 @@ impl MobEntities {
             id: rec.id,
             uuid: items::uuid_for_entity(rec.id),
             entity_type_id: rec.entity_type_id,
+            category: spec.category,
             pos: rec.pos,
             vel: (0.0, 0.0, 0.0),
             yaw: rec.yaw,
@@ -500,6 +544,11 @@ impl MobEntities {
     ) -> Vec<i32> {
         let mut moved = Vec::new();
         for e in self.mobs.iter_mut() {
+            // P107：载具无自主 AI/浮力/重力/轨道吸附，位置只由乘客移动包驱动，
+            // 唯一 ticker 不推进它（也不改 chunk/moved），避免与 MoveVehicle 差集打架。
+            if e.is_vehicle() {
+                continue;
+            }
             e.age_ticks += 1;
             let old_pos = e.pos;
             let old_yaw = e.yaw;
@@ -945,5 +994,47 @@ mod tests {
         let mut both = mobs.in_view(ChunkPos(3, 3), 3);
         both.sort();
         assert_eq!(both, vec![1000, 1001]);
+    }
+
+    #[test]
+    fn vehicle_specs_come_from_registry_and_are_never_ticked() {
+        // 777 无 `boat` 全名：`boat` 别名映射到 oak_boat，矿车独立类型。
+        let boat = spec_by_name("boat").unwrap();
+        let oak = spec_by_name("minecraft:oak_boat").unwrap();
+        let cart = spec_by_name("minecart").unwrap();
+        assert_eq!(boat.entity_type_id, oak.entity_type_id);
+        assert_eq!(
+            Some(boat.entity_type_id as u32),
+            mc_registry::entity_id("minecraft:oak_boat")
+        );
+        assert_eq!(
+            Some(cart.entity_type_id as u32),
+            mc_registry::entity_id("minecraft:minecart")
+        );
+        assert_eq!(boat.category, MobCategory::Vehicle);
+        assert_eq!(cart.category, MobCategory::Vehicle);
+        assert!(spec_by_name("zombie").is_none());
+
+        let mut mobs = MobEntities::new();
+        mobs.spawn(2000, boat.entity_type_id, (3.5, 65.0, 4.5), 65.0, false, None)
+            .unwrap();
+        mobs.spawn(2001, pig_id(), (3.5, 65.0, 4.5), 65.0, false, None)
+            .unwrap();
+        assert!(mobs.get(2000).unwrap().is_vehicle());
+        assert!(!mobs.get(2001).unwrap().is_vehicle());
+        let before = mobs.get(2000).unwrap().clone();
+        for _ in 0..200 {
+            let moved = mobs.tick_with_support(flat_rest);
+            assert!(!moved.contains(&2000), "ticker must not wander a vehicle");
+        }
+        let after = mobs.get(2000).unwrap();
+        assert_eq!(after.pos, before.pos);
+        assert_eq!(after.yaw, before.yaw);
+        assert_eq!(after.age_ticks, before.age_ticks);
+        // 载具照样进 records（redb entities 表整表替换复用同一记录格式）。
+        let rec = after.to_record();
+        let mut restored = MobEntities::new();
+        restored.insert_restored(&MobRecord::decode(&rec.encode()).unwrap(), 65.0).unwrap();
+        assert!(restored.get(2000).unwrap().is_vehicle());
     }
 }

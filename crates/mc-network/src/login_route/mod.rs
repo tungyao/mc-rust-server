@@ -732,6 +732,32 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         if let Some(hub) = &opts.hub {
                             hub.update_pos(opts.conn_id, last_pos);
                         }
+                        // P107：若本连接正骑载具，按玩家坐标/朝向更新服务端载具，
+                        // 并发 MoveVehicle(0x3A) 给本人 + 视距内已知该载具的连接。
+                        if opts.with_vehicles {
+                            if let Some(ds) = &opts.drops {
+                                match crate::vehicle_sync::on_player_move(
+                                    stream,
+                                    opts,
+                                    ds,
+                                    opts.conn_id,
+                                    last_pos,
+                                    last_look.0,
+                                    last_look.1,
+                                )
+                                .await
+                                {
+                                    Ok(_) => {}
+                                    Err(e) => {
+                                        debug!(
+                                            "play uuid={} vehicle move sync failed ({e}), closing",
+                                            profile.uuid
+                                        );
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         // P43：玩家实体位置/朝向只发给已 Spawn 过自己的视者；
                         // Ack 不在 hub 队列里，仍只回操作者本人。
                         if opts.player_visibility {
@@ -1859,17 +1885,49 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             }
             Ok((id, payload)) if id == packets::PLAY_INTERACT_C2S_ID => {
                 // P102 右键交互：双源布局见 play_mob（wiki §Interact + Pumpkin SInteract
-                // 26.1+：entity+hand+LpVec3+sneak）。本阶段只安全解析、确认目标存在后
-                // 忽略（喂食/交易/骑乘分别归 p108/p107 在此入口扩展）；开关关时零处理。
-                if opts.with_mobs {
+                // 26.1+：entity+hand+LpVec3+sneak）。P107：本入口扩展载具骑乘
+                // （非潜行空车=上船、潜行已骑车=下船，SetPassengers 0x6D）；
+                // 开关关时只安全确认存在、零载具包；喂食/交易仍归 p108。
+                if opts.with_mobs || opts.with_vehicles {
                     match packets::decode_interact_c2s(&payload) {
                         Ok((act, _)) => {
                             if let Some(ds) = &opts.drops {
-                                let _ = crate::mob_sync::handle_mob_interact(opts, ds, act.entity_id);
+                                if opts.with_mobs {
+                                    let _ = crate::mob_sync::handle_mob_interact(
+                                        opts, ds, act.entity_id,
+                                    );
+                                }
+                                if opts.with_vehicles {
+                                    match crate::vehicle_sync::handle_interact(
+                                        stream, opts, ds, &act,
+                                    )
+                                    .await
+                                    {
+                                        Ok(_) => {}
+                                        Err(e) => debug!(
+                                            "play uuid={} vehicle interact failed ({e}), closing",
+                                            profile.uuid
+                                        ),
+                                    }
+                                }
                             }
                         }
                         Err(e) => debug!("play uuid={} bad interact packet: {e}", profile.uuid),
                     }
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_MOVE_VEHICLE_C2S_ID
+                || id == packets::PLAY_PADDLE_BOAT_C2S_ID =>
+            {
+                // P107 双源确认的 C2S 0x22/0x23：本阶段只严格校验布局后安全忽略
+                // （不据其改位置、不断线）；载具坐标由玩家移动包驱动（见 on_player_move）。
+                let parsed = if id == packets::PLAY_MOVE_VEHICLE_C2S_ID {
+                    packets::MoveVehicleC2s::decode_body(&payload).map(|_| ())
+                } else {
+                    packets::PaddleBoatC2s::decode_body(&payload).map(|_| ())
+                };
+                if let Err(e) = parsed {
+                    debug!("play uuid={} bad vehicle c2s id={id:#04x}: {e}", profile.uuid);
                 }
             }
             Ok((id, _)) if id == packets::PLAY_PUNCH_C2S_ID

@@ -125,8 +125,9 @@ impl DropState {
                     debug!("world time persist failed ({e})");
                 }
             }
-            // P102：生物位置/hp 的周期落盘跟随同一 200-tick 节流点（结构变更在 drain/死亡时即时写）。
-            if self.mobs_enabled() {
+            // P102/P107：生物与载具位置/hp 的周期落盘跟随同一 200-tick 节流点
+            // （结构变更在 drain/死亡时即时写；两者共用 redb entities 表）。
+            if self.mobs_enabled() || self.vehicles_enabled() {
                 self.persist_mobs();
             }
         }
@@ -168,7 +169,7 @@ impl DropState {
         // P102 生物：与物品/经验球同一全服唯一 50ms ticker、同一节拍推进；
         // 先 drain 后台队列（生成落点在此算），再游走/重力/落点。锁序恒为
         // items → orbs → mobs（各段不嵌套持锁），连接侧绝不 tick。
-        if self.mobs_enabled() {
+        if self.mobs_enabled() || self.vehicles_enabled() {
             self.drain_mob_commands(world);
             let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
             mobs.tick_with_support(|x, y, z| {

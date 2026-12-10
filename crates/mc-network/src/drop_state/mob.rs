@@ -232,10 +232,11 @@ impl DropState {
         }
     }
 
-    /// 断线清理生物连接态（known + 已同步位置）。
+    /// 断线清理生物连接态（known + 已同步位置）+ P107 载具乘坐关系（下船）。
     pub(crate) fn mob_forget_conn(&self, conn_id: u64) {
         self.lock_mob_known().remove(&conn_id);
         self.lock_mob_synced().remove(&conn_id);
+        self.vehicle_forget_conn(conn_id);
     }
 
     // ---- 落盘：redb `entities` 整表替换；无 store（legacy）为内存模式 no-op ----

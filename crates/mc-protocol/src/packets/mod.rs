@@ -34,6 +34,7 @@ pub mod play_scoreboard;
 pub mod play_sync;
 pub mod play_tab;
 pub mod play_update_recipes;
+pub mod play_vehicle; // P107：载具 SetPassengers/MoveVehicle + C2S MoveVehicle/PaddleBoat（双源见文件头）
 pub mod status;
 
 // ---------------------------------------------------------------------------
@@ -116,6 +117,7 @@ pub use play_scoreboard::*;
 pub use play_sync::*;
 pub use play_tab::*;
 pub use play_update_recipes::*;
+pub use play_vehicle::*;
 pub use status::*;
 
 #[cfg(test)]
@@ -312,6 +314,10 @@ mod registry_id_tests {
             (super::PLAY_MOVE_FLAGS_C2S_ID, "serverbound.play", "move_player_status_only"),
             (super::PLAY_SET_HEALTH_S2C_ID, "clientbound.play", "set_health"),
             (super::PLAY_UPDATE_ADVANCEMENTS_S2C_ID, "clientbound.play", "update_advancements"),
+            (super::PLAY_SET_PASSENGERS_S2C_ID, "clientbound.play", "set_passengers"),
+            (super::PLAY_MOVE_VEHICLE_S2C_ID, "clientbound.play", "move_vehicle"),
+            (super::PLAY_MOVE_VEHICLE_C2S_ID, "serverbound.play", "move_vehicle"),
+            (super::PLAY_PADDLE_BOAT_C2S_ID, "serverbound.play", "paddle_boat"),
         ];
         for &(constant, state, name) in cases {
             assert_eq!(

@@ -155,6 +155,13 @@ pub struct DropState {
     /// P94：药水效果开关（库默认关，`serve` 按 NetConfig 注入；关时 ticker 不推进、
     /// 饮用路径不生效，旧 e2e 包流逐字节不变）。
     pub(super) potion_effects_enabled: AtomicBool,
+    // --- P107 载具：独立开关 + 单乘客登记（复用生物池/known/redb entities 表） ---
+    /// P107：库默认关，`serve()` 从 `NetConfig.with_vehicles` 注入；
+    /// 关闭时后台端点 400、Interact 只安全忽略、不发任何载具包。
+    pub(super) vehicles_enabled: AtomicBool,
+    /// P107：vehicle entity id → 当前唯一乘客 conn_id（单乘客 MVP；
+    /// 运行时状态不落盘，断线/下船即清空）。反向查询线性扫表（载具数很少）。
+    pub(super) vehicle_passengers: Mutex<HashMap<i32, u64>>,
     // --- P102 生物：开关 / 待执行队列 / 独立 known 与已同步位置 / 启动恢复暂存 ---
     pub(super) mobs_enabled: AtomicBool,
     pub(super) mob_pending: Mutex<Vec<mc_world::MobCommand>>,
@@ -243,6 +250,8 @@ impl DropState {
             stats_mem: Mutex::new(HashMap::new()),
             mob_effects: Mutex::new(HashMap::new()),
             potion_effects_enabled: AtomicBool::new(false),
+            vehicles_enabled: AtomicBool::new(false),
+            vehicle_passengers: Mutex::new(HashMap::new()),
             mobs_enabled: AtomicBool::new(false),
             mob_pending: Mutex::new(Vec::new()),
             mob_known: Mutex::new(HashMap::new()),

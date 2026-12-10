@@ -924,7 +924,7 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
     send_remove(stream, opts, drops, &gone).await?;
     // P102：生物差集同步与物品同 50ms 连接侧节拍（物理仍在全服唯一 ticker）；
     // 独立 known 集，开关关时零包。放在 despawn 清理之后，互不干扰。
-    if opts.with_mobs {
+    if opts.with_mobs || opts.with_vehicles {
         crate::mob_sync::tick_mobs(stream, opts, drops, view).await?;
     }
     Ok(())

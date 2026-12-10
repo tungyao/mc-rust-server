@@ -45,7 +45,7 @@ fn data_body(mob: &MobEntity) -> Vec<u8> {
     body
 }
 
-fn spawn_body(mob: &MobEntity) -> Vec<u8> {
+pub(crate) fn spawn_body(mob: &MobEntity) -> Vec<u8> {
     let mut body = Vec::new();
     packets::SpawnMobEntity {
         entity_id: mob.id,
@@ -127,13 +127,24 @@ pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
     drops: &DropState,
     view: &ChunkView,
 ) -> io::Result<()> {
-    if !opts.with_mobs {
+    if !opts.with_mobs && !opts.with_vehicles {
         return Ok(());
     }
     if let Some(world) = opts.mutable_world.as_deref() {
         drops.drain_mob_commands(world);
     }
-    let snapshots = drops.mob_snapshots();
+    // P107：同一个池里既有生物也有载具，按各自开关过滤；载具无元数据/游走差集。
+    let snapshots: Vec<MobEntity> = drops
+        .mob_snapshots()
+        .into_iter()
+        .filter(|m| {
+            if m.is_vehicle() {
+                opts.with_vehicles && drops.vehicles_enabled()
+            } else {
+                opts.with_mobs
+            }
+        })
+        .collect();
     let center = view.center();
     let radius = view.radius();
     let in_view: HashSet<i32> = snapshots
@@ -164,6 +175,13 @@ pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
                 opts.threshold,
             )
             .await?;
+            // P107：载具是非生物实体，不发 LivingEntity 元数据（索引语义不同）；
+            // 位置差也由 MoveVehicle(0x3A) 单独驱动，不走 Teleport 0x23。
+            if mob.is_vehicle() {
+                drops.mob_mark_known(opts.conn_id, mob.id);
+                drops.mob_set_synced(opts.conn_id, mob.id, MobSyncedState::from_mob(mob));
+                continue;
+            }
             let data = data_body(mob);
             write_packet_any(
                 stream,
@@ -174,6 +192,10 @@ pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
             .await?;
             drops.mob_mark_known(opts.conn_id, mob.id);
             drops.mob_set_synced(opts.conn_id, mob.id, MobSyncedState::from_mob(mob));
+            continue;
+        }
+        if mob.is_vehicle() {
+            // 已 known 的载具：位置由乘客移动包的 MoveVehicle 同步，这里不差集发包。
             continue;
         }
         let cur = MobSyncedState::from_mob(mob);

@@ -100,6 +100,8 @@ pub struct PlayOptions {
     pub potion_effects: bool,
     /// P102 生物同步开关（默认关闭，旧包流不变；关闭时攻击/交互包安全忽略）。
     pub with_mobs: bool,
+    /// P107 载具开关（默认关闭；关闭时 Interact 只安全确认存在、无载具包）。
+    pub with_vehicles: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P101 红石信号 MVP 开关（默认关闭；开时编辑后同步重算、拉杆可右键翻转）。
@@ -157,6 +159,7 @@ impl PlayOptions {
             potion_effects: false,
             redstone: false,
             with_mobs: false,
+            with_vehicles: false,
         }
     }
 
@@ -312,6 +315,12 @@ impl PlayOptions {
     /// P102：打开生物同步与攻击结算（需同时带 drops/mutable_world/hub；默认关闭）。
     pub fn with_mobs(mut self, enabled: bool) -> Self {
         self.with_mobs = enabled;
+        self
+    }
+
+    /// P107：打开载具同步与骑乘（需同时带 drops/mutable_world/drops 开关）；默认关闭。
+    pub fn with_vehicles(mut self, enabled: bool) -> Self {
+        self.with_vehicles = enabled;
         self
     }
 

@@ -33,6 +33,7 @@ mod survival;
 mod tests;
 mod tick;
 mod timer_io;
+mod vehicle; // P107：载具开关/单乘客登记/断线清理（本体复用生物池）
 
 pub use gameplay::{enchant_code, gamemode_code, stat_name};
 pub use mob_effects::AppliedEffect;
