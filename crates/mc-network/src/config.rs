@@ -58,6 +58,9 @@ pub struct NetConfig {
     pub destroy_stage: bool,
     /// P78 聊天广播（join/quit SystemChat 公告）开关；默认 false，生产入口显式打开。
     pub chat_broadcast: bool,
+    /// P97 玩家聊天闭环（C2S `chat` → SystemChat 全服广播）开关；默认 false，
+    /// 生产入口显式打开；关闭时 C2S chat 与既有行为一样安全忽略。
+    pub player_chat: bool,
     /// P81 玩家列表 Tab（0x47/0x46）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub player_info: bool,
     /// P85 Tab 头尾文案（0x7D）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
@@ -131,6 +134,7 @@ impl Default for NetConfig {
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
+            player_chat: false,
             player_info: false,
             tab_list: false,
             player_team: false,
@@ -180,6 +184,7 @@ impl NetConfig {
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
+            player_chat: false,
             player_info: false,
             tab_list: false,
             player_team: false,
@@ -280,6 +285,13 @@ impl NetConfig {
     /// P78：开启聊天广播（join/quit SystemChat 公告，需同时 `.with_hub(...)`）。
     pub fn with_chat_broadcast(mut self, enabled: bool) -> Self {
         self.chat_broadcast = enabled;
+        self
+    }
+
+    /// P97：开启玩家聊天闭环（C2S `chat` → SystemChat 全服广播，需同时
+    /// `.with_hub(...)`）；默认关闭，关闭时 C2S chat 安全忽略。
+    pub fn with_player_chat(mut self, enabled: bool) -> Self {
+        self.player_chat = enabled;
         self
     }
 
@@ -430,6 +442,7 @@ mod tests {
         assert!(cfg.mutable_world.is_none());
         assert!(!cfg.player_visibility, "P43 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.chat_broadcast, "P78 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.player_chat, "P97 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.player_info, "P81 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.player_abilities, "P82 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.recipe_book, "P83 must be opt-in to preserve legacy packet streams");

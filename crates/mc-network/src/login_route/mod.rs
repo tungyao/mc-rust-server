@@ -389,6 +389,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
     // 包流不断时 50ms 超时永不触发，tick 会被饿死：pickup_delay 减不下去，
     // 掉落物看得见但永远捡不起来（P18 回归：busy 连接拾取测试）。
     let mut last_drop_tick = Instant::now();
+    // P97：本连接玩家聊天的上次成功广播时刻（per-conn 节流）与上次 warn 时刻
+    //（畸形 chat 包的 warn 节流）；开关关/无 hub 时恒 None 无操作。
+    let mut last_player_chat: Option<Instant> = None;
+    let mut last_chat_warn: Option<Instant> = None;
     // 跨区块节流：移动包只更新目标中心，窗口到期/次数上限再合并发包（见 PendingViewMove）。
     let mut pending_view: Option<PendingViewMove> = None;
     loop {
@@ -2183,6 +2187,62 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         debug!("play uuid={} client_command action={action} ignored", profile.uuid);
                     }
                     Err(e) => debug!("play uuid={} bad client_command: {e}", profile.uuid),
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_CHAT_C2S_ID => {
+                // P97 玩家聊天闭环（路径 B）：C2S `chat` 解析 → 校验 → 节流 →
+                // SystemChat `"<名字> 文本"` 全服广播（见 play_player_chat.rs
+                // 文件头方案结论）。畸形/非法文本整包拒绝、永不断线（沿用本
+                // play_loop 的坏包只 debug/warn 口径）；开关关时与既有行为
+                // 一样安全忽略。节流间隔取 hub 的 chat_min_interval（默认
+                // 1000ms，同 /api/say 口径），作用域为本连接（per-conn），
+                // 不与 admin say 互顶。签名/timestamp/salt 只解析不验签
+                // （离线无 session 密钥，理由见 codec 文件头）。
+                if !opts.player_chat {
+                    debug!("play uuid={} chat ignored (player_chat off)", profile.uuid);
+                } else {
+                    match packets::ChatMessageC2S::decode_body(&payload) {
+                        Ok((msg, _)) if crate::broadcast::player_chat_text_valid(&msg.message) => {
+                            if let Some(hub) = &opts.hub {
+                                let min_ms = hub.chat_min_interval_ms();
+                                let throttled = min_ms > 0
+                                    && last_player_chat
+                                        .map(|t| t.elapsed() < Duration::from_millis(min_ms))
+                                        .unwrap_or(false);
+                                if throttled {
+                                    debug!("play uuid={} chat throttled (<{min_ms}ms)", profile.uuid);
+                                } else {
+                                    last_player_chat = Some(Instant::now());
+                                    crate::broadcast::broadcast_player_chat(hub, &profile.username, &msg.message);
+                                    info!(
+                                        "play chat uuid={} name={} chars={}",
+                                        profile.uuid,
+                                        profile.username,
+                                        msg.message.chars().count()
+                                    );
+                                }
+                            } else {
+                                debug!("play uuid={} chat dropped (no hub)", profile.uuid);
+                            }
+                        }
+                        Ok((msg, _)) => {
+                            if last_chat_warn.map(|t| t.elapsed() >= Duration::from_secs(5)).unwrap_or(true) {
+                                warn!(
+                                    "play uuid={} bad chat text (len={} chars, slash={}) dropped",
+                                    profile.uuid,
+                                    msg.message.chars().count(),
+                                    msg.message.starts_with('/')
+                                );
+                                last_chat_warn = Some(Instant::now());
+                            }
+                        }
+                        Err(e) => {
+                            if last_chat_warn.map(|t| t.elapsed() >= Duration::from_secs(5)).unwrap_or(true) {
+                                warn!("play uuid={} bad chat packet len={} dropped: {e}", profile.uuid, payload.len());
+                                last_chat_warn = Some(Instant::now());
+                            }
+                        }
+                    }
                 }
             }
             Ok((id, payload)) => {

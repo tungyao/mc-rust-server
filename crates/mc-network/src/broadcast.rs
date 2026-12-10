@@ -40,10 +40,10 @@ mod presence;
 mod tests;
 mod types;
 
-pub use events::{announce_join, announce_quit, broadcast_weather, weather_bodies};
+pub use events::{announce_join, announce_quit, broadcast_player_chat, broadcast_weather, player_chat_text_valid, weather_bodies};
 pub(crate) use events::{chunk_in_view, chunk_of_pos};
 pub use hub::BroadcastHub;
 pub use types::{
-    GameMode, OnlineEntry, PlayerEntityState, QueuedPacket, ADMIN_KICK_PACKET_ID,
-    DEFAULT_BROADCAST_MAX_QUEUE, DEFAULT_CHAT_MIN_INTERVAL_MS,
+    ChatLogEntry, GameMode, OnlineEntry, PlayerEntityState, QueuedPacket, ADMIN_KICK_PACKET_ID,
+    DEFAULT_BROADCAST_MAX_QUEUE, DEFAULT_CHAT_LOG_CAPACITY, DEFAULT_CHAT_MIN_INTERVAL_MS,
 };
