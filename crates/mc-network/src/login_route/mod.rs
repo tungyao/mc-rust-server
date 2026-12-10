@@ -1778,6 +1778,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         }
                                     }
                                     ds.save_inventory(opts.conn_id, &conn_user);
+                                    // P103：合成后产物入包/光标→槽时评估 inventory_changed。
+                                    if opts.advancements {
+                                        crate::advancements::notify_inventory(&opts.hub, ds, opts.conn_id);
+                                    }
                                     if let Some(session) = ds.craft9_session(opts.conn_id) {
                                         let matched = mc_world::crafting::match_recipe_9(session.grid)
                                             .map(|r| r.name)
@@ -1838,6 +1842,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         }
                                     }
                                     ds.save_inventory(opts.conn_id, &conn_user);
+                                    if opts.advancements {
+                                        crate::advancements::notify_inventory(&opts.hub, ds, opts.conn_id);
+                                    }
                                 }
                             }
                             continue;
@@ -1864,6 +1871,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         }
                                     }
                                     ds.save_inventory(opts.conn_id, &conn_user);
+                                    if opts.advancements {
+                                        crate::advancements::notify_inventory(&opts.hub, ds, opts.conn_id);
+                                    }
                                 }
                             }
                             continue;
@@ -1890,6 +1900,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         }
                                     }
                                     ds.save_inventory(opts.conn_id, &conn_user);
+                                    if opts.advancements {
+                                        crate::advancements::notify_inventory(&opts.hub, ds, opts.conn_id);
+                                    }
                                 }
                             }
                             continue;
@@ -1915,6 +1928,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         }
                                     }
                                     ds.save_inventory(opts.conn_id, &conn_user);
+                                    if opts.advancements {
+                                        crate::advancements::notify_inventory(&opts.hub, ds, opts.conn_id);
+                                    }
                                 }
                             }
                             continue;
@@ -2068,6 +2084,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 }
                             }
                             ds.save_inventory(opts.conn_id, &conn_user);
+                            // P103：窗口 0 点击入包后评估 inventory_changed（2×2 合成等）。
+                            if opts.advancements {
+                                crate::advancements::notify_inventory(&opts.hub, ds, opts.conn_id);
+                            }
                         }
                     }
                     Err(e) => debug!("play uuid={} bad container click: {e}", profile.uuid),
@@ -2207,6 +2227,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                             crate::broadcast::BroadcastHub::death_award_body(),
                                         );
                                     }
+                                }
+                                // P103：死亡评估 entity_killed_player（adventure/root
+                                // killed_by_something；无凶手归因偏差见 advancements 模块头）。
+                                if opts.advancements {
+                                    crate::advancements::notify_death(&opts.hub, ds, opts.conn_id);
                                 }
                                 let spawn_f = (
                                     prep.spawn.0 as f64 + 0.5,

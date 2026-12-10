@@ -76,7 +76,10 @@ pub struct PlayOptions {
     /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185；内容静态不走 hub）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub recipe_book: bool,
-    /// P87 命令声明（Join 直补 Commands 0x10，15 节点）开关：
+    /// P103 成就同步（0x85；Join 全量定义+进度、事件增量进度）开关：
+    /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
+    pub advancements: bool,
+    /// P87 命令声明（Join 直补 Commands 0x10，15 节点；C2S 执行语义不动）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub commands: bool,
     /// P95 命令真执行（C2S `chat_command` 0x07 执行 + 补全 0x0F 响应；默认关闭，
@@ -142,6 +145,7 @@ impl PlayOptions {
             award_stats: false,
             player_abilities: false,
             recipe_book: false,
+            advancements: false,
             commands: false,
             command_execute: false,
             world_time: Arc::new(mc_world::world_time::WorldTimeState::default()),
@@ -257,6 +261,12 @@ impl PlayOptions {
     /// P83：打开配方书（Join 直补 Settings + Add 全量；默认关闭）。
     pub fn with_recipe_book(mut self, enabled: bool) -> Self {
         self.recipe_book = enabled;
+        self
+    }
+
+    /// P103：打开成就同步（0x85 Join 全量 + 增量进度；默认关闭）。
+    pub fn with_advancements(mut self, enabled: bool) -> Self {
+        self.advancements = enabled;
         self
     }
 
@@ -773,6 +783,13 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     // 只在当前非晴时给**本连接**直写 GameEvent（Begin + 双 level），晴天零包
     // （客户端默认即晴），全部既有 e2e 包流一字不变。
     send_join_weather(stream, opts).await?;
+    // P103：成就同步 0x85（Join 序列绝对尾部，既有尾部全部之后；开关默认关，
+    // 旧包流不变）。顺序依据：配方书 0x88→0x4B→0x4D 与命令 0x10 的相邻序
+    // 不动，天气补发仍为其后的既有最后一包；成就定义/进度是独立的客户端
+    // 树状态，无区块/背包先行依赖，放尾部与原版登录后 flushDirty 同位。
+    if opts.advancements {
+        send_join_advancements(stream, opts).await?;
+    }
     play_loop(stream, addr, profile, opts, keepalive_id, view, &world, cache, mutable, outbox).await
 }
 
@@ -864,6 +881,31 @@ async fn send_join_weather<S: AsyncRead + AsyncWrite + Unpin>(
         write_packet_any(stream, packets::PLAY_GAME_EVENT_ID, &body, opts.threshold).await?;
     }
     debug!("play join weather sync conn_id={} weather={weather:?}", opts.conn_id);
+    Ok(())
+}
+
+/// P103 Join 成就直补：reset=true 全量定义（1866 条）+ 已得进度一次，
+/// 给本连接直写（内容全服静态、进度 per-player 快照；不进 hub 合并队列）。
+/// 开关默认关（旧包流逐字节不变）。
+async fn send_join_advancements<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+) -> io::Result<()> {
+    let snapshot = opts
+        .drops
+        .as_ref()
+        .map(|ds| ds.advancement_snapshot(opts.conn_id))
+        .unwrap_or_default();
+    let pkt = crate::advancements::join_update(&snapshot);
+    let mut body = Vec::new();
+    pkt.encode_body(&mut body);
+    write_packet_any(stream, packets::PLAY_UPDATE_ADVANCEMENTS_S2C_ID, &body, opts.threshold).await?;
+    debug!(
+        "play join advancements sync conn_id={} added={} progress={}",
+        opts.conn_id,
+        pkt.added.len(),
+        pkt.progress.len()
+    );
     Ok(())
 }
 

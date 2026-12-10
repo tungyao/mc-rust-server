@@ -539,6 +539,20 @@ pub(crate) async fn apply_block_outcome<S: AsyncRead + AsyncWrite + Unpin>(
                 );
             }
         }
+        // P103：真放置（旧格可替换→新非空气方块）评估 placed_block 白名单
+        // （开关默认关，旧包流不变；种植同走本路径，耕地/骨粉为非替换旧格不计）。
+        if opts.advancements
+            && c.new_id != mc_world::AIR_BLOCK_ID
+            && c.old_id != c.new_id
+            && mc_world::is_replaceable(c.old_id)
+        {
+            if let (Some(ds), Some(name)) = (
+                &opts.drops,
+                mc_registry::block_name(u32::from(c.new_id)),
+            ) {
+                crate::advancements::notify_placed(&opts.hub, ds, opts.conn_id, name);
+            }
+        }
         // P88（2026-12-01 修正）：破坏音效粒子只跟真破坏走（new air），只发
         // 原版那一套 LevelEvent 2001（客户端收到自带破坏粒子+破坏音）。
         // 放置不发 2001（原版放置无碎裂特效，否则放置原木也会播“砍伐动画”）；

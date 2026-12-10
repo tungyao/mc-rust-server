@@ -77,6 +77,9 @@ pub struct NetConfig {
     pub player_abilities: bool,
     /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185）开关；默认 false，生产入口显式打开。
     pub recipe_book: bool,
+    /// P103 成就（0x85；Join 全量定义+进度、事件增量进度）开关；
+    /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub advancements: bool,
     /// P87 命令声明（Join 直补 Commands 0x10，15 节点；C2S 执行语义不动）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub commands: bool,
@@ -154,6 +157,7 @@ impl Default for NetConfig {
             award_stats: false,
             player_abilities: false,
             recipe_book: false,
+            advancements: false,
             commands: false,
             command_execute: false,
             sound_particles: false,
@@ -208,6 +212,7 @@ impl NetConfig {
             award_stats: false,
             player_abilities: false,
             recipe_book: false,
+            advancements: false,
             commands: false,
             command_execute: false,
             sound_particles: false,
@@ -357,6 +362,12 @@ impl NetConfig {
         self
     }
 
+    /// P103：开启成就同步（0x85 Join 全量 + 增量进度）；默认关闭保持旧包流。
+    pub fn with_advancements(mut self, enabled: bool) -> Self {
+        self.advancements = enabled;
+        self
+    }
+
     /// P87：开启命令声明 0x10（Join 直补 15 节点）；默认关闭保持旧包流。
     pub fn with_commands(mut self, enabled: bool) -> Self {
         self.commands = enabled;
@@ -492,6 +503,7 @@ mod tests {
         assert!(!cfg.player_info, "P81 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.player_abilities, "P82 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.recipe_book, "P83 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.advancements, "P103 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.sound_particles, "P88 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.equipment, "P89 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.scoreboard && !cfg.award_stats, "P86 must be opt-in to preserve legacy packet streams");
@@ -518,6 +530,9 @@ mod tests {
         let cfg = NetConfig::default().with_player_abilities(true);
         assert!(cfg.player_abilities);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).player_abilities);
+        let cfg = NetConfig::default().with_advancements(true);
+        assert!(cfg.advancements);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).advancements);
         let cfg = NetConfig::default().with_recipe_book(true);
         assert!(cfg.recipe_book);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).recipe_book);

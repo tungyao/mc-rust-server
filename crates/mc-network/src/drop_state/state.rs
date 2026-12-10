@@ -159,6 +159,11 @@ pub struct DropState {
     /// 构造时从 redb `entities` 读入、尚未 `adopt_persisted_mobs` 的记录：
     /// 构造时只把分配器抬过最大旧 id（防与恢复生物撞 id），实体落子在 serve 时按世界重算支撑。
     pub(super) restored_mobs: Mutex<Vec<mc_world::MobRecord>>,
+    /// P103 成就进度内存镜像（身份键：UUID 主键 + 用户名镜像）；
+    /// redb 模式真相源是 `advancements` 表，legacy 模式仅进程内保留。
+    pub(super) advancement_mem: Mutex<
+        HashMap<String, std::collections::BTreeMap<String, std::collections::BTreeMap<String, i64>>>,
+    >,
 }
 
 impl DropState {
@@ -236,6 +241,7 @@ impl DropState {
             mob_known: Mutex::new(HashMap::new()),
             mob_synced: Mutex::new(HashMap::new()),
             restored_mobs: Mutex::new(Vec::new()),
+            advancement_mem: Mutex::new(HashMap::new()),
         };
         if let Some(store) = &me.store {
             match store.timers() {
