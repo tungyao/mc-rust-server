@@ -54,7 +54,7 @@ pub use potion_effects::{
     apply_and_notify, clear_and_notify, MobEffectOpError, MOB_EFFECT_AMPLIFIER_MAX,
     MOB_EFFECT_DURATION_MAX,
 };
-pub use recipe_book::{join_recipe_book_packet_order, recipe_book_add_body, recipe_book_add_entries, recipe_book_settings_body, update_recipes_body, update_recipes_entries, RECIPE_BOOK_ENTRY_COUNT, UPDATE_RECIPES_CATEGORY_DISTRIBUTION, UPDATE_RECIPES_ENTRY_COUNT};
+pub use recipe_book::{join_recipe_book_packet_order, named_tag_for_need, recipe_book_add_body, recipe_book_add_entries, recipe_book_settings_body, recipe_display_for_id, update_recipes_body, update_recipes_entries, RECIPE_BOOK_ENTRY_COUNT, UPDATE_RECIPES_CATEGORY_DISTRIBUTION, UPDATE_RECIPES_ENTRY_COUNT, UPDATE_RECIPES_ITEM_SET_COUNT, UPDATE_RECIPES_STONECUTTER_COUNT};
 pub use player_visibility::{next_player_entity_id, FIRST_PLAYER_ENTITY_ID};
 pub use socket_ecs::{handoff_to_ecs, AcceptedSocket, EcsSocket, SocketEcsRuntime, SocketMode};
 pub use tab_team::{

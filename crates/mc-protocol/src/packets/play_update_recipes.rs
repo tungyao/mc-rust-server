@@ -1,41 +1,33 @@
-//! play_update_recipes: P92 UpdateRecipes 全量同步 S2C（只兼容 26.3/777）。
+//! play_update_recipes: P98 UpdateRecipes 真格式 S2C（只兼容 26.3/777）。
 //!
-//! 口径（P92 最小可用；Pumpkin 只读参照，未提交进仓库）：
+//! 真值口径（26.3 反编译 + wiki 26.3 + go-mcjava/starling codec + minecraft-data
+//! 26.2 三方确认；Pumpkin 只有 `raw_data` 透传定义、从不发送，不作形状依据）：
 //! - 包号：本仓库 `data/777/packets.json`（`clientbound.play/update_recipes` = 136
 //!   = `0x88`）。ID 由 `mc-registry` 生成表编译期派生，不手写字节。
-//! - 包体：`VarInt 条数` + 逐条 `DynamicRecipe`；每条 =
-//!   `type VarInt` + `group String` + `category VarInt` + 按 type 的载荷 + `result SlotDisplay`。
-//! - type id 按 Pumpkin 真值（`recipe_book_add.rs` 的 display 口径）：
-//!   0 shapeless / 1 shaped（带宽高 + w*h 格）/ 2 furnace（配料 + 产物；
-//!   熔炉/高炉/烟熏/营火共用形状，生产 1185 条全是工作台配方故生产包无 2，
-//!   编解码与单测用合成条目覆盖）。
-//! - group 取原版 JSON `group` 真值（缺省 ""）；category 取原版 JSON `category`
-//!   真值（building 0 / redstone 1 / equipment 2 / misc 3，缺省 3；food/blocks
-//!   只出现在炉子 JSON，本表无条目，若出现按 Pumpkin 口径分别归入 3/0）。
-//!   category 越界（>12）与未知 type 一律整包拒绝（P81/P82 同口径）。
-//! - SlotDisplay 复用 `play_recipe_book` 的槽位展示（0 empty / 1 any_fuel /
-//!   4 item / 5 item_stack / 10 composite；未知 slot 整包拒绝）。
-//! - 本包是 26.3 客户端渲染配方书的前置全量（P83 只发了 Add/Settings 故空书）；
-//!   Join 时先发 0x88 再发 0x4B（顺序单测 pin 住），Settings 把 crafting_open 翻 true。
-//!
-//! 偏差声明（2026-11-30 真机证伪，已回退，见下）：26.3 真 `update_recipes`
-//! 是 `(itemSets: Map<ResourceKey<RecipePropertySet>, RecipePropertySet>,
-//! stonecutterRecipes: SingleInputSet)`（jar `ClientboundUpdateRecipesPacket`
-//! `javap -c` 直读：`ByteBufCodecs.map(ResourceKey.streamCodec,
-//! RecipePropertySet.STREAM_CODEC)` + `SingleInputSet.noRecipeCodec()` 的 composite；
-//! 后者 = 条目 list（空即 `0x00`）），根本没有“1185 条 DynamicRecipe”——P92 的 Pumpkin
-//! 参照（`codec/recipe.rs` DynamicRecipe）是旧版形状。旧 1185 格式把 `count=1185`
-//! 当 map 条目数喂给客户端，首个 key 的 Identifier 解析读到槽位 type 字节 `0x04`
-//! 即崩溃（`IdentifierException: ... minecraft:\u0004`）。
-//! 在 P93 按真值实现 itemSets/stonecutterRecipes 之前，Join 只发空真形
-//! `[0x00, 0x00]`（空 map + 空 set，精确消费），与 P92 前（不发 0x88）等价。
-//! `UpdateRecipe/UpdateRecipes` 1185 构建器保留给 P93 直接复用（display/slot
-//! 映射仍是真格式的配料载荷基础），单测继续 pin 住。
+//! - 包体（`ClientboundUpdateRecipesPacket` record，26.3 反编译 verbatim）：
+//!   `itemSets: Map<ResourceKey<RecipePropertySet>, RecipePropertySet>` +
+//!   `stonecutterRecipes: SingleInputSet`，codec 为
+//!   `composite(map(ResourceKey.streamCodec(TYPE_KEY), RecipePropertySet.STREAM_CODEC),
+//!   SingleInputSet.noRecipeCodec())`。线格式：
+//!   VarInt 条目数 + 逐条 [Identifier String + `RecipePropertySet`]
+//!   （后者 = `list(Item)`：VarInt 数 + 逐个 VarInt 物品 id），
+//!   然后 VarInt 条数 + 逐条切石机条目
+//!   （`Ingredient.CONTENTS` HolderSet + 结果 `SlotDisplay`，
+//!   `SelectableRecipe.noRecipeCodec` 只带 optionDisplay 无回链配方）。
+//! - 9 个属性集键（`RecipePropertySet` 26.3 注册序）：smithing_base /
+//!   smithing_template / smithing_addition / furnace_input /
+//!   blast_furnace_input / smoker_input / campfire_input / brewing_input /
+//!   brewing_reagent（`minecraft:` 命名空间；注意 brewing 两键是单数）。
+//!   集内容由服务端按 `RecipeManager.RECIPE_PROPERTY_SETS` 提取器从本服配方表
+//!   并集得出（见 `mc-network::recipe_book::update_recipes_entries`）。
+//! - 历史偏差已删除：P92 的“1185 条 DynamicRecipe”旧形是 1.21.2 之前口径，
+//!   2026-11-30 真机已证伪并回退空真形 `[0x00, 0x00]`；P98 起 Join 直接发
+//!   真内容（9 集 + 351 条切石机），旧 `UpdateRecipe` 枚举不再保留。
+//! - 解码拒绝：负条数/负物品 id、空属性集键、切石机输入为空直接 HolderSet、
+//!   未知 SlotDisplay 类型、截断（形状跳不过，整包拒绝；与本仓库其它包同口径）。
 
 use crate::packets::codec::{decode_string, encode_packet, encode_string};
-use crate::packets::play_recipe_book::{
-    SlotDisplay, RECIPE_CATEGORY_MAX, RECIPE_SHAPED_MAX_SIDE,
-};
+use crate::packets::play_recipe_book::{HolderSet, SlotDisplay};
 use crate::{read_varint, write_varint, ProtocolError};
 
 /// S2C UpdateRecipes：`update_recipes`（777 clientbound play = 136 = 0x88）。
@@ -43,165 +35,87 @@ pub const PLAY_UPDATE_RECIPES_S2C_ID: i32 =
     super::packet_id("clientbound.play", "update_recipes");
 
 /// Join 下发的空真形包体：空 itemSets map + 空 stonecutter set = `[0x00, 0x00]`
-///（jar `ClientboundUpdateRecipesPacket.STREAM_CODEC` 真值；两种 codec 空容器
-/// 均为单个 `0x00` VarInt；客户端精确消费，无需 display/slot 注册表）。
+///（jar `ClientboundUpdateRecipesPacket.STREAM_CODEC` 真值；P98 起 Join 不再
+/// 发空形，此函数只保留空包语义供单测/回退对照）。
 pub fn empty_update_recipes_body() -> Vec<u8> {
     vec![0x00, 0x00]
 }
 
-/// recipe type 0：无序（shapeless）。
-pub const UPDATE_RECIPE_SHAPELESS: i32 = 0;
-/// recipe type 1：定形（shaped，带宽高 + w*h 格）。
-pub const UPDATE_RECIPE_SHAPED: i32 = 1;
-/// recipe type 2：炉子系（smelting/blasting/smoking/campfire 共用形状；生产包无条目）。
-pub const UPDATE_RECIPE_FURNACE: i32 = 2;
-
-/// 单条全量配方（group/category 真值 + 按 type 的载荷 + 产物）。
+/// 切石机条目（`SingleInputEntry`）：输入 HolderSet + 结果 SlotDisplay。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpdateRecipe {
-    Shapeless { group: String, category: i32, ingredients: Vec<SlotDisplay>, result: SlotDisplay },
-    Shaped { group: String, category: i32, width: i32, height: i32, slots: Vec<SlotDisplay>, result: SlotDisplay },
-    Furnace { group: String, category: i32, ingredient: SlotDisplay, result: SlotDisplay },
+pub struct StonecutterRecipeEntry {
+    pub input: HolderSet,
+    pub result: SlotDisplay,
 }
 
-impl UpdateRecipe {
-    fn type_id(&self) -> i32 {
-        match self {
-            UpdateRecipe::Shapeless { .. } => UPDATE_RECIPE_SHAPELESS,
-            UpdateRecipe::Shaped { .. } => UPDATE_RECIPE_SHAPED,
-            UpdateRecipe::Furnace { .. } => UPDATE_RECIPE_FURNACE,
-        }
-    }
-
-    fn check_category(category: i32) -> Result<(), ProtocolError> {
-        if category < 0 || category > RECIPE_CATEGORY_MAX {
-            return Err(ProtocolError::UnexpectedEof);
-        }
-        Ok(())
-    }
-
-    pub fn encode_body(&self, out: &mut Vec<u8>) {
-        write_varint(self.type_id(), out);
-        match self {
-            UpdateRecipe::Shapeless { group, category, ingredients, result } => {
-                encode_string(group, out);
-                write_varint(*category, out);
-                write_varint(ingredients.len() as i32, out);
-                for s in ingredients {
-                    s.encode_body(out);
-                }
-                result.encode_body(out);
-            }
-            UpdateRecipe::Shaped { group, category, width, height, slots, result } => {
-                encode_string(group, out);
-                write_varint(*category, out);
-                write_varint(*width, out);
-                write_varint(*height, out);
-                for s in slots {
-                    s.encode_body(out);
-                }
-                result.encode_body(out);
-            }
-            UpdateRecipe::Furnace { group, category, ingredient, result } => {
-                encode_string(group, out);
-                write_varint(*category, out);
-                ingredient.encode_body(out);
-                result.encode_body(out);
-            }
-        }
-    }
-
-    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
-        let (ty, mut off) = read_varint(buf)?;
-        match ty {
-            UPDATE_RECIPE_SHAPELESS => {
-                let (group, m) = decode_string(&buf[off..])?;
-                off += m;
-                let (category, m) = read_varint(&buf[off..])?;
-                off += m;
-                Self::check_category(category)?;
-                let (n, m) = read_varint(&buf[off..])?;
-                off += m;
-                if n < 0 {
-                    return Err(ProtocolError::UnexpectedEof);
-                }
-                let mut ingredients = Vec::with_capacity(n as usize);
-                for _ in 0..n {
-                    let (s, m) = SlotDisplay::decode_body(&buf[off..])?;
-                    off += m;
-                    ingredients.push(s);
-                }
-                let (result, m) = SlotDisplay::decode_body(&buf[off..])?;
-                off += m;
-                Ok((Self::Shapeless { group, category, ingredients, result }, off))
-            }
-            UPDATE_RECIPE_SHAPED => {
-                let (group, m) = decode_string(&buf[off..])?;
-                off += m;
-                let (category, m) = read_varint(&buf[off..])?;
-                off += m;
-                Self::check_category(category)?;
-                let (w, m) = read_varint(&buf[off..])?;
-                off += m;
-                let (h, m) = read_varint(&buf[off..])?;
-                off += m;
-                if w < 1 || w > RECIPE_SHAPED_MAX_SIDE || h < 1 || h > RECIPE_SHAPED_MAX_SIDE {
-                    return Err(ProtocolError::UnexpectedEof);
-                }
-                let mut slots = Vec::with_capacity((w * h) as usize);
-                for _ in 0..w * h {
-                    let (s, m) = SlotDisplay::decode_body(&buf[off..])?;
-                    off += m;
-                    slots.push(s);
-                }
-                let (result, m) = SlotDisplay::decode_body(&buf[off..])?;
-                off += m;
-                Ok((Self::Shaped { group, category, width: w, height: h, slots, result }, off))
-            }
-            UPDATE_RECIPE_FURNACE => {
-                let (group, m) = decode_string(&buf[off..])?;
-                off += m;
-                let (category, m) = read_varint(&buf[off..])?;
-                off += m;
-                Self::check_category(category)?;
-                let (ingredient, m) = SlotDisplay::decode_body(&buf[off..])?;
-                off += m;
-                let (result, m) = SlotDisplay::decode_body(&buf[off..])?;
-                off += m;
-                Ok((Self::Furnace { group, category, ingredient, result }, off))
-            }
-            // 未知 type 整包拒绝（字段形状无从得知，跳不过）。
-            _ => Err(ProtocolError::UnexpectedEof),
-        }
-    }
-}
-
-/// S2C UpdateRecipes（0x88）：VarInt 条数 + 逐条 DynamicRecipe。
+/// S2C UpdateRecipes（0x88）：`itemSets`（属性集键 -> 物品 id 列表）+
+/// `stonecutterRecipes`（切石机条目列表）。顺序按服务端发送序保留
+/// （客户端按键/按输入查集，顺序不影响语义；服务端发送序本身确定）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateRecipes {
-    pub recipes: Vec<UpdateRecipe>,
+    pub item_sets: Vec<(String, Vec<i32>)>,
+    pub stonecutter_recipes: Vec<StonecutterRecipeEntry>,
 }
 
 impl UpdateRecipes {
     pub fn encode_body(&self, out: &mut Vec<u8>) {
-        write_varint(self.recipes.len() as i32, out);
-        for r in &self.recipes {
-            r.encode_body(out);
+        write_varint(self.item_sets.len() as i32, out);
+        for (key, items) in &self.item_sets {
+            encode_string(key, out);
+            write_varint(items.len() as i32, out);
+            for item in items {
+                write_varint(*item, out);
+            }
+        }
+        write_varint(self.stonecutter_recipes.len() as i32, out);
+        for e in &self.stonecutter_recipes {
+            e.input.encode_body(out);
+            e.result.encode_body(out);
         }
     }
 
     pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
-        let (count, mut off) = read_varint(buf)?;
-        if count < 0 {
+        let (n_sets, mut off) = read_varint(buf)?;
+        if n_sets < 0 {
             return Err(ProtocolError::UnexpectedEof);
         }
-        let mut recipes = Vec::with_capacity(count as usize);
-        for _ in 0..count {
-            let (r, m) = UpdateRecipe::decode_body(&buf[off..])?;
+        let mut item_sets = Vec::with_capacity(n_sets as usize);
+        for _ in 0..n_sets {
+            let (key, m) = decode_string(&buf[off..])?;
             off += m;
-            recipes.push(r);
+            if key.is_empty() {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            let (n_items, m) = read_varint(&buf[off..])?;
+            off += m;
+            if n_items < 0 {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            let mut items = Vec::with_capacity(n_items as usize);
+            for _ in 0..n_items {
+                let (item, m) = read_varint(&buf[off..])?;
+                off += m;
+                if item < 0 {
+                    return Err(ProtocolError::UnexpectedEof);
+                }
+                items.push(item);
+            }
+            item_sets.push((key, items));
         }
-        Ok((Self { recipes }, off))
+        let (n_stone, m) = read_varint(&buf[off..])?;
+        off += m;
+        if n_stone < 0 {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let mut stonecutter_recipes = Vec::with_capacity(n_stone as usize);
+        for _ in 0..n_stone {
+            let (input, m) = HolderSet::decode_body(&buf[off..])?;
+            off += m;
+            let (result, m) = SlotDisplay::decode_body(&buf[off..])?;
+            off += m;
+            stonecutter_recipes.push(StonecutterRecipeEntry { input, result });
+        }
+        Ok((Self { item_sets, stonecutter_recipes }, off))
     }
 }
 
@@ -223,32 +137,39 @@ mod tests {
         assert_eq!(PLAY_UPDATE_RECIPES_S2C_ID, 136);
         assert_eq!(PLAY_UPDATE_RECIPES_S2C_ID, 0x88);
         assert_eq!(mc_registry::packet_id_in("clientbound.play", "update_recipes"), Some(136));
-        assert_eq!((UPDATE_RECIPE_SHAPELESS, UPDATE_RECIPE_SHAPED, UPDATE_RECIPE_FURNACE), (0, 1, 2));
     }
 
     #[test]
     fn empty_true_shape_body_is_two_zero_bytes() {
-        // Join 上路线体：空 itemSets map + 空 stonecutter set（jar 真值）。
+        // 空 map + 空 set 的精确线形；与空结构体编码一致。
         assert_eq!(empty_update_recipes_body(), vec![0x00, 0x00]);
+        let empty = UpdateRecipes { item_sets: vec![], stonecutter_recipes: vec![] };
+        let mut b = Vec::new();
+        empty.encode_body(&mut b);
+        assert_eq!(b, vec![0x00, 0x00]);
+        let (got, used) = UpdateRecipes::decode_body(&b).unwrap();
+        assert_eq!(used, b.len());
+        assert_eq!(got, empty);
     }
 
     #[test]
-    fn minimal_shapeless_body_is_byte_exact() {
-        // type 0 + group "ab" + category 0 + 1 料 item(4,id=1) + 产物 item_stack(5,id=2,count=1)。
+    fn minimal_body_is_byte_exact() {
+        // 1 集 ("minecraft:brewing_input"=[4,7]) + 1 切石条目 (direct[4] -> ItemStack 2x1)。
         let v = UpdateRecipes {
-            recipes: vec![UpdateRecipe::Shapeless {
-                group: "ab".into(),
-                category: 0,
-                ingredients: vec![SlotDisplay::Item(1)],
+            item_sets: vec![("minecraft:brewing_input".to_string(), vec![4, 7])],
+            stonecutter_recipes: vec![StonecutterRecipeEntry {
+                input: HolderSet::Direct(vec![4]),
                 result: SlotDisplay::ItemStack { item: 2, count: 1 },
             }],
         };
         let mut body = Vec::new();
         v.encode_body(&mut body);
-        assert_eq!(body, vec![
-            0x01, 0x00, 0x02, b'a', b'b', 0x00,
-            0x01, 0x04, 0x01, 0x05, 0x02, 0x01, 0x00, 0x00,
-        ]);
+        let mut expect = vec![0x01, 0x17]; // 集数 1 + 键名长度 23
+        expect.extend_from_slice(b"minecraft:brewing_input");
+        expect.extend_from_slice(&[0x02, 0x04, 0x07]); // 2 件 [4,7]
+        // 切石条目数 1 + 输入直接形 [1] + 结果 ItemStack(2x1, 空补丁)。
+        expect.extend_from_slice(&[0x01, 0x02, 0x04, 0x05, 0x02, 0x01, 0x00, 0x00]);
+        assert_eq!(body, expect);
         let (got, used) = UpdateRecipes::decode_body(&body).unwrap();
         assert_eq!(used, body.len());
         assert_eq!(got, v);
@@ -263,33 +184,20 @@ mod tests {
     }
 
     #[test]
-    fn roundtrips_all_recipe_shapes() {
+    fn roundtrips_named_stonecutter_input_and_multiple_sets() {
         let v = UpdateRecipes {
-            recipes: vec![
-                UpdateRecipe::Shaped {
-                    group: "door".into(),
-                    category: 1,
-                    width: 2,
-                    height: 3,
-                    slots: vec![
-                        SlotDisplay::Item(10), SlotDisplay::Item(10),
-                        SlotDisplay::Composite(vec![SlotDisplay::Item(11), SlotDisplay::Item(12)]),
-                        SlotDisplay::Item(11),
-                        SlotDisplay::Empty, SlotDisplay::Empty,
-                    ],
-                    result: SlotDisplay::ItemStack { item: 20, count: 3 },
+            item_sets: vec![
+                ("minecraft:furnace_input".to_string(), vec![10, 20, 30]),
+                ("minecraft:brewing_reagent".to_string(), vec![99]),
+            ],
+            stonecutter_recipes: vec![
+                StonecutterRecipeEntry {
+                    input: HolderSet::Named("minecraft:planks".to_string()),
+                    result: SlotDisplay::Item(7),
                 },
-                UpdateRecipe::Furnace {
-                    group: "".into(),
-                    category: 4,
-                    ingredient: SlotDisplay::Item(30),
-                    result: SlotDisplay::ItemStack { item: 31, count: 1 },
-                },
-                UpdateRecipe::Shapeless {
-                    group: "".into(),
-                    category: 3,
-                    ingredients: vec![],
-                    result: SlotDisplay::Item(40),
+                StonecutterRecipeEntry {
+                    input: HolderSet::Direct(vec![1, 2]),
+                    result: SlotDisplay::ItemStack { item: 3, count: 2 },
                 },
             ],
         };
@@ -298,70 +206,53 @@ mod tests {
         let (got, used) = UpdateRecipes::decode_body(&body).unwrap();
         assert_eq!(used, body.len());
         assert_eq!(got, v);
-        // 空全量 roundtrip。
-        let empty = UpdateRecipes { recipes: vec![] };
-        let mut eb = Vec::new();
-        empty.encode_body(&mut eb);
-        assert_eq!(eb, vec![0x00]);
-        assert_eq!(UpdateRecipes::decode_body(&eb).unwrap().0, empty);
     }
 
     #[test]
-    fn rejects_unknown_type_and_malformed_bodies() {
+    fn rejects_malformed_bodies() {
         let good = UpdateRecipes {
-            recipes: vec![UpdateRecipe::Shapeless {
-                group: "x".into(),
-                category: 3,
-                ingredients: vec![SlotDisplay::Item(1)],
+            item_sets: vec![("minecraft:furnace_input".to_string(), vec![1])],
+            stonecutter_recipes: vec![StonecutterRecipeEntry {
+                input: HolderSet::Direct(vec![1]),
                 result: SlotDisplay::Item(2),
             }],
         };
         let mut body = Vec::new();
         good.encode_body(&mut body);
         assert!(UpdateRecipes::decode_body(&[]).is_err());
-        // 未知 type（3 / 6 / 99 / -1）：整包拒绝。
-        // body[0] 是条数 1，body[1] 是首条 type。
-        for bad_ty in [3i32, 6, 99, -1] {
-            let mut b = body.clone();
-            let mut tmp = Vec::new();
-            write_varint(bad_ty, &mut tmp);
-            b.splice(1..2, tmp);
-            assert!(UpdateRecipes::decode_body(&b).is_err(), "type {bad_ty}");
-        }
-        // category 越界（13 / -1）整包拒绝：group "x" 编码为 [0x01,'x']，category 在索引 3。
-        for bad in [13i32, -1] {
-            let mut b = body.clone();
-            let mut tmp = Vec::new();
-            write_varint(bad, &mut tmp);
-            // body 结构：[count][type][grouplen][x][category]... -> category 起始于 4（若 type 单字节）。
-            b.splice(4..5, tmp);
-            assert!(UpdateRecipes::decode_body(&b).is_err(), "category {bad}");
-        }
-        // 未知 slot type（11 / 99）：整包拒绝（首个 ingredient 的 type）。
-        // 注：真注册表 0..10 全合法（P93 起含 tag=6 等），旧测试的 2/3/6 已转正。
-        for bad_slot in [11i32, 99] {
-            let mut b = body.clone();
-            let mut tmp = Vec::new();
-            write_varint(bad_slot, &mut tmp);
-            // 首料 type 字节位置：count(1)+type(1)+grouplen(1)+x(1)+category(1)+ingcount(1)=6。
-            b.splice(6..7, tmp);
-            assert!(UpdateRecipes::decode_body(&b).is_err(), "slot {bad_slot}");
-        }
-        // 负条数 / 定形边长越界 / 截断全部拒绝。
+        // 负集数 / 负切石条数（尾部计数）拒绝。
         let mut neg = Vec::new();
         write_varint(-1, &mut neg);
         assert!(UpdateRecipes::decode_body(&neg).is_err());
-        // 宽=4 越界（shaped 条目）。
-        let mut shaped_bad = Vec::new();
-        write_varint(1, &mut shaped_bad); // count
-        write_varint(1, &mut shaped_bad); // type shaped
-        encode_string("", &mut shaped_bad);
-        write_varint(0, &mut shaped_bad);
-        write_varint(4, &mut shaped_bad); // w=4
-        write_varint(1, &mut shaped_bad); // h=1
-        assert!(UpdateRecipes::decode_body(&shaped_bad).is_err());
-        for cut in 1..body.len() {
+        // 空属性集键拒绝（[集数=1][键名长度=0][物品数=0][切石数=0]）。
+        assert!(UpdateRecipes::decode_body(&[0x01, 0x00, 0x00, 0x00]).is_err());
+        // 负物品 id 拒绝。
+        let mut neg_item = vec![0x01, 0x01, b'k'];
+        write_varint(1, &mut neg_item);
+        write_varint(-1, &mut neg_item);
+        neg_item.push(0x00);
+        assert!(UpdateRecipes::decode_body(&neg_item).is_err());
+        // 负物品数拒绝。
+        let mut neg_n = vec![0x01, 0x01, b'k'];
+        write_varint(-1, &mut neg_n);
+        assert!(UpdateRecipes::decode_body(&neg_n).is_err());
+        // 切石输入空直接集（HolderSet 线 `0x01`）拒绝：构造 [0 集][1 条][输入=01][结果=Item]。
+        let mut empty_in = vec![0x00, 0x01, 0x01, 0x04, 0x02];
+        assert!(UpdateRecipes::decode_body(&empty_in).is_err());
+        empty_in.clear();
+        // 未知 SlotDisplay 类型（11）拒绝。
+        let mut bad_slot = vec![0x00, 0x01, 0x02, 0x01, 0x0B];
+        assert!(UpdateRecipes::decode_body(&bad_slot).is_err());
+        bad_slot.clear();
+        // 截断全部拒绝。
+        for cut in 0..body.len() {
             assert!(UpdateRecipes::decode_body(&body[..cut]).is_err(), "cut {cut}");
         }
+        // 负切石条数：把编码尾部第一字节（切石计数）替换为 -1 的 VarInt。
+        // body 结构尾部含结果 Item(type=4,item=2) 两字节，计数在其前；直接拼最小负尾包：
+        let mut neg_stone = vec![0x00u8];
+        write_varint(-1, &mut neg_stone);
+        assert_eq!(neg_stone, vec![0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]);
+        assert!(UpdateRecipes::decode_body(&neg_stone).is_err());
     }
 }

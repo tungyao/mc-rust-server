@@ -745,7 +745,7 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.player_abilities {
         send_join_abilities(stream, opts).await?;
     }
-    // P83：配方书（P92 起 UpdateRecipes 0x88 全量 → Add 0x4B replace 全量 1185 →
+    // P83：配方书（P98 起 UpdateRecipes 0x88 真内容 → Add 0x4B replace 全量 1185 →
     // Settings 0x4D crafting_open=true；开关默认关，旧包流不变）。
     if opts.recipe_book {
         send_join_recipe_book(stream, opts).await?;
@@ -794,8 +794,8 @@ async fn send_join_commands<S: AsyncRead + AsyncWrite + Unpin>(
     debug!("play join commands sync conn_id={} nodes={}", opts.conn_id, crate::commands::COMMANDS_NODE_COUNT);
     Ok(())
 }
-/// P83 Join 配方书直补 + P93 真格式：UpdateRecipes（0x88 空真形 `[0x00,0x00]`，
-/// 空 map + 空 set，原版精确消费）→ Add（0x4B 真格式全量 1185，`replace=true`）
+/// P83 Join 配方书直补 + P93 真格式 + P98 真内容：UpdateRecipes（0x88：
+/// 9 属性集 + 351 切石机真内容）→ Add（0x4B 真格式全量 1185，`replace=true`）
 /// → Settings（0x4D crafting_open=true，其余关），
 /// 包序 pin（见 `join_recipe_book_packet_order`），不插既有包序。
 ///
@@ -805,7 +805,7 @@ async fn send_join_recipe_book<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
 ) -> io::Result<()> {
-    // P93：先发 0x88 空真形（原版精确消费），再发 0x4B 真格式全量解锁。
+    // P98：先发 0x88 真内容（9 集 + 351 切石机），再发 0x4B 真格式全量解锁。
     debug_assert_eq!(
         crate::recipe_book::join_recipe_book_packet_order(),
         [

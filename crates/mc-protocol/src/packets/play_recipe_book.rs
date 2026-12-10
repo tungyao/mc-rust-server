@@ -35,8 +35,15 @@
 //!   即 `ByteBufCodecs.holderSet`（`ByteBufCodecs.java:698-733`）：直接列表形为
 //!   `VarInt(N+1)` + N 个 `Holder<Item>`；具名形为 `VarInt(0)` + `Identifier`。
 //!   `Holder<Item>` 即 `Item.STREAM_CODEC`（`Item.java:117`）= `holderRegistry(ITEM)` = VarInt 物品注册表 id。
-//!   本服只编直接列表形（与 `Ingredient.display()` 的 `TagSlotDisplay` 语义一致，成员即表成员；
-//!   Vanilla 常发具名形，两种都是合法 HolderSet，客户端同解；具名解码本服拒绝，见下）。
+//!   P98 起两种形态都支持编解码（[`HolderSet`]）：服务端对“成员集恰等于某个原版
+//!   item 标签”的配料发具名形（客户端经 Configuration 期 UpdateTags 的
+//!   `minecraft:item` 标签表解析，与 vanilla `Ingredient.display()` 同口径），
+//!   其余（单物品/选项列表）发直接形；具体标签名表在 `mc-network::recipe_book`。
+//! - P98 新增两包（均 26.3 wiki + go-mcjava 26.3 codec + vanilla 26.3 反编译三方确认）：
+//!   C2S `place_recipe`（serverbound 39 = `0x27`）= `containerId VarInt` +
+//!   `recipeDisplayId VarInt` + `useMaxItems bool`（玩家点配方书条目）；
+//!   S2C `place_ghost_recipe`（clientbound 64 = `0x40`）= `containerId VarInt` +
+//!   `RecipeDisplay`（服务端真填失败时通知 UI 显示幽灵预览，见 `PlaceGhostRecipe`）。
 //! - `RecipeDisplayEntry.group` 的 `OptionalInt` 按 `unpackRecipeInfo`（`RecipeManager.java:187-218`）
 //!   语义：组串为空 → absent（线 `0x00`）；否则按表序首次出现分配 `0,1,2...`（线 `index+1`）。
 //! - `craftingRequirements` 按同函数：special → `None`（线 `0x00`）；否则
@@ -56,15 +63,17 @@
 //!   blast 开/过滤、smoker 开/过滤），与旧实现一致，不动。
 //!
 //! 偏差声明（刻意最小可用）：
-//! - Tag 只编直接列表形（`N+1` + holders），不编具名形（`0` + Identifier）；解码具名形直接拒绝。
-//!   两种都是合法 HolderSet，客户端同解；具名需要标签名字表，本服 `CRAFT_TAGS` 只有成员表。
+//! - Tag 的 HolderSet 直接/具名两形都支持（P98）；具名形要求标签名非空，
+//!   直接形空集与负数条目拒绝（`Ingredient` 不能为空集，vanilla 同口径）。
+//!   服务端只对“成员集恰等于原版 item 标签”的 28 组发具名形，其余保持直接形
+//!   （选项列表配料在 vanilla 里本就是直接 HolderSet）。
 //! - `ItemStackSlotDisplay` 只支持空补丁（`0,0`）；非空补丁解码拒绝（本服产物恒无组分）。
 //! - `Stonecutter`/`Smithing` display 只做编解码对称（生产包只有 crafting `0/1`，单测覆盖）。
 //! - 未知 display/slot 类型、越界 category（>12）、未知 component/pattern id 整包拒绝
 //!   （P81/P82 同口径：形状跳不过，报错不断流错位）。
 
 use crate::packets::codec::{
-    encode_packet, read_bool, read_f32_be, write_bool, write_f32_be,
+    decode_string, encode_packet, encode_string, read_bool, read_f32_be, write_bool, write_f32_be,
 };
 use crate::{read_varint, write_varint, ProtocolError};
 
@@ -77,6 +86,12 @@ pub const PLAY_RECIPE_BOOK_REMOVE_S2C_ID: i32 =
 /// S2C RecipeBook Settings：`recipe_book_settings`（777 clientbound play = 77 = 0x4D）。
 pub const PLAY_RECIPE_BOOK_SETTINGS_S2C_ID: i32 =
     super::packet_id("clientbound.play", "recipe_book_settings");
+/// C2S PlaceRecipe：`place_recipe`（777 serverbound play = 39 = 0x27；玩家点配方书条目）。
+pub const PLAY_PLACE_RECIPE_C2S_ID: i32 =
+    super::packet_id("serverbound.play", "place_recipe");
+/// S2C PlaceGhostRecipe：`place_ghost_recipe`（777 clientbound play = 64 = 0x40）。
+pub const PLAY_PLACE_GHOST_RECIPE_S2C_ID: i32 =
+    super::packet_id("clientbound.play", "place_ghost_recipe");
 
 /// display type：crafting_shapeless（`RecipeDisplays.bootstrap` 第 0 个）。
 pub const RECIPE_DISPLAY_SHAPELESS: i32 = 0;
@@ -151,39 +166,83 @@ pub const RECIPE_CATEGORY_MAX: i32 = 12;
 /// 定形显示边长上界（原版工作台 3x3；解码时宽高须落在 1..=3）。
 pub const RECIPE_SHAPED_MAX_SIDE: i32 = 3;
 
-/// HolderSet<Item> 直接列表形编解码（`ByteBufCodecs.holderSet` 直接分支）：
-/// `VarInt(N+1)` + N 个 VarInt 物品 id。`VarInt(0)` 为具名形（Identifier），本服不支持，直接拒绝。
-fn encode_holder_set_direct(members: &[i32], out: &mut Vec<u8>) {
-    write_varint(members.len() as i32 + 1, out);
-    for m in members {
-        write_varint(*m, out);
-    }
+/// HolderSet<Item>（`ByteBufCodecs.holderSet(ITEM)`，P98 双形）：直接列表形为
+/// `VarInt(N+1)` + N 个 VarInt 物品 id；具名形为 `VarInt(0)` + `Identifier`
+/// （String 编码的标签名，如 `minecraft:planks`）。两种都是合法 HolderSet，
+/// 客户端对具名形按其标签注册表（Configuration 期 UpdateTags 下发的
+/// `minecraft:item` 标签）解析成员。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HolderSet {
+    /// 直接列表形：显式物品 id 列表（单物品/选项列表配料，vanilla 同口径）。
+    Direct(Vec<i32>),
+    /// 具名形：原版 item 标签名（如 `minecraft:planks`，不带 `#` 前缀）。
+    Named(String),
 }
 
-fn decode_holder_set_direct(buf: &[u8]) -> Result<(Vec<i32>, usize), ProtocolError> {
-    let (n1, mut off) = read_varint(buf)?;
-    if n1 == 0 {
-        // 具名形（0 + Identifier）：本服无标签名字表，直接拒绝（偏差已在模块头声明）。
-        return Err(ProtocolError::UnexpectedEof);
+impl HolderSet {
+    /// 直接形便捷构造。
+    pub fn direct(members: Vec<i32>) -> Self {
+        HolderSet::Direct(members)
     }
-    let n = n1 - 1;
-    if n < 0 {
-        return Err(ProtocolError::UnexpectedEof);
+
+    /// 具名形便捷构造（标签名不带 `#` 前缀）。
+    pub fn named(name: impl Into<String>) -> Self {
+        HolderSet::Named(name.into())
     }
-    // 空直接集（N=0，即线 `0x01`）是非法 Ingredient（"Ingredients can't be empty"），拒绝。
-    if n == 0 {
-        return Err(ProtocolError::UnexpectedEof);
+
+    /// 直接形才有本地成员列表；具名形返回 `None`（成员须查标签表，本类型不解析）。
+    pub fn members(&self) -> Option<&[i32]> {
+        match self {
+            HolderSet::Direct(m) => Some(m),
+            HolderSet::Named(_) => None,
+        }
     }
-    let mut out = Vec::with_capacity(n as usize);
-    for _ in 0..n {
-        let (item, m) = read_varint(&buf[off..])?;
-        off += m;
-        if item < 0 {
+
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        match self {
+            HolderSet::Direct(members) => {
+                write_varint(members.len() as i32 + 1, out);
+                for m in members {
+                    write_varint(*m, out);
+                }
+            }
+            HolderSet::Named(name) => {
+                write_varint(0, out);
+                encode_string(name, out);
+            }
+        }
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let (n1, mut off) = read_varint(buf)?;
+        if n1 == 0 {
+            // 具名形（0 + Identifier）：标签名须非空（空名无从解析，整包拒绝）。
+            let (name, m) = decode_string(&buf[off..])?;
+            off += m;
+            if name.is_empty() {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            return Ok((HolderSet::Named(name), off));
+        }
+        let n = n1 - 1;
+        if n < 0 {
             return Err(ProtocolError::UnexpectedEof);
         }
-        out.push(item);
+        // 空直接集（N=0，即线 `0x01`）是非法 Ingredient（"Ingredients can't be empty"），拒绝。
+        if n == 0 {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let mut out = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let (item, m) = read_varint(&buf[off..])?;
+            off += m;
+            if item < 0 {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            out.push(item);
+        }
+        Ok((HolderSet::Direct(out), off))
     }
-    Ok((out, off))
 }
 
 /// OPTIONAL_VAR_INT（`ByteBufCodecs.java:118-120`）：`0`=absent，否则 `index+1`。
@@ -215,7 +274,7 @@ pub enum SlotDisplay {
     OnlyWithComponent { source: Box<SlotDisplay>, component: i32 },
     Item(i32),
     ItemStack { item: i32, count: i32 },
-    Tag(Vec<i32>),
+    Tag(HolderSet),
     Dyed { dye: Box<SlotDisplay>, target: Box<SlotDisplay> },
     SmithingTrim { base: Box<SlotDisplay>, material: Box<SlotDisplay>, pattern: i32 },
     WithRemainder { input: Box<SlotDisplay>, remainder: Box<SlotDisplay> },
@@ -248,9 +307,9 @@ impl SlotDisplay {
                 write_varint(0, out);
                 write_varint(0, out);
             }
-            SlotDisplay::Tag(members) => {
+            SlotDisplay::Tag(set) => {
                 write_varint(SLOT_DISPLAY_TAG, out);
-                encode_holder_set_direct(members, out);
+                set.encode_body(out);
             }
             SlotDisplay::Dyed { dye, target } => {
                 write_varint(SLOT_DISPLAY_DYED, out);
@@ -325,9 +384,9 @@ impl SlotDisplay {
                 Ok((SlotDisplay::ItemStack { item, count }, off))
             }
             SLOT_DISPLAY_TAG => {
-                let (members, m) = decode_holder_set_direct(&buf[off..])?;
+                let (set, m) = HolderSet::decode_body(&buf[off..])?;
                 off += m;
-                Ok((SlotDisplay::Tag(members), off))
+                Ok((SlotDisplay::Tag(set), off))
             }
             SLOT_DISPLAY_DYED => {
                 let (dye, m) = SlotDisplay::decode_body(&buf[off..])?;
@@ -381,19 +440,34 @@ impl SlotDisplay {
     }
 }
 
-/// 配料（requirements 用）：裸 HolderSet 直接列表形（无外层 type id）。
+/// 配料（requirements 用）：裸 HolderSet（无外层 type id，直接/具名双形见 [`HolderSet`]）。
 /// 与 `SlotDisplay::Tag` 同载荷，单独编解码以贴合 `Ingredient.CONTENTS_STREAM_CODEC`。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ingredient(pub Vec<i32>);
+pub struct Ingredient(pub HolderSet);
 
 impl Ingredient {
+    /// 直接列表形配料（单物品或选项列表）。
+    pub fn direct(members: Vec<i32>) -> Self {
+        Ingredient(HolderSet::Direct(members))
+    }
+
+    /// 具名标签配料（`name` 为不带 `#` 的标签名，如 `minecraft:planks`）。
+    pub fn named(name: impl Into<String>) -> Self {
+        Ingredient(HolderSet::Named(name.into()))
+    }
+
+    /// 直接形的成员列表；具名形返回 `None`。
+    pub fn members(&self) -> Option<&[i32]> {
+        self.0.members()
+    }
+
     pub fn encode_body(&self, out: &mut Vec<u8>) {
-        encode_holder_set_direct(&self.0, out);
+        self.0.encode_body(out);
     }
 
     pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
-        let (members, n) = decode_holder_set_direct(buf)?;
-        Ok((Self(members), n))
+        let (set, n) = HolderSet::decode_body(buf)?;
+        Ok((Self(set), n))
     }
 }
 
@@ -812,6 +886,95 @@ pub fn encode_recipe_book_settings_packet(v: &RecipeBookSettings, out: &mut Vec<
     encode_packet(PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, &body, out);
 }
 
+/// C2S PlaceRecipe（0x27，P98）：玩家在打开的容器（背包窗口 0 = 2×2 / 工作台
+/// 窗口 1 = 3×3）点配方书条目时发出。线格式（26.3 wiki `place_recipe`：Window ID
+/// VarInt + Recipe ID VarInt + Make all Boolean；go-mcjava 26.3 `PlaceRecipe.Read`
+/// 与 Pumpkin `SPlaceRecipe`（>=1.21.2 分支）三方一致）：
+/// `containerId VarInt` + `recipeDisplayId VarInt`（= RecipeBookAdd 的条目 id，
+/// 本服按表序 0..1185）+ `useMaxItems bool`（Shift 点按时为 true）。
+/// 语义（vanilla `ServerPlaceRecipe`）：服务端先把配料真填进容器合成格
+/// （材料不足则进幽灵路径，见 [`PlaceGhostRecipe`]）；本服按服务端权威合成
+/// 口径落格并由既有同步结算结果槽。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceRecipe {
+    pub container_id: i32,
+    pub recipe_display_id: i32,
+    pub use_max_items: bool,
+}
+
+impl PlaceRecipe {
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        write_varint(self.container_id, out);
+        write_varint(self.recipe_display_id, out);
+        write_bool(self.use_max_items, out);
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let (container_id, mut off) = read_varint(buf)?;
+        if container_id < 0 {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let (recipe_display_id, m) = read_varint(&buf[off..])?;
+        off += m;
+        if recipe_display_id < 0 {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let (use_max_items, m) =
+            read_bool(&buf[off..]).map_err(|_| ProtocolError::UnexpectedEof)?;
+        off += m;
+        Ok((Self { container_id, recipe_display_id, use_max_items }, off))
+    }
+}
+
+/// PlaceRecipe 打成完整线包（供测试模拟客户端）。
+pub fn encode_place_recipe_packet(v: &PlaceRecipe, out: &mut Vec<u8>) {
+    let mut body = Vec::new();
+    v.encode_body(&mut body);
+    encode_packet(PLAY_PLACE_RECIPE_C2S_ID, &body, out);
+}
+
+/// S2C PlaceGhostRecipe（0x40，P98）：对 C2S PlaceRecipe 的响应之一——服务端
+/// 判定真填不可行（材料不足等）时发出，通知客户端 UI 把配方以幽灵（半透明
+/// 预览）方式填进容器合成格，不占用真实物品、不结算结果。线格式（26.3 wiki
+/// `place_ghost_recipe`：Window ID VarInt + Recipe Display；go-mcjava 26.3
+/// `WritePlaceGhost` 与 vanilla 26.3 `ClientboundPlaceGhostRecipePacket`
+/// `(containerId, RecipeDisplay)` 三方一致；RecipeDisplay 编解码复用本文件
+/// 的注册表派发，与 RecipeBookAdd 条目里的 display 同形）。
+/// 注：Pumpkin 的 `CPlaceGhostRecipe`（`u8 window + String recipe_id`）是
+/// 1.21.2 之前的旧形状，与 26.3 真值不符，不采纳。
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceGhostRecipe {
+    pub container_id: i32,
+    pub display: RecipeDisplay,
+}
+
+impl PlaceGhostRecipe {
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        write_varint(self.container_id, out);
+        write_varint(self.display.type_id(), out);
+        self.display.encode_payload(out);
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let (container_id, mut off) = read_varint(buf)?;
+        if container_id < 0 {
+            return Err(ProtocolError::UnexpectedEof);
+        }
+        let (ty, m) = read_varint(&buf[off..])?;
+        off += m;
+        let (display, m) = RecipeDisplay::decode_payload(ty, &buf[off..])?;
+        off += m;
+        Ok((Self { container_id, display }, off))
+    }
+}
+
+/// PlaceGhostRecipe 打成完整线包（供服务端/测试模拟服务端）。
+pub fn encode_place_ghost_recipe_packet(v: &PlaceGhostRecipe, out: &mut Vec<u8>) {
+    let mut body = Vec::new();
+    v.encode_body(&mut body);
+    encode_packet(PLAY_PLACE_GHOST_RECIPE_S2C_ID, &body, out);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -915,13 +1078,13 @@ mod tests {
             entries: vec![RecipeBookEntry {
                 id: 0,
                 display: RecipeDisplay::Shapeless {
-                    ingredients: vec![SlotDisplay::Tag(vec![1])],
+                    ingredients: vec![SlotDisplay::Tag(HolderSet::Direct(vec![1]))],
                     result: SlotDisplay::ItemStack { item: 2, count: 1 },
                     station,
                 },
                 group: None,
                 category: RECIPE_CATEGORY_CRAFTING_MISC,
-                requirements: Some(vec![Ingredient(vec![1])]),
+                requirements: Some(vec![Ingredient::direct(vec![1])]),
                 flags: 0,
             }],
         };
@@ -966,7 +1129,7 @@ mod tests {
                     display: RecipeDisplay::Shaped {
                         width: 2, height: 3,
                         slots: vec![
-                            SlotDisplay::Tag(vec![10, 11]),
+                            SlotDisplay::Tag(HolderSet::Direct(vec![10, 11])),
                             SlotDisplay::Item(10),
                             SlotDisplay::Empty,
                             SlotDisplay::Composite(vec![SlotDisplay::Item(11), SlotDisplay::Empty]),
@@ -981,13 +1144,13 @@ mod tests {
                     },
                     group: Some(2),
                     category: RECIPE_CATEGORY_CRAFTING_BUILDING,
-                    requirements: Some(vec![Ingredient(vec![10, 11]), Ingredient(vec![10])]),
+                    requirements: Some(vec![Ingredient::direct(vec![10, 11]), Ingredient::direct(vec![10])]),
                     flags: RECIPE_ENTRY_NOTIFICATION | RECIPE_ENTRY_HIGHLIGHT,
                 },
                 RecipeBookEntry {
                     id: 8,
                     display: RecipeDisplay::Furnace {
-                        ingredient: SlotDisplay::Tag(vec![30]),
+                        ingredient: SlotDisplay::Tag(HolderSet::Direct(vec![30])),
                         fuel: SlotDisplay::AnyFuel,
                         result: SlotDisplay::ItemStack { item: 31, count: 1 },
                         station: SlotDisplay::Item(61),
@@ -996,7 +1159,7 @@ mod tests {
                     },
                     group: None,
                     category: RECIPE_CATEGORY_FURNACE_FOOD,
-                    requirements: Some(vec![Ingredient(vec![30])]),
+                    requirements: Some(vec![Ingredient::direct(vec![30])]),
                     flags: RECIPE_ENTRY_NOTIFICATION,
                 },
                 RecipeBookEntry {
@@ -1033,13 +1196,13 @@ mod tests {
             entries: vec![RecipeBookEntry {
                 id: 0,
                 display: RecipeDisplay::Shapeless {
-                    ingredients: vec![SlotDisplay::Tag(vec![1])],
+                    ingredients: vec![SlotDisplay::Tag(HolderSet::Direct(vec![1]))],
                     result: SlotDisplay::Item(2),
                     station,
                 },
                 group: None,
                 category: 3,
-                requirements: Some(vec![Ingredient(vec![1])]),
+                requirements: Some(vec![Ingredient::direct(vec![1])]),
                 flags: 0,
             }],
         };
@@ -1064,15 +1227,13 @@ mod tests {
             b.splice(4..5, tmp);
             assert!(RecipeBookAdd::decode_body(&b).is_err(), "slot {bad_slot}");
         }
-        // 具名 Tag（0 + Identifier）直接拒绝（本服只支持直接列表形，见模块头）。
-        {
-            let mut b = body.clone();
-            // 首料 Tag 载荷：[06][02][01] -> 改成 [06][00]（具名）。
-            b.splice(5..7, vec![0x00]);
-            assert!(RecipeBookAdd::decode_body(&b).is_err(), "named tag");
-        }
-        // 空 Tag 直接集（N=0，即线 0x01）拒绝（Ingredient 不能为空）。
+        // 具名 Tag 截断拒绝：[06][00] 后没有 Identifier、或名字符串被截断。
+        assert!(SlotDisplay::decode_body(&[0x06, 0x00]).is_err(), "named tag missing name");
+        assert!(SlotDisplay::decode_body(&[0x06, 0x00, 0x05, b'a', b'b']).is_err(), "named tag truncated name");
+        assert!(Ingredient::decode_body(&[0x00]).is_err(), "named ingredient missing name");
+        // 空 Tag 直接集（N=0，即线 0x01）与空具名（[00][00]）拒绝（Ingredient 不能为空）。
         assert!(SlotDisplay::decode_body(&[0x06, 0x01]).is_err());
+        assert!(SlotDisplay::decode_body(&[0x06, 0x00, 0x00]).is_err());
         assert!(Ingredient::decode_body(&[0x01]).is_err());
         // 非空补丁的 ItemStack 拒绝。
         assert!(SlotDisplay::decode_body(&[0x05, 0x01, 0x01, 0x01, 0x00]).is_err());
@@ -1150,5 +1311,130 @@ mod tests {
         assert_eq!(garbage.ids.len(), 11);
         assert_ne!(garbage.ids, v.ids);
         let _ = decode_string(&named);
+    }
+
+    #[test]
+    fn named_holder_set_roundtrips_and_is_byte_exact() {
+        // P98 具名形：Tag = [type 6][0x00][len]["minecraft:planks"]；Ingredient 同载荷脱type。
+        let tag = SlotDisplay::Tag(HolderSet::Named("minecraft:planks".into()));
+        let mut body = Vec::new();
+        tag.encode_body(&mut body);
+        let mut expect = vec![0x06, 0x00];
+        encode_string("minecraft:planks", &mut expect);
+        assert_eq!(body, expect);
+        let (got, used) = SlotDisplay::decode_body(&body).unwrap();
+        assert_eq!(used, body.len());
+        assert_eq!(got, tag);
+        // Ingredient 具名 roundtrip + 与直接形互不混淆。
+        let ing = Ingredient::named("minecraft:logs");
+        let mut ib = Vec::new();
+        ing.encode_body(&mut ib);
+        assert_eq!(&ib[..2], &[0x00, 0x0E][..], "named prefix 0 + len(minecraft:logs)=14");
+        let (igot, iused) = Ingredient::decode_body(&ib).unwrap();
+        assert_eq!(iused, ib.len());
+        assert_eq!(igot, ing);
+        assert_eq!(igot.members(), None);
+        assert_eq!(Ingredient::direct(vec![1, 2]).members(), Some(&[1, 2][..]));
+        // Add 条目带具名 Tag + 具名 requirements 整体 roundtrip。
+        let v = RecipeBookAdd {
+            replace: true,
+            entries: vec![RecipeBookEntry {
+                id: 3,
+                display: RecipeDisplay::Shapeless {
+                    ingredients: vec![SlotDisplay::Tag(HolderSet::Named("minecraft:planks".into()))],
+                    result: SlotDisplay::ItemStack { item: 9, count: 4 },
+                    station: SlotDisplay::Item(405),
+                },
+                group: None,
+                category: 3,
+                requirements: Some(vec![Ingredient::named("minecraft:planks")]),
+                flags: 0,
+            }],
+        };
+        let mut ab = Vec::new();
+        v.encode_body(&mut ab);
+        let (agot, aused) = RecipeBookAdd::decode_body(&ab).unwrap();
+        assert_eq!(aused, ab.len());
+        assert_eq!(agot, v);
+    }
+
+    #[test]
+    fn place_recipe_and_ghost_ids_and_byte_exact_bodies() {
+        // 包号 pin（777：serverbound place_recipe=39、clientbound place_ghost_recipe=64）。
+        assert_eq!(PLAY_PLACE_RECIPE_C2S_ID, 39);
+        assert_eq!(PLAY_PLACE_RECIPE_C2S_ID, 0x27);
+        assert_eq!(PLAY_PLACE_GHOST_RECIPE_S2C_ID, 64);
+        assert_eq!(PLAY_PLACE_GHOST_RECIPE_S2C_ID, 0x40);
+        assert_eq!(mc_registry::packet_id_in("serverbound.play", "place_recipe"), Some(39));
+        assert_eq!(mc_registry::packet_id_in("clientbound.play", "place_ghost_recipe"), Some(64));
+        // PlaceRecipe：container VarInt + recipe VarInt + useMax bool。
+        let pr = PlaceRecipe { container_id: 1, recipe_display_id: 7, use_max_items: true };
+        let mut body = Vec::new();
+        pr.encode_body(&mut body);
+        assert_eq!(body, vec![0x01, 0x07, 0x01]);
+        let (got, used) = PlaceRecipe::decode_body(&body).unwrap();
+        assert_eq!(used, body.len());
+        assert_eq!(got, pr);
+        let mut pkt = Vec::new();
+        encode_place_recipe_packet(&pr, &mut pkt);
+        let (_, n) = read_varint(&pkt).unwrap();
+        let (id, m) = decode_packet_id(&pkt[n..]).unwrap();
+        assert_eq!(id, PLAY_PLACE_RECIPE_C2S_ID);
+        assert_eq!(PlaceRecipe::decode_body(&pkt[n + m..]).unwrap().0, pr);
+        // 负 container/recipe、坏 bool、截断拒绝。
+        let mut neg = Vec::new();
+        write_varint(-1, &mut neg);
+        write_varint(0, &mut neg);
+        neg.push(0);
+        assert!(PlaceRecipe::decode_body(&neg).is_err());
+        let mut neg2 = Vec::new();
+        write_varint(0, &mut neg2);
+        write_varint(-3, &mut neg2);
+        neg2.push(0);
+        assert!(PlaceRecipe::decode_body(&neg2).is_err());
+        assert!(PlaceRecipe::decode_body(&[0x00, 0x00, 0x02]).is_err());
+        assert!(PlaceRecipe::decode_body(&[0x01, 0x07]).is_err());
+        assert!(PlaceRecipe::decode_body(&[]).is_err());
+        // PlaceGhostRecipe：container VarInt + RecipeDisplay（type + 载荷）。
+        let ghost = PlaceGhostRecipe {
+            container_id: 0,
+            display: RecipeDisplay::Shaped {
+                width: 2,
+                height: 2,
+                slots: vec![
+                    SlotDisplay::Tag(HolderSet::Named("minecraft:planks".into())),
+                    SlotDisplay::Tag(HolderSet::Direct(vec![63])),
+                    SlotDisplay::Empty,
+                    SlotDisplay::Empty,
+                ],
+                result: SlotDisplay::ItemStack { item: 405, count: 1 },
+                station: SlotDisplay::Item(405),
+            },
+        };
+        let mut gb = Vec::new();
+        ghost.encode_body(&mut gb);
+        assert_eq!(gb[0], 0x00, "container 0");
+        assert_eq!(gb[1], 0x01, "display shaped type 1");
+        let (ggot, gused) = PlaceGhostRecipe::decode_body(&gb).unwrap();
+        assert_eq!(gused, gb.len());
+        assert_eq!(ggot, ghost);
+        let mut gpkt = Vec::new();
+        encode_place_ghost_recipe_packet(&ghost, &mut gpkt);
+        let (_, n) = read_varint(&gpkt).unwrap();
+        let (id, m) = decode_packet_id(&gpkt[n..]).unwrap();
+        assert_eq!(id, PLAY_PLACE_GHOST_RECIPE_S2C_ID);
+        assert_eq!(id, 0x40);
+        assert_eq!(PlaceGhostRecipe::decode_body(&gpkt[n + m..]).unwrap().0, ghost);
+        // 负 container、未知 display type、截断拒绝。
+        let mut bad = Vec::new();
+        write_varint(-1, &mut bad);
+        bad.extend_from_slice(&gb[1..]);
+        assert!(PlaceGhostRecipe::decode_body(&bad).is_err(), "negative container varint");
+        let mut bad2 = gb.clone();
+        bad2[1] = 99;
+        assert!(PlaceGhostRecipe::decode_body(&bad2).is_err(), "unknown display type");
+        for cut in 1..gb.len() {
+            assert!(PlaceGhostRecipe::decode_body(&gb[..cut]).is_err(), "cut {cut}");
+        }
     }
 }
