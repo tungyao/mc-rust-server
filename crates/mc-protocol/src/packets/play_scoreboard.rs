@@ -3,10 +3,11 @@
 //! 口径（Pumpkin 只读参照，未提交进仓库；包号三方确认，不猜号）：
 //! - 包号：本仓库 `data/777/packets.json`（`clientbound.play/set_objective` = 108 =
 //!   `0x6C`，`set_score` = 112 = `0x70`，`set_display_objective` = 100 = `0x64`，
-//!   `award_stats` = 3 = `0x03`）+ Pumpkin 生成表 `packet.rs`
-//!  （`SET_OBJECTIVE=108` / `SET_SCORE=112` / `SET_DISPLAY_OBJECTIVE=100` /
-//!   `AWARD_STATS=3`，别名 `SCOREBOARD_OBJECTIVE` / `UPDATE_SCORE` /
-//!   `DISPLAY_SCOREBOARD` / `STATISTICS`）+ wiki 777 Play 表同值。
+//!   `award_stats` = 3 = `0x03`，`reset_score` = 80 = `0x50`）+ Pumpkin 生成表
+//!  `packet.rs`（`SET_OBJECTIVE=108` / `SET_SCORE=112` /
+//!  `SET_DISPLAY_OBJECTIVE=100` / `AWARD_STATS=3` / `RESET_SCORE=80`，别名
+//!  `SCOREBOARD_OBJECTIVE` / `UPDATE_SCORE` / `DISPLAY_SCOREBOARD` /
+//!  `STATISTICS`）+ wiki 777 Play 表同值。
 //!   ID 由 `mc-registry` 生成表编译期派生，不手写字节。
 //! - SetObjective（Pumpkin `update_objectives.rs::CUpdateObjectives` 全文真值，
 //!   只实现 26.3 分支 `version >= V_1_13` + `>= V_1_20_3` 的 number_format）：
@@ -32,6 +33,11 @@
 //!   Mined=0/Crafted=1/Used=2/Broken=3/PickedUp=4/Dropped=5/Killed=6/
 //!   KilledBy=7/Custom=8）；未知 category 拒绝，statistic/value 只做 VarInt
 //!   形状校验（per-block/per-entity id 口径庞大，本任务不展开）。
+//! - ResetScore（Pumpkin `reset_score.rs::CResetScore` 全文真值，P110）：
+//!   `entity_name` String + `objective_name` Prefixed Optional String
+//!  （bool + String；None = 清掉该实体的所有分）。wiki 26.3 `Reset Score`
+//!  表（Entity Name String(32767) / Objective Name Prefixed Optional
+//!  String(32767)）同布局，三方确认，不猜字节。
 //! - NumberFormat（Pumpkin `lib.rs::NumberFormat` + `update_objectives.rs` 真值）：
 //!   `Blank`=0（无载荷）/ `Styled`=1（Pumpkin 记分板侧写 VarInt 1 + 空 NBT，
 //!   协议 lib 侧 TODO 只写 VarInt 1；本服统一只写 VarInt 1，无额外载荷，
@@ -45,8 +51,7 @@
 //!   长度校验只在后台 admin 层做（objective 1..=16 / 队员 1..=40，见
 //!   `scoreboard.rs`），协议层不拦。
 //!
-//! 残留：`ResetScore`（0x50，删分）不做（增减分走 UpdateScore 覆盖，后续按需加）；
-//! Styled 的完整 style NBT 不做（只发 Blank/Fixed/None，见上）；
+//! 残留：Styled 的完整 style NBT 不做（只发 Blank/Fixed/None，见上）；
 //! statistic_id 的 block/item/entity 注册表细分不做（只验 category）。
 
 use crate::packets::codec::{decode_string, encode_packet, encode_string, read_bool, write_bool};
@@ -61,6 +66,8 @@ pub const PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID: i32 =
     super::packet_id("clientbound.play", "set_display_objective");
 /// S2C AwardStats：`award_stats`（777 clientbound play = 3 = 0x03）。
 pub const PLAY_AWARD_STATS_S2C_ID: i32 = super::packet_id("clientbound.play", "award_stats");
+/// S2C ResetScore：`reset_score`（777 clientbound play = 80 = 0x50）。
+pub const PLAY_RESET_SCORE_S2C_ID: i32 = super::packet_id("clientbound.play", "reset_score");
 
 /// 记分板 objective 名上限（字符数；vanilla `/scoreboard` 口径 16，admin 层校验用）。
 pub const OBJECTIVE_NAME_LIMIT: usize = 16;
@@ -440,6 +447,44 @@ impl AwardStats {
     }
 }
 
+/// S2C ResetScore（0x50）：entity + 可选 objective（None = 清该实体所有分）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetScore {
+    pub entity_name: String,
+    pub objective_name: Option<String>,
+}
+
+impl ResetScore {
+    pub fn new(entity_name: impl Into<String>, objective_name: Option<String>) -> Self {
+        Self { entity_name: entity_name.into(), objective_name }
+    }
+
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        encode_string(&self.entity_name, out);
+        match &self.objective_name {
+            Some(name) => {
+                write_bool(true, out);
+                encode_string(name, out);
+            }
+            None => write_bool(false, out),
+        }
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let (entity_name, mut off) = decode_string(buf)?;
+        let (present, n) = read_bool(&buf[off..])?;
+        off += n;
+        let objective_name = if present {
+            let (name, n) = decode_string(&buf[off..])?;
+            off += n;
+            Some(name)
+        } else {
+            None
+        };
+        Ok((Self { entity_name, objective_name }, off))
+    }
+}
+
 /// SetObjective 打成完整线包（供服务端/测试模拟服务端）。
 pub fn encode_set_objective_packet(v: &SetObjective, out: &mut Vec<u8>) {
     let mut body = Vec::new();
@@ -466,6 +511,13 @@ pub fn encode_award_stats_packet(v: &AwardStats, out: &mut Vec<u8>) {
     let mut body = Vec::new();
     v.encode_body(&mut body);
     encode_packet(PLAY_AWARD_STATS_S2C_ID, &body, out);
+}
+
+/// ResetScore 打成完整线包。
+pub fn encode_reset_score_packet(v: &ResetScore, out: &mut Vec<u8>) {
+    let mut body = Vec::new();
+    v.encode_body(&mut body);
+    encode_packet(PLAY_RESET_SCORE_S2C_ID, &body, out);
 }
 
 /// 纯文本 component 编码（无名 StringTag；与 SystemChat/TabList 同写器）。
@@ -507,6 +559,9 @@ mod tests {
             Some(100)
         );
         assert_eq!(mc_registry::packet_id_in("clientbound.play", "award_stats"), Some(3));
+        assert_eq!(PLAY_RESET_SCORE_S2C_ID, 80);
+        assert_eq!(PLAY_RESET_SCORE_S2C_ID, 0x50);
+        assert_eq!(mc_registry::packet_id_in("clientbound.play", "reset_score"), Some(80));
         // 别名锚点（Pumpkin packet.rs 别名，不猜字节的第二锚）。
         assert_eq!(
             mc_registry::packet_id_in("clientbound.play", "set_objective"),
@@ -673,6 +728,60 @@ mod tests {
         let mut b = Vec::new();
         multi.encode_body(&mut b);
         assert_eq!(AwardStats::decode_body(&b).unwrap().0, multi);
+    }
+
+    #[test]
+    fn reset_score_body_is_byte_exact_and_roundtrips() {
+        // "Steve"(5) + present(1) + "obj"(3)：05 S t e v e 01 03 o b j，共 11B。
+        let v = ResetScore::new("Steve", Some("obj".into()));
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        let mut want = vec![0x05];
+        want.extend_from_slice(b"Steve");
+        want.extend_from_slice(&[0x01, 0x03]);
+        want.extend_from_slice(b"obj");
+        assert_eq!(body, want);
+        assert_eq!(body.len(), 11);
+        let (got, used) = ResetScore::decode_body(&body).unwrap();
+        assert_eq!(used, body.len());
+        assert_eq!(got, v);
+        // framed 包号 80/0x50。
+        let mut pkt = Vec::new();
+        encode_reset_score_packet(&v, &mut pkt);
+        let (_, n) = read_varint(&pkt).unwrap();
+        let (id, m) = decode_packet_id(&pkt[n..]).unwrap();
+        assert_eq!(id, PLAY_RESET_SCORE_S2C_ID);
+        assert_eq!(id, 0x50);
+        assert_eq!(ResetScore::decode_body(&pkt[n + m..]).unwrap().0, v);
+        // None = 清该实体所有分：entity + 单个 0x00。
+        let all = ResetScore::new("Steve", None);
+        let mut b = Vec::new();
+        all.encode_body(&mut b);
+        assert_eq!(b, [&[0x05u8][..], b"Steve", &[0x00][..]].concat());
+        assert_eq!(ResetScore::decode_body(&b).unwrap().0, all);
+        // 空 objective 名（合法 clear 语义，admin 层可选校验）对称。
+        let empty = ResetScore::new("A", Some(String::new()));
+        let mut e = Vec::new();
+        empty.encode_body(&mut e);
+        assert_eq!(ResetScore::decode_body(&e).unwrap().0, empty);
+    }
+
+    #[test]
+    fn reset_score_rejects_bad_bool_and_truncation() {
+        let v = ResetScore::new("Steve", Some("obj".into()));
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        // 逐字节截断全部拒绝。
+        for cut in 1..body.len() {
+            assert!(ResetScore::decode_body(&body[..cut]).is_err(), "cut {cut}");
+        }
+        assert!(ResetScore::decode_body(&[]).is_err());
+        // 坏 bool（2）整包拒绝。
+        let mut bad = body.clone();
+        bad[6] = 0x02;
+        assert!(ResetScore::decode_body(&bad).is_err());
+        // None 形态截断（缺 bool）拒绝。
+        assert!(ResetScore::decode_body(&[0x01, b'A']).is_err());
     }
 
     #[test]

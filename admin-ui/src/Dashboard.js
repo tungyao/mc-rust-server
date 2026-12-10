@@ -54,6 +54,10 @@ const dashboardTemplate = `
         <n-button size="small" @click="setWeatherNow">设置天气</n-button>
         <span class="muted">{{ weatherMsg }}</span>
       </div>
+      <div class="row">
+        <span class="muted">P110 渐变等级（仅服务端 state 展示，0x27 仍二值 snap）：</span>
+        <code>{{ weatherLevelsText }}</code>
+      </div>
     </n-card>
 
     <n-card size="small" title="存档运维（P54 A5）">
@@ -291,6 +295,32 @@ const dashboardTemplate = `
         未实现：777 system_chat 包体无抓包真值，不猜字节（见计划 §6.4）。接口返回 501。
       </n-alert>
     </n-card>
+
+    <n-card size="small" title="P110 包级残留（删分 / 爆炸）">
+      <n-alert type="info" :show-icon="false">
+        ResetScore 0x50（双源确认：Pumpkin + wiki 26.3）删分；Explode 0x24 全服广播，
+        最小实现只带位置/强度/粒子/音，不做破坏方块列表与击退。天气渐变仅为服务端
+        state + 此面板展示，0x27 包序不变。
+      </n-alert>
+      <div class="row">
+        <span class="label">删分榜</span>
+        <n-input v-model:value="resetObjective" size="small" placeholder="留空=全部" style="width: 120px" />
+        <span class="label">玩家</span>
+        <n-input v-model:value="resetPlayer" size="small" style="width: 120px" />
+        <n-button size="small" type="error" secondary @click="resetScoreNow">删分 0x50</n-button>
+        <span class="muted">{{ resetMsg }}</span>
+      </div>
+      <div class="row">
+        <span class="label">爆炸 x/y/z</span>
+        <n-input-number v-model:value="explodeX" size="small" style="width: 90px" />
+        <n-input-number v-model:value="explodeY" size="small" style="width: 90px" />
+        <n-input-number v-model:value="explodeZ" size="small" style="width: 90px" />
+        <span class="label">半径</span>
+        <n-input-number v-model:value="explodeRadius" :min="0" size="small" style="width: 90px" />
+        <n-button size="small" type="warning" secondary @click="explodeNow">触发 0x24</n-button>
+        <span class="muted">{{ explodeMsg }}</span>
+      </div>
+    </n-card>
   </div>
 `;
 
@@ -402,10 +432,25 @@ export const Dashboard = {
       { label: '雨', value: 'rain' },
       { label: '雷暴', value: 'thunder' },
     ];
+    // P110：渐变等级只做后台展示（服务端 state 推进，0x27 发包二值不变）。
+    const weatherLevelsText = computed(() => {
+      const r = Number(world.value?.rain_level ?? 0);
+      const t = Number(world.value?.thunder_level ?? 0);
+      return `雨 ${r.toFixed(2)} / 雷 ${t.toFixed(2)}`;
+    });
     const boolOptions = [
       { label: '关', value: false },
       { label: '开', value: true },
     ];
+    // P110：删分 / 爆炸后台联动（端点见 admin_scoreboard.rs / admin_effects.rs）。
+    const resetObjective = ref('');
+    const resetPlayer = ref('');
+    const resetMsg = ref('');
+    const explodeX = ref(0);
+    const explodeY = ref(64);
+    const explodeZ = ref(0);
+    const explodeRadius = ref(4);
+    const explodeMsg = ref('');
     const journalKeep = ref(10000);
     const journalMsg = ref('');
     const trimming = ref(false);
@@ -538,6 +583,27 @@ export const Dashboard = {
         if (!r.body.ok) message.error(weatherMsg.value);
       } catch (e) { weatherMsg.value = 'weather failed: ' + e; message.error(weatherMsg.value); }
       await refreshWorld();
+    }
+    async function resetScoreNow() {
+      try {
+        const body = { player: resetPlayer.value };
+        if (resetObjective.value.trim()) body.objective = resetObjective.value.trim();
+        const r = await jpost('/api/scoreboard/scores/reset', body);
+        resetMsg.value = r.body.ok
+          ? `0x50 已发 ${r.body.sent} 个连接` : JSON.stringify(r.body);
+        if (!r.body.ok) message.error(resetMsg.value);
+      } catch (e) { resetMsg.value = 'reset failed: ' + e; message.error(resetMsg.value); }
+    }
+    async function explodeNow() {
+      try {
+        const r = await jpost('/api/effects/explode', {
+          x: Number(explodeX.value), y: Number(explodeY.value), z: Number(explodeZ.value),
+          radius: Number(explodeRadius.value),
+        });
+        explodeMsg.value = r.body.ok
+          ? `0x24 已发 ${r.body.sent} 个连接` : JSON.stringify(r.body);
+        if (!r.body.ok) message.error(explodeMsg.value);
+      } catch (e) { explodeMsg.value = 'explode failed: ' + e; message.error(explodeMsg.value); }
     }
     async function trimNow() {
       trimming.value = true;
@@ -744,7 +810,9 @@ export const Dashboard = {
       recipeCat, recipeCatOptions, recipeQuery, recipes, filteredRecipes,
       visibleRecipes, recipeHint, selectedRecipe, selectedRecipeDetail, craft9Text,
       timeTick, timeMsg, setTimePreset, setCustomTime,
-      weatherPreset, weatherOptions, weatherDuration, weatherMsg, setWeatherNow,
+      weatherPreset, weatherOptions, weatherDuration, weatherMsg, weatherLevelsText, setWeatherNow,
+      resetObjective, resetPlayer, resetMsg, resetScoreNow,
+      explodeX, explodeY, explodeZ, explodeRadius, explodeMsg, explodeNow,
       journalKeep, journalMsg, trimming, trimNow,
       throttleEnabled, throttleMax, boolOptions, throttleMsg, applyThrottle,
       craftClearUser, craftMsg, clearCraft9,

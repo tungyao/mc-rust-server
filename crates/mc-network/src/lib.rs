@@ -9,6 +9,7 @@ pub mod commands;
 pub mod config;
 pub mod drop_state;
 pub mod equipment;
+pub mod explode; // P110：Explode 0x24 最小触发（后台入口）
 pub mod fluid_sync;
 pub mod framing;
 pub mod handshake_route;
@@ -112,6 +113,8 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
     if let Some(hub) = &config.hub {
         hub.set_throttle(config.broadcast_throttle);
     }
+    // P110：天气渐变仅推进服务端展示 state；默认关闭，生产入口显式打开。
+    config.world_time.set_weather_ramp(config.weather_ramp);
     // P54 A6：唯一物理 ticker 同时推进全局时间/天气；天气到期回晴走 0x27 真包
     //（P79 broadcast_weather 全服广播，hub 未注入时只记日志）。
     // P18 掉落物理：全服唯一 ticker 在这里启动一次（50ms）。各连接的 play_loop

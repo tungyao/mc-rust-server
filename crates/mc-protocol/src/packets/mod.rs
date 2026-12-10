@@ -22,6 +22,7 @@ pub mod play_command_execute;
 pub mod play_commands;
 pub mod play_components;
 pub mod play_effects;
+pub mod play_explode; // P110：Explode 0x24（双源布局，见文件头）
 pub mod play_entity;
 pub mod play_equipment;
 pub mod play_info;
@@ -104,6 +105,7 @@ pub use play_command_execute::*;
 pub use play_commands::*;
 pub use play_components::*;
 pub use play_effects::*;
+pub use play_explode::*;
 pub use play_entity::*;
 pub use play_equipment::*;
 pub use play_info::*;
@@ -292,6 +294,7 @@ mod registry_id_tests {
             (super::PLAY_SET_SCORE_S2C_ID, "clientbound.play", "set_score"),
             (super::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID, "clientbound.play", "set_display_objective"),
             (super::PLAY_AWARD_STATS_S2C_ID, "clientbound.play", "award_stats"),
+            (super::PLAY_RESET_SCORE_S2C_ID, "clientbound.play", "reset_score"),
             (super::PLAY_COMMANDS_S2C_ID, "clientbound.play", "commands"),
             (super::PLAY_CHAT_COMMAND_C2S_ID, "serverbound.play", "chat_command"),
             (super::PLAY_COMMAND_SUGGESTION_C2S_ID, "serverbound.play", "command_suggestion"),
@@ -299,6 +302,7 @@ mod registry_id_tests {
             (super::PLAY_SOUND_EFFECT_S2C_ID, "clientbound.play", "sound"),
             (super::PLAY_LEVEL_EVENT_S2C_ID, "clientbound.play", "level_event"),
             (super::PLAY_LEVEL_PARTICLES_S2C_ID, "clientbound.play", "level_particles"),
+            (super::PLAY_EXPLODE_S2C_ID, "clientbound.play", "explode"),
             (super::PLAY_SET_EQUIPMENT_S2C_ID, "clientbound.play", "set_equipment"),
             (super::PLAY_UPDATE_MOB_EFFECT_S2C_ID, "clientbound.play", "update_mob_effect"),
             (super::PLAY_REMOVE_MOB_EFFECT_S2C_ID, "clientbound.play", "remove_mob_effect"),

@@ -164,6 +164,8 @@ fn main() {
         .with_drops(Arc::clone(&drop_state))
         .with_hub(Arc::clone(&hub))
         .with_fluid(Arc::clone(&fluid))
+        // P110：生产入口开启天气渐变 state 推进（0x27 包序不变）。
+        .with_weather_ramp(true)
         // P43：生产入口开启玩家实体互见（旧入口/既有 e2e 仍走默认关闭）。
         .with_player_visibility(true)
         // P78：生产入口开启聊天广播（join/quit SystemChat 公告；旧 e2e 默认关闭）。
@@ -178,6 +180,8 @@ fn main() {
         // P86：生产入口开启记分板（0x6C/0x70/0x64）与统计同步（0x03；旧 e2e 默认关闭）。
         .with_scoreboard(true)
         .with_award_stats(true)
+        // P110：生产入口开启删分（0x50 ResetScore）标记；库默认关闭。
+        .with_reset_score(true)
         // P82：生产入口开启能力同步 0x41（Join 直补 + gamemode 联动；旧 e2e 默认关闭）。
         .with_player_abilities(true)
         // P83：生产入口开启配方书（Join 直补 Settings 全关 + Add 全量 1185；旧 e2e 默认关闭）。
@@ -191,6 +195,8 @@ fn main() {
         // P88：生产入口开启音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音；
         // 后台手动触发；旧 e2e 默认关闭）。
         .with_sound_particles(true)
+        // P110：生产入口开启爆炸（0x24 Explode）标记；库默认关闭。
+        .with_explode(true)
         // P89：生产入口开启可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 互补；
         // 旧 e2e 默认关闭）。
         .with_equipment(true)
