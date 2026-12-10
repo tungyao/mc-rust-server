@@ -3,5 +3,6 @@
 pub mod admin;
 pub mod admin_effects;
 pub mod admin_items;
+pub mod admin_potion_effects;
 pub mod admin_scoreboard;
 pub mod admin_tab;

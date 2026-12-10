@@ -140,6 +140,13 @@ pub struct DropState {
     pub(super) pending_settings: Mutex<HashMap<u64, (u8, u8)>>,
     /// legacy（无 redb）模式的内存统计兜底；redb 模式真相源是 `stats` 表。
     pub(super) stats_mem: Mutex<HashMap<(String, u32, u32), u64>>,
+    /// P94：per-conn 活跃药水效果（conn_id -> 效果列表）。只存内存（不落 players
+    /// 存档，断线/重启即失效，见 `drop_state::mob_effects` 头部残留声明）；
+    /// 推进只由唯一 ticker 的 `tick_mob_effects` 做，连接侧绝不 tick。
+    pub(super) mob_effects: Mutex<HashMap<u64, Vec<mc_world::potion_effects::ActiveMobEffect>>>,
+    /// P94：药水效果开关（库默认关，`serve` 按 NetConfig 注入；关时 ticker 不推进、
+    /// 饮用路径不生效，旧 e2e 包流逐字节不变）。
+    pub(super) potion_effects_enabled: AtomicBool,
 }
 
 impl DropState {
@@ -209,6 +216,8 @@ impl DropState {
             orb_synced: Mutex::new(HashMap::new()),
             pending_settings: Mutex::new(HashMap::new()),
             stats_mem: Mutex::new(HashMap::new()),
+            mob_effects: Mutex::new(HashMap::new()),
+            potion_effects_enabled: AtomicBool::new(false),
         };
         if let Some(store) = &me.store {
             match store.timers() {

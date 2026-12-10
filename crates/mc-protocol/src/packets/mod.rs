@@ -23,6 +23,7 @@ pub mod play_entity;
 pub mod play_equipment;
 pub mod play_info;
 pub mod play_login;
+pub mod play_mob_effect;
 pub mod play_recipe_book;
 pub mod play_scoreboard;
 pub mod play_sync;
@@ -99,6 +100,7 @@ pub use play_entity::*;
 pub use play_equipment::*;
 pub use play_info::*;
 pub use play_login::*;
+pub use play_mob_effect::*;
 pub use play_recipe_book::*;
 pub use play_scoreboard::*;
 pub use play_sync::*;
@@ -172,6 +174,8 @@ mod registry_id_tests {
             (super::PLAY_LEVEL_EVENT_S2C_ID, "clientbound.play", "level_event"),
             (super::PLAY_LEVEL_PARTICLES_S2C_ID, "clientbound.play", "level_particles"),
             (super::PLAY_SET_EQUIPMENT_S2C_ID, "clientbound.play", "set_equipment"),
+            (super::PLAY_UPDATE_MOB_EFFECT_S2C_ID, "clientbound.play", "update_mob_effect"),
+            (super::PLAY_REMOVE_MOB_EFFECT_S2C_ID, "clientbound.play", "remove_mob_effect"),
             (super::PLAY_LOGIN_PLAY_ID, "clientbound.play", "login"),
             (super::PLAY_PLAYER_POSITION_SYNC_ID, "clientbound.play", "player_position"),
             (super::PLAY_KEEPALIVE_S2C_ID, "clientbound.play", "keep_alive"),

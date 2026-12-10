@@ -206,6 +206,8 @@ impl DropState {
         self.exhaustions.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.orb_synced.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.pending_settings.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        // P94：活跃药水效果只存内存，断线即失效（不落盘，见 mob_effects 头部残留）。
+        self.mob_effects.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         if let Some(mut inv) = self.lock_invs().remove(&conn_id) {
             inv.stow_cursor();
             self.persist_inventory(conn_id, user_tag, &inv);

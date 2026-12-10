@@ -84,6 +84,9 @@ pub struct NetConfig {
     /// P89 可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 新老人互补）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub equipment: bool,
+    /// P94 药水效果（喝药 UpdateMobEffect + ticker 倒计时/到期 RemoveMobEffect；
+    /// 后台 /api/effect 手动施加）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
+    pub potion_effects: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
@@ -141,6 +144,7 @@ impl Default for NetConfig {
             commands: false,
             sound_particles: false,
             equipment: false,
+            potion_effects: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -190,6 +194,7 @@ impl NetConfig {
             commands: false,
             sound_particles: false,
             equipment: false,
+            potion_effects: false,
             tool_rules: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -343,6 +348,12 @@ impl NetConfig {
         self
     }
 
+    /// P94：开启药水效果（喝药上效果 + 到期 Remove；后台手动施加同理）。
+    pub fn with_potion_effects(mut self, enabled: bool) -> Self {
+        self.potion_effects = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -437,6 +448,7 @@ mod tests {
         assert!(!cfg.equipment, "P89 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.scoreboard && !cfg.award_stats, "P86 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.commands, "P87 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.potion_effects, "P94 must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
     }
 
@@ -478,6 +490,10 @@ mod tests {
         assert!(cfg.equipment);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).equipment);
         assert!(!NetConfig::default().equipment, "P89 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_potion_effects(true);
+        assert!(cfg.potion_effects);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).potion_effects);
+        assert!(!NetConfig::default().potion_effects, "P94 must be opt-in to preserve legacy packet streams");
     }
 
     #[test]

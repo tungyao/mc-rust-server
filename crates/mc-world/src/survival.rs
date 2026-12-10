@@ -133,6 +133,27 @@ impl SurvivalState {
         applied
     }
 
+    /// P94 回血（治疗药水/再生结算）：钳制到上限，返回是否实际变化。
+    pub fn heal(&mut self, amount: f32) -> bool {
+        if self.is_dead() || amount <= 0.0 || !amount.is_finite() {
+            return false;
+        }
+        let before = self.health;
+        self.health = (self.health + amount).min(MAX_HEALTH);
+        self.health != before
+    }
+
+    /// P94 扣血（伤害药水/中毒结算）：最低钳到 0（可致死），返回是否实际变化；
+    /// 已死亡不再扣。Poison 不低于 1 HP 的下限由调用方在了结逻辑里另行钳制。
+    pub fn hurt(&mut self, amount: f32) -> bool {
+        if self.is_dead() || amount <= 0.0 || !amount.is_finite() {
+            return false;
+        }
+        let before = self.health;
+        self.health = (self.health - amount).max(0.0);
+        self.health != before
+    }
+
     /// 进食：补饥饿并按食物饱和值补饱和（都钳制到上限）；返回是否发生变化。
     pub fn eat(&mut self, food: i32, saturation: f32) -> bool {
         let before = (self.food, self.saturation);
@@ -189,6 +210,26 @@ pub fn food_for_item(item_id: i32) -> Option<(i32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heal_and_hurt_clamp_and_report_change() {
+        let mut s = SurvivalState { health: 10.0, food: 20, saturation: 5.0 };
+        assert!(s.heal(4.0));
+        assert_eq!(s.health, 14.0);
+        assert!(s.heal(99.0));
+        assert_eq!(s.health, MAX_HEALTH, "heal clamps at max");
+        assert!(!s.heal(1.0), "full health reports no change");
+        assert!(s.hurt(6.0));
+        assert_eq!(s.health, 14.0);
+        assert!(s.hurt(999.0));
+        assert_eq!(s.health, 0.0, "hurt can kill (instant damage / starvation path)");
+        assert!(!s.hurt(1.0), "corpse takes no further damage");
+        assert!(!s.heal(4.0), "corpse cannot be healed (respawn restores full)");
+        let mut t = SurvivalState::full();
+        assert!(!t.hurt(0.0) && !t.heal(0.0));
+        assert!(!t.hurt(f32::NAN) && !t.heal(f32::INFINITY));
+        assert_eq!(t.health, MAX_HEALTH);
+    }
 
     #[test]
     fn full_state_is_default_and_sanitizes() {

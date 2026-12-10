@@ -53,9 +53,11 @@ impl DropState {
     }
 
     /// 坠落伤害（连接侧落地判定调用）；返回扣血后的状态快照。
+    /// P94：先过活跃效果被动钩子（Slow Falling 全免 / Jump Boost 按级减等效距离）。
     pub fn apply_fall(&self, conn_id: u64, blocks: f64) -> Option<SurvivalState> {
+        let effective = self.fall_blocks_after_effects(conn_id, blocks);
         let (after, _) = self.apply_survival(conn_id, |s| {
-            s.fall_damage(blocks);
+            s.fall_damage(effective);
         })?;
         Some(after)
     }
@@ -151,6 +153,9 @@ impl DropState {
         }
         // P53 A7：死亡计数在既有死亡路径本地累加（不发包、不新增 ticker）。
         self.record_stat(conn_id, mc_world::store::stat_id::DEATHS);
+        // P94：死亡清效果（vanilla data_kept=0；Respawn 后客户端为新实体，不补发
+        // RemoveMobEffect——与连接侧重生回城包序一同生效，见 mob_effects 头部）。
+        self.clear_mob_effects(conn_id);
         // P53 A2：复活回满状态时疲劳度也归零（与背包存档同步）。
         self.exhaustions.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, 0.0);
         if let Some(inv) = self.lock_invs().get_mut(&conn_id) {

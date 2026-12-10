@@ -279,7 +279,7 @@ fn query_param(query: &str, key: &str) -> Option<String> {
 /// 由 `username`（精确匹配，大小写敏感）/ `conn_id` / `uuid`（P51，大小写无关）
 /// 解析在线连接。三者按 uuid → username → conn_id 优先级，旧字段一个不删。
 /// 先快照后丢锁（计划 §6.2），返回 `(conn_id, username)`。
-fn resolve_conn(
+pub(crate) fn resolve_conn(
     state: &AdminState,
     username: Option<&str>,
     conn_id: Option<u64>,
@@ -1210,6 +1210,11 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("POST", "/api/teams") => crate::admin_tab::handle_teams_post(state, &req.body),
         ("POST", "/api/teams/members") => crate::admin_tab::handle_team_members_post(state, &req.body),
         ("GET", "/api/scoreboard") => crate::admin_scoreboard::handle_scoreboard_get(state),
+        ("GET", "/api/effects") => crate::admin_potion_effects::handle_effects_get(state),
+        ("POST", "/api/effect") => crate::admin_potion_effects::handle_effect_post(state, &req.body),
+        ("POST", "/api/effect-clear") => {
+            crate::admin_potion_effects::handle_effect_clear_post(state, &req.body)
+        }
         ("POST", "/api/effects/sound") => crate::admin_effects::handle_effects_sound_post(state, &req.body),
         ("POST", "/api/effects/particles") => {
             crate::admin_effects::handle_effects_particles_post(state, &req.body)

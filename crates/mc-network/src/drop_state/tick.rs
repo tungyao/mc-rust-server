@@ -172,6 +172,11 @@ impl DropState {
         self.tick_furnaces();
         // P69 酿造：同一唯一 ticker 内推进，连接侧绝不碰。
         self.tick_brewing();
+        // P94 药水效果：同一唯一 ticker 内倒计时/周期结算/到期摘除（开关关时跳过，
+        // 旧包流逐字节不变）；连接侧只登记状态，绝不递减剩余时长（P18.1 R1）。
+        if self.potion_effects_enabled() {
+            self.tick_mob_effects();
+        }
     }
 
     /// P68：推进全部炉子会话（燃料消耗 + 进度 + 产物 + 0x12/0x13 差量同步）。
