@@ -7,6 +7,7 @@ mod admin_items;
 mod admin_potion_effects;
 mod admin_mobs; // P102：/api/mobs、/api/mob-spawn、/api/mob-kill（只入队，ticker drain）
 mod admin_trades; // P108：/api/trades、/api/trade-open（只入队 hub/DropState，不直写 socket）
+mod admin_vehicles; // P107：/api/vehicles、/api/vehicle-spawn（只入队，ticker drain）
 mod admin_scoreboard;
 mod admin_tab;
 mod config;
@@ -211,6 +212,9 @@ fn main() {
         .with_mobs(true)
         // P108：生产入口开启村民交易（窗口 9/menu 19；库默认关保持旧 e2e 包流）。
         .with_trading(true)
+        // P107：生产入口开启载具（船/矿车：后台生成/骑乘/MoveVehicle/持久化；
+        // 库默认关保持既有 e2e 包流，关时 Interact 只安全忽略）。
+        .with_vehicles(true)
         // P96：生产入口开启箱子容器（窗口 6/generic_9x3，27 槽按坐标共享 +
         // redb 落盘；库默认关保持既有 e2e 包流）。
         .with_chest_container(true)

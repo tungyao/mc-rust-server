@@ -102,6 +102,8 @@ pub struct PlayOptions {
     pub with_mobs: bool,
     /// P108 村民交易开关（默认关闭；关闭时 Interact/select_trade 安全忽略）。
     pub with_trading: bool,
+    /// P107 载具开关（默认关闭；关闭时 Interact 只安全确认存在、无载具包）。
+    pub with_vehicles: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P101 红石信号 MVP 开关（默认关闭；开时编辑后同步重算、拉杆可右键翻转）。
@@ -164,6 +166,7 @@ impl PlayOptions {
             redstone: false,
             with_mobs: false,
             with_trading: false,
+            with_vehicles: false,
         }
     }
 
@@ -325,6 +328,12 @@ impl PlayOptions {
     /// P108：打开村民交易窗口与 C2S 结算；默认关闭保持旧包流。
     pub fn with_trading(mut self, enabled: bool) -> Self {
         self.with_trading = enabled;
+        self
+    }
+
+    /// P107：打开载具同步与骑乘（需同时带 drops/mutable_world/drops 开关）；默认关闭。
+    pub fn with_vehicles(mut self, enabled: bool) -> Self {
+        self.with_vehicles = enabled;
         self
     }
 

@@ -7,5 +7,6 @@ pub mod admin_items;
 pub mod admin_potion_effects;
 pub mod admin_mobs; // P102：与 main.rs 同步声明（两边各自编译一份 admin）
 pub mod admin_trades; // P108：与 main.rs 同步声明
+pub mod admin_vehicles; // P107：与 main.rs 同步声明（/api/vehicles、/api/vehicle-spawn）
 pub mod admin_scoreboard;
 pub mod admin_tab;

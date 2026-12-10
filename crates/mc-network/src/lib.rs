@@ -24,6 +24,7 @@ pub mod recipe_book;
 pub mod scoreboard;
 pub mod socket_ecs;
 pub mod sound_particles;
+pub mod vehicle_sync; // P107：载具连接侧同步（SetPassengers/MoveVehicle，池复用生物池）
 pub mod status_route;
 pub mod tab_team;
 mod timer_spec;
@@ -150,12 +151,14 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
         }
         // P54 A6：时间/天气挂同一个 50ms ticker，绝不随连接数倍增。
         drops.set_world_time(Arc::clone(&config.world_time));
-        // P102：生物开关在启动 ticker 前注入，并按当前世界恢复存量活体生物（构造时已抬分配器）。
+        // P102/P107：生物/载具开关在启动 ticker 前注入，并按当前世界恢复存量
+        // 活体生物与载具（同一 redb entities 表；构造时已抬分配器）。
         drops.set_mobs_enabled(config.with_mobs);
-        if config.with_mobs {
+        drops.set_vehicles_enabled(config.with_vehicles);
+        if config.with_mobs || config.with_vehicles {
             let adopted = drops.adopt_persisted_mobs(world);
             if adopted > 0 {
-                info!("restored {adopted} persisted mobs (redb entities table)");
+                info!("restored {adopted} persisted mobs/vehicles (redb entities table)");
             }
         }
         // P22：重启后把存量小麦重新纳入生长（内存跟踪丢失，override 还在）。

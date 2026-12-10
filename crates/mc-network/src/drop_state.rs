@@ -35,6 +35,7 @@ mod tests;
 mod tick;
 mod timer_io;
 mod trading; // P108：交易会话 + 使用次数/库存（admin 只入队/写状态，不直写 socket）
+mod vehicle; // P107：载具开关/单乘客登记/断线清理（本体复用生物池）
 
 pub use gameplay::{enchant_code, gamemode_code, stat_name};
 pub use mob_effects::AppliedEffect;
