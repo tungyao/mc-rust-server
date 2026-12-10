@@ -51,7 +51,7 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 ### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main` @ `fdc0ffb`（P94–P110 共 17 个任务全合，已提交；`origin/main` 停在 P74 `fe623fb`，P75 起 40+ 提交待 push）；
+**仓库状态**：`main` @ `57ed443`（P94–P110 共 17 个任务全合，已提交并 push 到 `origin/main`，领先 0）；
 `cargo test --workspace --exclude mc-server` **922 passed** + `cargo test -p mc-server` **140 passed**（17 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
 `cargo check --workspace --tests`、`scripts/check_budget.sh`（仅 mod.rs/crafting.rs 旧 WARN）、
 `node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
@@ -2860,7 +2860,7 @@ PlayerChat 签名链 + INITIALIZE_CHAT 密钥交换仍缺，P78 SystemChat 路�
 
 ## 8. Git 状态 / 提交注意
 
-- **P75 起未 push**：`main` @ `fdc0ffb`（P94–P110 共 17 任务全合）超前 `origin/main`（`fe623fb`）40+ 个提交；
+- **P75 起已 push**：`main` @ `57ed443`（P94–P110 共 17 任务全合）超前 `origin/main` 0 个提交（已 push）；
   下轮 push 前先确认 live 服无新 world 脏数据。不提交：
   `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
 - 当前分支 `main` @ `fdc0ffb`（P94–P110 共 17 任务全合；922+140 测试全绿）；P19–P110 均已合入，历史提交见
