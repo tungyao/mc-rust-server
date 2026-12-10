@@ -73,9 +73,15 @@ pub struct PlayOptions {
     /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185；内容静态不走 hub）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub recipe_book: bool,
-    /// P87 命令声明（Join 直补 Commands 0x10，15 节点；C2S 执行语义不动）开关：
+    /// P87 命令声明（Join 直补 Commands 0x10，15 节点）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub commands: bool,
+    /// P95 命令真执行（C2S `chat_command` 0x07 执行 + 补全 0x0F 响应；默认关闭，
+    /// 关闭时命令包仍被安全忽略不断线，生产入口显式打开）。
+    pub command_execute: bool,
+    /// P95 全局时间/天气状态（与 `NetConfig.world_time` 同一 Arc 透传；
+    /// `/time`、`/weather` 命令的权威状态，admin 与唯一 ticker 共用同一份）。
+    pub world_time: Arc<mc_world::world_time::WorldTimeState>,
     /// P88 音效/粒子反馈（破坏 LevelEvent 2001 + block 粒子视距扇出；
     /// 进服/重生 SoundEffect 一次；后台手动触发）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
@@ -126,6 +132,8 @@ impl PlayOptions {
             player_abilities: false,
             recipe_book: false,
             commands: false,
+            command_execute: false,
+            world_time: Arc::new(mc_world::world_time::WorldTimeState::default()),
             sound_particles: false,
             equipment: false,
         }
@@ -235,6 +243,18 @@ impl PlayOptions {
     /// P87：打开命令声明 0x10（Join 直补 15 节点；默认关闭）。
     pub fn with_commands(mut self, enabled: bool) -> Self {
         self.commands = enabled;
+        self
+    }
+
+    /// P95：打开命令真执行（`chat_command` 0x07 + 补全 0x0F；默认关闭）。
+    pub fn with_command_execute(mut self, enabled: bool) -> Self {
+        self.command_execute = enabled;
+        self
+    }
+
+    /// P95：注入全局时间/天气状态（与 admin/ticker 共用同一 Arc）。
+    pub fn with_world_time(mut self, time: Arc<mc_world::world_time::WorldTimeState>) -> Self {
+        self.world_time = time;
         self
     }
 
@@ -693,7 +713,7 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
         send_join_recipe_book(stream, opts).await?;
     }
     // P87：命令声明 0x10（Join 序列尾部，配方书之后、天气直补之前，不插既有包序；
-    // 开关默认关，旧包流不变；C2S 执行语义不动）。
+    // 开关默认关，旧包流不变；C2S 执行归 P95 command_execute 开关）。
     if opts.commands {
         send_join_commands(stream, opts).await?;
     }

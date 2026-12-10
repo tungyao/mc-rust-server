@@ -179,6 +179,8 @@ fn main() {
         .with_recipe_book(true)
         // P87：生产入口开启命令声明（Join 直补 Commands 0x10；旧 e2e 默认关闭）。
         .with_commands(true)
+        // P95：生产入口开启命令真执行（chat_command 0x07 + 补全 0x0F；旧 e2e 默认关闭）。
+        .with_command_execute(true)
         // P88：生产入口开启音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音；
         // 后台手动触发；旧 e2e 默认关闭）。
         .with_sound_particles(true)

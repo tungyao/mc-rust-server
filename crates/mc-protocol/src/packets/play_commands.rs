@@ -36,8 +36,9 @@
 //!   （root 无从索引；本服恒发 15 节点树）。
 //! - component 不涉及（本包无 component 段）；名字/identifier 走普通 String
 //!
-//! 残留：`minecraft:*` parser 全系；redirect 重定向树；`command_suggestions`
-//! （0x0F）按需补全包不做（本任务只发声明，不改 C2S `chat_command` 执行语义）。
+//! 残留：`minecraft:*` parser 全系；redirect 重定向树。
+//! （P95 起 `command_suggestions` 0x0F 按需补全与 C2S `chat_command` 执行在
+//! `play_command_execute.rs` + `mc-network::command_exec`，本文件只管声明树。）
 
 use crate::packets::codec::{
     decode_string, encode_packet, encode_string, read_f32_be, read_f64_be, read_i32_be,
