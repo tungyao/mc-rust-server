@@ -26,6 +26,7 @@ pub mod play_info;
 pub mod play_login;
 pub mod play_mob_effect;
 pub mod play_player_chat;
+pub mod play_mob; // P102：生物 Spawn/元数据 + C2S Attack/Interact（双源见文件头）
 pub mod play_recipe_book;
 pub mod play_scoreboard;
 pub mod play_sync;
@@ -105,6 +106,7 @@ pub use play_info::*;
 pub use play_login::*;
 pub use play_mob_effect::*;
 pub use play_player_chat::*;
+pub use play_mob::*;
 pub use play_recipe_book::*;
 pub use play_scoreboard::*;
 pub use play_sync::*;

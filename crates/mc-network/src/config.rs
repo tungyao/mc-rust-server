@@ -94,6 +94,9 @@ pub struct NetConfig {
     /// P94 药水效果（喝药 UpdateMobEffect + ticker 倒计时/到期 RemoveMobEffect；
     /// 后台 /api/effect 手动施加）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub potion_effects: bool,
+    /// P102 生物（被动生物 MVP：生成/游走/同步/攻击击杀）开关；
+    /// 默认 false 保持既有 e2e 包流（无生物同步、攻击包安全忽略），生产入口显式打开。
+    pub with_mobs: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P101 红石信号 MVP 开关；库默认 false（红石方块仍可放挖、灯门无响应），生产入口显式打开。
@@ -156,6 +159,7 @@ impl Default for NetConfig {
             sound_particles: false,
             equipment: false,
             potion_effects: false,
+            with_mobs: false,
             tool_rules: false,
             redstone: false,
             socket_mode: SocketMode::Net,
@@ -209,6 +213,7 @@ impl NetConfig {
             sound_particles: false,
             equipment: false,
             potion_effects: false,
+            with_mobs: false,
             tool_rules: false,
             redstone: false,
             socket_mode: SocketMode::Net,
@@ -383,6 +388,13 @@ impl NetConfig {
         self
     }
 
+    /// P102：开启生物同步与攻击结算（需同时带 drops/mutable_world/hub 才真正生效）；
+    /// 默认关闭，无生物包、攻击/交互包只安全忽略。
+    pub fn with_mobs(mut self, enabled: bool) -> Self {
+        self.with_mobs = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -535,6 +547,10 @@ mod tests {
         assert!(cfg.potion_effects);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).potion_effects);
         assert!(!NetConfig::default().potion_effects, "P94 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_mobs(true);
+        assert!(cfg.with_mobs);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).with_mobs);
+        assert!(!NetConfig::default().with_mobs, "P102 must be opt-in to preserve legacy packet streams");
     }
 
     #[test]

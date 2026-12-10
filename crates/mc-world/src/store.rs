@@ -161,6 +161,7 @@ pub struct TimerRecord {
     pub spec: u8,
 }
 
+mod mobs; // P102：redb `entities` 表（活体生物；旧库缺表按空）
 mod p54;
 pub use p54::{
     brew_session_key, campfire_state_key, craft_container_key, furnace_session_key, smith_session_key,

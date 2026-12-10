@@ -214,6 +214,8 @@ impl DropState {
         }
         self.lock_uuids().remove(&conn_id);
         self.lock_known().remove(&conn_id);
+        // P102：生物 known/已同步位置随断线清理（与物品 known 同点）。
+        self.mob_forget_conn(conn_id);
     }
 
     /// 背包刷盘（拾取/放置后调用）。
@@ -238,6 +240,8 @@ impl DropState {
                 }
             }
         }
+        // P102：60s/退出刷盘点同样整表写活体生物（与背包同节拍，不另开 ticker）。
+        self.persist_mobs();
         // P39：60s/退出也刷一次 tick 基线（即使这期间没有任何 timer 变化），
         // 使重启后的 now 尽量贴近停机时刻；timer 写入本身已同事务更新基线。
         if let Some(store) = &self.store {

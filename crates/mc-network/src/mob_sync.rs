@@ -1,0 +1,361 @@
+//! mob_sync: P102 生物同步与攻击结算（只兼容 26.3/777）。
+//!
+//! 与物品同步同范式、独立文件：物理只在全服唯一 ticker（见
+//! `drop_state::tick::physics_tick`），本模块只做连接侧差集——
+//! - 视距 known（per-conn 独立集，在 `DropState`）：进视距补发
+//!   `AddEntity(0x01)` + `SetEntityData(0x65)`，出视距/死亡/被清除发
+//!   `RemoveEntities(0x4E)`；
+//! - 位置变化走 `entity_position_sync(0x23)` 绝对坐标（含 on-ground），
+//!   hp/名字变化补 `SetEntityData(0x65)`；
+//! - 攻击命中在本连接的 play_loop 内结算（伤害常量见
+//!   `mc_world::mob::MOB_BAREHAND_DAMAGE`，理想化非 vanilla），死亡走现有
+//!   掉落/经验球池落子并同步（本任务不做 HurtAnimation/DamageEvent，发包归 p109）。
+//!
+//! 本文件是 sync 层（发包），池本体在 `mc-world::mob`、池接入在
+//! `drop_state::mob`，三层分文件避免单文件超限。
+
+use crate::chunk_view::ChunkView;
+use crate::drop_state::{DropState, MobSyncedState};
+use crate::login_route::drop_sync::{
+    broadcast_entity_to_viewers, broadcast_orb_to_viewers, send_orb_spawn, send_spawn,
+};
+use crate::login_route::login::{write_packet_any, PlayOptions};
+use mc_protocol::packets;
+use mc_world::{MobEntity, MutableWorld, MOB_BAREHAND_DAMAGE};
+use std::collections::HashSet;
+use std::io;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tracing::debug;
+
+/// 攻击距离上限（眼位到生物脚中心，格；MVP 简化，不做方块遮挡射线判定，
+/// vanilla 的可见性/遮挡精确判定留 p109）。
+pub const MOB_ATTACK_RANGE: f64 = 8.0;
+
+fn data_body(mob: &MobEntity) -> Vec<u8> {
+    let mut body = Vec::new();
+    packets::MobEntityData {
+        entity_id: mob.id,
+        flags: 0,
+        custom_name: mob.custom_name.clone(),
+        no_gravity: false,
+        health: mob.hp,
+        baby: mob.baby,
+    }
+    .encode_body(&mut body);
+    body
+}
+
+fn spawn_body(mob: &MobEntity) -> Vec<u8> {
+    let mut body = Vec::new();
+    packets::SpawnMobEntity {
+        entity_id: mob.id,
+        uuid: mob.uuid,
+        entity_type_id: mob.entity_type_id,
+        x: mob.pos.0,
+        y: mob.pos.1,
+        z: mob.pos.2,
+        vel: packets::LpVec3 {
+            x: mob.vel.0,
+            y: mob.vel.1,
+            z: mob.vel.2,
+        },
+        pitch: packets::angle_byte(mob.pitch),
+        yaw: packets::angle_byte(mob.yaw),
+        head_yaw: packets::angle_byte(mob.yaw),
+    }
+    .encode_body(&mut body);
+    body
+}
+
+fn teleport_body(mob: &MobEntity) -> Vec<u8> {
+    let mut body = Vec::new();
+    packets::TeleportEntitySync {
+        entity_id: mob.id,
+        x: mob.pos.0,
+        y: mob.pos.1,
+        z: mob.pos.2,
+        yaw: mob.yaw,
+        pitch: mob.pitch,
+        on_ground: mob.on_ground,
+    }
+    .encode_body(&mut body);
+    body
+}
+
+async fn send_mob_remove<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    drops: &DropState,
+    ids: &[i32],
+) -> io::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut body = Vec::new();
+    packets::RemoveEntities { ids: ids.to_vec() }.encode_body(&mut body);
+    write_packet_any(
+        stream,
+        packets::PLAY_REMOVE_ENTITIES_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await?;
+    for id in ids {
+        drops.mob_unmark_known(opts.conn_id, *id);
+    }
+    Ok(())
+}
+
+/// 攻击结算结果（供 play_loop 记录/单测断言）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum MobAttackOutcome {
+    /// 开关关 / 目标不存在 / 超距 / 包非法：安全忽略，不发包。
+    Ignored,
+    Hit {
+        hp_left: f32,
+    },
+    Died {
+        entity: MobEntity,
+    },
+}
+
+/// 连接侧生物同步 tick（每 50ms，由 `tick_drops` 与超时分支共用同一节拍调用；
+/// 绝不推进物理，只做队列 drain（兜底，ticker 已 drain 时为空）+ 差集发包）。
+pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    drops: &DropState,
+    view: &ChunkView,
+) -> io::Result<()> {
+    if !opts.with_mobs {
+        return Ok(());
+    }
+    if let Some(world) = opts.mutable_world.as_deref() {
+        drops.drain_mob_commands(world);
+    }
+    let snapshots = drops.mob_snapshots();
+    let center = view.center();
+    let radius = view.radius();
+    let in_view: HashSet<i32> = snapshots
+        .iter()
+        .filter(|m| {
+            (m.chunk.0 - center.0).abs() <= radius && (m.chunk.1 - center.1).abs() <= radius
+        })
+        .map(|m| m.id)
+        .collect();
+
+    // 出视距/已消失（死亡、kill-all、despawn）→ Remove 并 unmark。
+    let gone: Vec<i32> = drops
+        .mob_known_ids(opts.conn_id)
+        .into_iter()
+        .filter(|id| !in_view.contains(id))
+        .collect();
+    send_mob_remove(stream, opts, drops, &gone).await?;
+
+    for mob in &snapshots {
+        if !in_view.contains(&mob.id) {
+            continue;
+        }
+        if !drops.mob_is_known(opts.conn_id, mob.id) {
+            write_packet_any(
+                stream,
+                packets::PLAY_SPAWN_ENTITY_S2C_ID,
+                &spawn_body(mob),
+                opts.threshold,
+            )
+            .await?;
+            let data = data_body(mob);
+            write_packet_any(
+                stream,
+                packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+                &data,
+                opts.threshold,
+            )
+            .await?;
+            drops.mob_mark_known(opts.conn_id, mob.id);
+            drops.mob_set_synced(opts.conn_id, mob.id, MobSyncedState::from_mob(mob));
+            continue;
+        }
+        let cur = MobSyncedState::from_mob(mob);
+        let Some(prev) = drops.mob_synced_state(opts.conn_id, mob.id) else {
+            // known 但无已同步状态（刚标记）：按位置补一次 Teleport 对齐。
+            write_packet_any(
+                stream,
+                packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID,
+                &teleport_body(mob),
+                opts.threshold,
+            )
+            .await?;
+            drops.mob_set_synced(opts.conn_id, mob.id, cur);
+            continue;
+        };
+        if !prev.same_place(&cur) {
+            write_packet_any(
+                stream,
+                packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID,
+                &teleport_body(mob),
+                opts.threshold,
+            )
+            .await?;
+        }
+        if !prev.same_data(&cur) {
+            write_packet_any(
+                stream,
+                packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+                &data_body(mob),
+                opts.threshold,
+            )
+            .await?;
+        }
+        if prev != cur {
+            drops.mob_set_synced(opts.conn_id, mob.id, cur);
+        }
+    }
+    drops.mob_synced_retain(opts.conn_id, &in_view);
+    Ok(())
+}
+
+/// 攻击命中结算（play_loop 的 Attack 分支调用）。`eye` 为攻击者眼位、
+/// `world` 用于死亡掉落落点。死亡时：先给攻击者发 Remove（mob），再把
+/// 掉落/经验球落入现有池并同步给攻击者与视距内其它连接（与挖掘掉落同序）。
+pub(crate) async fn handle_mob_attack<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    drops: &DropState,
+    world: &MutableWorld,
+    eye: (f64, f64, f64),
+    target_id: i32,
+) -> io::Result<MobAttackOutcome> {
+    if !opts.with_mobs {
+        return Ok(MobAttackOutcome::Ignored);
+    }
+    let Some(mob) = drops.mob_get(target_id) else {
+        return Ok(MobAttackOutcome::Ignored);
+    };
+    let target_center = (mob.pos.0, mob.pos.1 + 0.5, mob.pos.2);
+    let dx = target_center.0 - eye.0;
+    let dy = target_center.1 - eye.1;
+    let dz = target_center.2 - eye.2;
+    if (dx * dx + dy * dy + dz * dz).sqrt() > MOB_ATTACK_RANGE {
+        debug!("mob attack ignored out of range target={target_id}");
+        return Ok(MobAttackOutcome::Ignored);
+    }
+    let Some(outcome) = drops.apply_mob_damage(target_id, MOB_BAREHAND_DAMAGE) else {
+        return Ok(MobAttackOutcome::Ignored);
+    };
+    if !outcome.died {
+        // 受伤反馈（HurtAnimation/DamageEvent）归 p109；本阶段下个同步拍由
+        // hp 差集自动补发 SetEntityData（health 字段）。
+        return Ok(MobAttackOutcome::Hit {
+            hp_left: outcome.hp_left,
+        });
+    }
+    let dead = outcome.entity.clone();
+    // 攻击者先看生物消失；其它视者由各自 tick 的差集补 Remove（不共用物品 known）。
+    send_mob_remove(stream, opts, drops, &[dead.id]).await?;
+    drops.mob_synced_remove(opts.conn_id, dead.id);
+    // 死亡掉落：落入现有物品/经验球池（同一落点口径），即时同步给攻击者+视者；
+    // 即时失败不回滚死亡（池里已有实体，未同步的连接由 tick 差集补发）。
+    let (bx, bz, by) = (
+        dead.pos.0.floor() as i32,
+        dead.pos.2.floor() as i32,
+        dead.pos.1.floor() as i32,
+    );
+    let rest = world.drop_rest_y(bx, bz, by) as f64;
+    let chunk = mc_world::chunk_of_block(bx, bz);
+    for (item_id, count) in dead.death_drops() {
+        let id = drops.alloc_id();
+        let touched = {
+            let mut items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
+            match items.spawn(
+                id,
+                item_id,
+                count,
+                dead.pos.0,
+                dead.pos.1 + 0.5,
+                dead.pos.2,
+                rest,
+            ) {
+                Ok(t) => t,
+                Err(e) => {
+                    debug!("mob death drop spawn failed id={id} ({e})");
+                    continue;
+                }
+            }
+        };
+        for tid in touched {
+            if tid == id {
+                let _ = send_spawn(stream, opts, drops, tid).await;
+            }
+            broadcast_entity_to_viewers(opts, drops, chunk, tid);
+        }
+    }
+    let xp = dead.death_xp();
+    if xp > 0 {
+        let id = drops.alloc_id();
+        let spawned = {
+            let mut orbs = drops.orbs.lock().unwrap_or_else(|p| p.into_inner());
+            orbs.spawn(id, xp, dead.pos.0, dead.pos.1 + 0.5, dead.pos.2, rest)
+                .is_ok()
+        };
+        if spawned {
+            let _ = send_orb_spawn(stream, opts, drops, id).await;
+            broadcast_orb_to_viewers(opts, drops, chunk, id);
+        }
+    }
+    Ok(MobAttackOutcome::Died { entity: dead })
+}
+
+/// 交互包（右键）：本阶段只确认目标存在后安全忽略（无玩法效果；
+/// 喂食/繁殖归 p108、村民交易归 p108、骑乘归 p107，均在此入口扩展）。
+pub(crate) fn handle_mob_interact(opts: &PlayOptions, drops: &DropState, entity_id: i32) -> bool {
+    if !opts.with_mobs {
+        return false;
+    }
+    drops.mob_get(entity_id).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_and_data_bodies_roundtrip() {
+        let mut mobs = mc_world::MobEntities::new();
+        let pig = mc_world::spec_by_name("pig").unwrap().entity_type_id;
+        mobs.spawn(1000, pig, (1.5, 65.0, 2.5), 65.0, true, Some("Babe".into()))
+            .unwrap();
+        let mob = mobs.get(1000).unwrap().clone();
+        let (spawn, used) = packets::SpawnMobEntity::decode_body(&spawn_body(&mob)).unwrap();
+        assert_eq!(spawn.entity_type_id, pig);
+        assert_eq!(spawn.entity_id, 1000);
+        assert_eq!((spawn.x, spawn.y, spawn.z), (1.5, 65.0, 2.5));
+        assert!(used > 0);
+        let (data, _) = packets::MobEntityData::decode_body(&data_body(&mob)).unwrap();
+        assert_eq!(data.entity_id, 1000);
+        assert_eq!(data.health, 10.0);
+        assert!(data.baby);
+        assert_eq!(data.custom_name.as_deref(), Some("Babe"));
+        assert!(!data.no_gravity);
+    }
+
+    #[test]
+    fn synced_state_compares_place_and_data_separately() {
+        let mut mobs = mc_world::MobEntities::new();
+        let pig = mc_world::spec_by_name("pig").unwrap().entity_type_id;
+        mobs.spawn(1000, pig, (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        let a = MobSyncedState::from_mob(mobs.get(1000).unwrap());
+        let mut moved = a.clone();
+        moved.pos.0 += 1.0;
+        assert!(!a.same_place(&moved));
+        assert!(
+            a.same_data(&moved),
+            "pure move must not trigger metadata resend"
+        );
+        let mut hurt = a.clone();
+        hurt.hp = 8.0;
+        assert!(a.same_place(&hurt));
+        assert!(!a.same_data(&hurt));
+    }
+}

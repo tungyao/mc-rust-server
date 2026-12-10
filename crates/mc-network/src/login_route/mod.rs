@@ -1534,6 +1534,44 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                     Err(e) => debug!("play uuid={} bad set_held_item: {e}", profile.uuid),
                 }
             }
+            Ok((id, payload)) if id == packets::PLAY_ATTACK_C2S_ID => {
+                // P102 左键攻击：双源布局见 play_mob（wiki §Attack + Pumpkin SAttack，
+                // 仅 Entity ID VarInt）。开关关时安全忽略（零包流变化）；命中结算在
+                // mob_sync（范围/伤害/死亡掉落），HurtAnimation/DamageEvent 归 p109。
+                if opts.with_mobs {
+                    match packets::decode_attack_c2s(&payload) {
+                        Ok((target_id, _)) => {
+                            if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
+                                let eye = (last_pos.0, last_pos.1 + mc_world::EYE_HEIGHT, last_pos.2);
+                                if let Err(e) = crate::mob_sync::handle_mob_attack(
+                                    stream, opts, ds, world, eye, target_id,
+                                )
+                                .await
+                                {
+                                    debug!("play uuid={} mob attack failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) => debug!("play uuid={} bad attack packet: {e}", profile.uuid),
+                    }
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_INTERACT_C2S_ID => {
+                // P102 右键交互：双源布局见 play_mob（wiki §Interact + Pumpkin SInteract
+                // 26.1+：entity+hand+LpVec3+sneak）。本阶段只安全解析、确认目标存在后
+                // 忽略（喂食/交易/骑乘分别归 p108/p107 在此入口扩展）；开关关时零处理。
+                if opts.with_mobs {
+                    match packets::decode_interact_c2s(&payload) {
+                        Ok((act, _)) => {
+                            if let Some(ds) = &opts.drops {
+                                let _ = crate::mob_sync::handle_mob_interact(opts, ds, act.entity_id);
+                            }
+                        }
+                        Err(e) => debug!("play uuid={} bad interact packet: {e}", profile.uuid),
+                    }
+                }
+            }
             Ok((id, _)) if id == packets::PLAY_PUNCH_C2S_ID
                 || id == packets::PLAY_SET_CREATIVE_SLOT_C2S_ID =>
             {

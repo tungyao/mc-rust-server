@@ -15,7 +15,7 @@ use mc_world::store::{TimerRecord, WorldStore};
 use mc_world::survival::Activity;
 use mc_world::tools::ToolEnchant;
 use mc_world::world_time::WorldTimeState;
-use mc_world::{ItemEntities, PlayerInventory, SurvivalState, XpOrbEntities};
+use mc_world::{ItemEntities, MobEntities, PlayerInventory, SurvivalState, XpOrbEntities};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{
@@ -48,6 +48,9 @@ pub struct DropState {
     /// P31 经验球独立实体池（entity_id 与物品共用 `alloc_id`，不会冲突）。
     /// 物理只由 [`Self::physics_tick`] 推进，连接侧绝不 tick（P18.1 R1）。
     pub orbs: Mutex<XpOrbEntities>,
+    /// P102 生物独立实体池（entity_id 与物品/经验球共用 `alloc_id`，永不冲突；
+    /// 物理只由 [`Self::physics_tick`] 的全服唯一 ticker 推进，known 集独立于物品）。
+    pub mobs: Mutex<MobEntities>,
     pub(super) inventories: Mutex<HashMap<u64, PlayerInventory>>,
     /// P40 per-conn 生存状态（health/food/saturation）；与背包同锁外独立，
     /// 只在全服唯一 ticker 内推进（连接侧只发包/应用伤害结果）。
@@ -147,6 +150,15 @@ pub struct DropState {
     /// P94：药水效果开关（库默认关，`serve` 按 NetConfig 注入；关时 ticker 不推进、
     /// 饮用路径不生效，旧 e2e 包流逐字节不变）。
     pub(super) potion_effects_enabled: AtomicBool,
+    // --- P102 生物：开关 / 待执行队列 / 独立 known 与已同步位置 / 启动恢复暂存 ---
+    pub(super) mobs_enabled: AtomicBool,
+    pub(super) mob_pending: Mutex<Vec<mc_world::MobCommand>>,
+    pub(super) mob_known: Mutex<HashMap<u64, HashSet<i32>>>,
+    /// per-conn 上次已发给客户端的生物状态（位置差补 0x23、hp/名字差补 0x65）。
+    pub(super) mob_synced: Mutex<HashMap<u64, HashMap<i32, super::mob::MobSyncedState>>>,
+    /// 构造时从 redb `entities` 读入、尚未 `adopt_persisted_mobs` 的记录：
+    /// 构造时只把分配器抬过最大旧 id（防与恢复生物撞 id），实体落子在 serve 时按世界重算支撑。
+    pub(super) restored_mobs: Mutex<Vec<mc_world::MobRecord>>,
 }
 
 impl DropState {
@@ -171,6 +183,7 @@ impl DropState {
         let me = Self {
             items: Mutex::new(ItemEntities::new()),
             orbs: Mutex::new(XpOrbEntities::new()),
+            mobs: Mutex::new(MobEntities::new()),
             inventories: Mutex::new(HashMap::new()),
             survival: Mutex::new(HashMap::new()),
             hunger_ticks: AtomicU64::new(DEFAULT_HUNGER_TICKS),
@@ -218,6 +231,11 @@ impl DropState {
             stats_mem: Mutex::new(HashMap::new()),
             mob_effects: Mutex::new(HashMap::new()),
             potion_effects_enabled: AtomicBool::new(false),
+            mobs_enabled: AtomicBool::new(false),
+            mob_pending: Mutex::new(Vec::new()),
+            mob_known: Mutex::new(HashMap::new()),
+            mob_synced: Mutex::new(HashMap::new()),
+            restored_mobs: Mutex::new(Vec::new()),
         };
         if let Some(store) = &me.store {
             match store.timers() {
@@ -236,6 +254,9 @@ impl DropState {
                 }
                 Err(e) => warn!("redb timers load failed seed={} ({e})", me.seed),
             }
+            // P102：恢复活体生物——先只暂存记录并抬高分配器（防新物品/经验球与
+            // 恢复生物撞 id），真正落子在 serve 的 adopt_persisted_mobs（有世界时重算支撑）。
+            me.load_restored_mob_records();
         }
         me
     }

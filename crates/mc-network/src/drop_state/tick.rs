@@ -125,6 +125,10 @@ impl DropState {
                     debug!("world time persist failed ({e})");
                 }
             }
+            // P102：生物位置/hp 的周期落盘跟随同一 200-tick 节流点（结构变更在 drain/死亡时即时写）。
+            if self.mobs_enabled() {
+                self.persist_mobs();
+            }
         }
         let mut items = self.items.lock().unwrap_or_else(|p| p.into_inner());
         let unsupported = items
@@ -160,6 +164,25 @@ impl DropState {
         // 连接侧只按快照差集发 0x23/0x4E，绝不推进时间/IPO。
         if self.xp_merge_enabled.load(Ordering::Relaxed) {
             self.tick_xp_attract_merge();
+        }
+        // P102 生物：与物品/经验球同一全服唯一 50ms ticker、同一节拍推进；
+        // 先 drain 后台队列（生成落点在此算），再游走/重力/落点。锁序恒为
+        // items → orbs → mobs（各段不嵌套持锁），连接侧绝不 tick。
+        if self.mobs_enabled() {
+            self.drain_mob_commands(world);
+            let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+            mobs.tick_with_support(|x, y, z| {
+                let (bx, bz, by) = (x.floor() as i32, z.floor() as i32, y.floor() as i32);
+                // 生物脚下通常离支撑面很近：向下扫有限格找支撑（world.get 走基底缓存），
+                // 扫不到再回落整列 drop_rest_y（洞穴深处等罕见列）。
+                for yy in ((by - 48).max(mc_world::MIN_Y)..=by - 1).rev() {
+                    if world.get(bx, yy, bz) != mc_world::AIR_BLOCK_ID {
+                        return (yy + 1) as f64;
+                    }
+                }
+                world.drop_rest_y(bx, bz, by) as f64
+            });
+            drop(mobs);
         }
         // P53 A2：疲劳度只在本 ticker 内推进（疾跑/跳跃/游泳标记由连接侧写入）。
         if self.hunger_detail_enabled.load(Ordering::Relaxed) {

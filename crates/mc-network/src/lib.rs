@@ -11,6 +11,7 @@ pub mod fluid_sync;
 pub mod framing;
 pub mod handshake_route;
 pub mod login_route;
+pub mod mob_sync; // P102：生物连接侧差集同步 + 攻击结算（池在 mc-world::mob / drop_state::mob）
 pub mod play_events;
 pub mod player_abilities;
 pub mod player_info;
@@ -37,8 +38,8 @@ pub use commands::{commands_body, commands_tree, COMMANDS_LITERAL_NAMES, COMMAND
 pub use config::{DEFAULT_JOURNAL_KEEP, NetConfig, STATUS_MAX_PLAYERS, STATUS_MOTD};
 pub use mc_world::world_time::{WorldTimeState, Weather as WorldWeather, TICKS_PER_DAY};
 pub use drop_state::{
-    enchant_code, gamemode_code, stat_name, DropState, FIRST_DROP_ENTITY_ID, PLAYER_ENTITY_ID,
-    STARTER_STONE_COUNT,
+    enchant_code, gamemode_code, stat_name, DropState, MobSyncedState, FIRST_DROP_ENTITY_ID,
+    PLAYER_ENTITY_ID, STARTER_STONE_COUNT,
 };
 pub use fluid_sync::{FluidState, FLUID_TICK_MS, MAX_TASKS_PER_TICK, MAX_WRITES_PER_TICK};
 pub use framing::{MAX_PACKET_LEN, READ_TIMEOUT};
@@ -136,6 +137,14 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
         }
         // P54 A6：时间/天气挂同一个 50ms ticker，绝不随连接数倍增。
         drops.set_world_time(Arc::clone(&config.world_time));
+        // P102：生物开关在启动 ticker 前注入，并按当前世界恢复存量活体生物（构造时已抬分配器）。
+        drops.set_mobs_enabled(config.with_mobs);
+        if config.with_mobs {
+            let adopted = drops.adopt_persisted_mobs(world);
+            if adopted > 0 {
+                info!("restored {adopted} persisted mobs (redb entities table)");
+            }
+        }
         // P22：重启后把存量小麦重新纳入生长（内存跟踪丢失，override 还在）。
         drops.adopt_existing_crops(world);
         // P26：存量树苗同口径重计时认领。

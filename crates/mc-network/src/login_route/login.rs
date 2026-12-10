@@ -95,6 +95,8 @@ pub struct PlayOptions {
     /// P94 药水效果（喝药 UpdateMobEffect + 到期 RemoveMobEffect）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub potion_effects: bool,
+    /// P102 生物同步开关（默认关闭，旧包流不变；关闭时攻击/交互包安全忽略）。
+    pub with_mobs: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P101 红石信号 MVP 开关（默认关闭；开时编辑后同步重算、拉杆可右键翻转）。
@@ -147,6 +149,7 @@ impl PlayOptions {
             equipment: false,
             potion_effects: false,
             redstone: false,
+            with_mobs: false,
         }
     }
 
@@ -290,6 +293,12 @@ impl PlayOptions {
     /// P94：打开药水效果（喝药上效果 + 到期移除；默认关闭，旧包流不变）。
     pub fn with_potion_effects(mut self, enabled: bool) -> Self {
         self.potion_effects = enabled;
+        self
+    }
+
+    /// P102：打开生物同步与攻击结算（需同时带 drops/mutable_world/hub；默认关闭）。
+    pub fn with_mobs(mut self, enabled: bool) -> Self {
+        self.with_mobs = enabled;
         self
     }
 
