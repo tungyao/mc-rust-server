@@ -117,6 +117,9 @@ pub struct NetConfig {
     pub with_vehicles: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
+    /// P105 工具耐久 + 挖掘速度门槛开关；默认 false 保持既有挖掘/掉落包流逐字节不变，
+    /// 生产入口显式打开。关闭时完全不读组件、不发 SetContainerSlot、不做速度门。
+    pub tool_durability: bool,
     /// P101 红石信号 MVP 开关；库默认 false（红石方块仍可放挖、灯门无响应），生产入口显式打开。
     pub redstone: bool,
     /// P52 socket 归属：库默认 net（历史逐字节基线/单测入口），生产入口由 ServerConfig 设为 ecs。
@@ -191,6 +194,7 @@ impl Default for NetConfig {
             with_trading: false,
             with_vehicles: false,
             tool_rules: false,
+            tool_durability: false,
             redstone: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -253,6 +257,7 @@ impl NetConfig {
             with_trading: false,
             with_vehicles: false,
             tool_rules: false,
+            tool_durability: false,
             redstone: false,
             socket_mode: SocketMode::Net,
             socket_accept: None,
@@ -478,6 +483,12 @@ impl NetConfig {
         self
     }
 
+    /// P105：开启工具耐久扣减 + 挖掘速度门槛；默认关闭（旧包流逐字节不变）。
+    pub fn with_tool_durability(mut self, enabled: bool) -> Self {
+        self.tool_durability = enabled;
+        self
+    }
+
     /// P101：开启红石信号 MVP（编辑路径同步重算 + 拉杆右键）；默认关闭保持旧包流。
     pub fn with_redstone(mut self, enabled: bool) -> Self {
         self.redstone = enabled;
@@ -592,6 +603,11 @@ mod tests {
         assert!(!cfg.potion_effects, "P94 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.chest_container, "P96 chest GUI must be opt-in to preserve legacy packet streams");
         assert!(!cfg.with_creative_slot, "P104 creative slot must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.tool_durability, "P105 tool durability must be opt-in to preserve legacy packet streams");
+        assert!(
+            NetConfig::default().with_tool_durability(true).tool_durability,
+            "P105 tool durability passthrough"
+        );
         assert_eq!(cfg.max_players, 42);
         assert!(
             NetConfig::default().with_chest_container(true).chest_container,

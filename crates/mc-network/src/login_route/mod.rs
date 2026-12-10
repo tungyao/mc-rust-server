@@ -19,6 +19,7 @@ pub mod potion_drink;
 pub mod smithing;
 pub mod stone;
 pub mod survival_sync;
+pub mod tool_durability_sync; // P105：耐久扣减/单槽同步/START 时间戳
 pub mod view_sync;
 pub mod place_recipe;
 
@@ -479,6 +480,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
     //（畸形 chat 包的 warn 节流）；开关关/无 hub 时恒 None 无操作。
     let mut last_player_chat: Option<Instant> = None;
     let mut last_chat_warn: Option<Instant> = None;
+    // P105：本次挖掘 START 的收包时刻/目标/最短时长（仅本连接，不推进游戏时间）。
+    // 开关关闭时恒 None，挖掘包流逐字节不变。
+    let mut dig_start: Option<tool_durability_sync::DigStart> = None;
     // 跨区块节流：移动包只更新目标中心，窗口到期/次数上限再合并发包（见 PendingViewMove）。
     let mut pending_view: Option<PendingViewMove> = None;
     loop {
@@ -827,6 +831,29 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         if creative && act.status == packets::PLAYER_ACTION_START_DIG {
                             act.status = packets::PLAYER_ACTION_FINISH_DIG;
                         }
+                        // P105：耐久/速度门都要读手持物品；即使 tool_rules 关闭也需读
+                        //（两条开关独立），但 rules_enabled 仍只跟 tool_rules 走，掉落口径不变。
+                        let held = if opts.tool_rules || opts.tool_durability {
+                            opts.drops
+                                .as_ref()
+                                .and_then(|ds| {
+                                    ds.with_inventory(opts.conn_id, |inv| inv.held()).flatten()
+                                })
+                                .map(|(item_id, _)| item_id)
+                        } else {
+                            None
+                        };
+                        // P105 速度门：STOP 若没有同目标 START / 间隔低于该工具+方块的
+                        // 最短时长，则只回 Ack、不落子（堵住快速点击绕过客户端进度）。
+                        // 时长只用收包时刻的墙钟差，不推进游戏时间、不加 ticker。
+                        let gate_blocked = opts.tool_durability
+                            && !creative
+                            && mutable.is_some()
+                            && act.status == packets::PLAYER_ACTION_FINISH_DIG
+                            && mc_world::tool_durability::dig_tool(held).is_some()
+                            && !dig_start.map_or(false, |s| {
+                                s.allows(Instant::now(), act.x, act.y, act.z)
+                            });
                         if act.status == packets::PLAYER_ACTION_DROP_ITEM
                             || act.status == packets::PLAYER_ACTION_DROP_ALL_ITEMS
                         {
@@ -839,38 +866,37 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 break;
                             }
                         } else if let Some(mut outcome) = {
-                            // P47：手持镐档位 + 连接级附魔开关参与权威掉落判定；
-                            // 无 drops（旧入口）时退化为徒手无附魔，旧包流不变。
-                            let held = if opts.tool_rules {
-                                opts.drops
-                                    .as_ref()
-                                    .and_then(|ds| {
-                                        ds.with_inventory(opts.conn_id, |inv| inv.held()).flatten()
-                                    })
-                                    .map(|(item_id, _)| item_id)
+                            if gate_blocked {
+                                // P105：只 ack，不破坏、不掉落、不扣耐久。
+                                Some(BlockEditOutcome {
+                                    sequence: act.sequence,
+                                    changes: Vec::new(),
+                                    drops: Vec::new(),
+                                })
                             } else {
-                                None
-                            };
-                            let enchant = if opts.tool_rules {
-                                opts.drops
-                                    .as_ref()
-                                    .map(|ds| ds.tool_enchant(opts.conn_id))
-                                    .unwrap_or_default()
-                            } else {
-                                mc_world::tools::ToolEnchant::None
-                            };
-                            mc_world::with_journal_actor(opts.conn_id, || {
-                                decide_dig_with_tool(
-                                    mutable,
-                                    eye_of(last_pos),
-                                    view.center(),
-                                    view.radius(),
-                                    &act,
-                                    held,
-                                    enchant,
-                                    opts.tool_rules,
-                                )
-                            })
+                                // P47：手持镐档位 + 连接级附魔开关参与权威掉落判定；
+                                // 无 drops（旧入口）时退化为徒手无附魔，旧包流不变。
+                                let enchant = if opts.tool_rules {
+                                    opts.drops
+                                        .as_ref()
+                                        .map(|ds| ds.tool_enchant(opts.conn_id))
+                                        .unwrap_or_default()
+                                } else {
+                                    mc_world::tools::ToolEnchant::None
+                                };
+                                mc_world::with_journal_actor(opts.conn_id, || {
+                                    decide_dig_with_tool(
+                                        mutable,
+                                        eye_of(last_pos),
+                                        view.center(),
+                                        view.radius(),
+                                        &act,
+                                        held,
+                                        enchant,
+                                        opts.tool_rules,
+                                    )
+                                })
+                            }
                         } {
                             // P84：生存挖掘动画扇出（创造即时破坏/Q 扔不发动画；
                             // Q 扔走上面的 `handle_throw_action`，到不了这里）：
@@ -883,13 +909,38 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     packets::PLAYER_ACTION_START_DIG => {
                                         if outcome.changes.is_empty() {
                                             start_dig_overlay(opts, act.x, act.y, act.z);
+                                            // P105：仅合法 START 留痕；非工具/徒手清掉旧留痕，
+                                            // 防止之后换工具继承旧的 START 时间戳绕过速度门。
+                                            if opts.tool_durability {
+                                                if let (Some(tool), Some(world)) =
+                                                    (mc_world::tool_durability::dig_tool(held), mutable)
+                                                {
+                                                    let required_ms = mc_world::tool_durability::min_dig_ms(
+                                                        world.get(act.x, act.y, act.z),
+                                                        tool.tier,
+                                                    );
+                                                    dig_start = Some(
+                                                        tool_durability_sync::DigStart::new(
+                                                            Instant::now(),
+                                                            act.x,
+                                                            act.y,
+                                                            act.z,
+                                                            required_ms,
+                                                        ),
+                                                    );
+                                                } else {
+                                                    dig_start = None;
+                                                }
+                                            }
                                         } else {
                                             cancel_dig_overlay(opts);
+                                            dig_start = None;
                                         }
                                     }
                                     packets::PLAYER_ACTION_CANCEL_DIG
                                     | packets::PLAYER_ACTION_FINISH_DIG => {
                                         cancel_dig_overlay_at(opts, act.x, act.y, act.z);
+                                        dig_start = None;
                                     }
                                     _ => {}
                                 }
@@ -934,6 +985,30 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         profile.uuid
                                     );
                                     break;
+                                }
+                                // P105：成功破坏方块后扣手持工具 1 点耐久，单槽同步
+                                //（SetContainerSlot，客户端耐久条可见）；耗尽则清槽。
+                                // 创造模式、徒手/非工具、速度门拦截、回滚都不扣。
+                                if opts.tool_durability
+                                    && !creative
+                                    && act.status == packets::PLAYER_ACTION_FINISH_DIG
+                                    && !gate_blocked
+                                    && outcome.changes.iter().any(|c| {
+                                        c.old_id != c.new_id
+                                            && c.new_id == mc_world::AIR_BLOCK_ID
+                                    })
+                                {
+                                    if let Err(e) = tool_durability_sync::consume_and_sync(
+                                        stream, opts, held,
+                                    )
+                                    .await
+                                    {
+                                        debug!(
+                                            "play uuid={} tool durability sync failed ({e}), closing",
+                                            profile.uuid
+                                        );
+                                        break;
+                                    }
                                 }
                                 if let Some(ds) = &opts.drops {
                                     if let Err(e) =

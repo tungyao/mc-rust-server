@@ -10,6 +10,7 @@ mod admin_trades; // P108：/api/trades、/api/trade-open（只入队 hub/DropSt
 mod admin_vehicles; // P107：/api/vehicles、/api/vehicle-spawn（只入队，ticker drain）
 mod admin_scoreboard;
 mod admin_tab;
+mod admin_tool_durability; // P105：/api/tools 耐久快照 + /api/repair（独立模块避预算）
 mod config;
 mod movement;
 mod net_thread;
@@ -225,6 +226,8 @@ fn main() {
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。
         .with_tool_rules(true)
+        // P105：生产入口开启工具耐久 + 挖掘速度门槛（库默认关，既有 e2e 包流不变）。
+        .with_tool_durability(true)
         // P52：生产默认 ecs；net 仅在 server.toml 显式配置时作为紧急回退。
         .with_socket_mode(socket_mode)
         // P53：生产默认全开；旧 e2e 入口的 NetConfig::default() 仍全关（包流不变）。

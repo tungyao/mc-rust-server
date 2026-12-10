@@ -422,7 +422,7 @@ struct ToolEnchantReq {
 
 /// P47 工具档位/可挖方块表：所有 ID 直接来自 `mc_registry` 生成表，
 /// 与挖掘判定用的 `mc_world::tools` 常量同源，不让面板自己猜数字。
-fn handle_tools() -> AdminResponse {
+fn handle_tools(state: &AdminState) -> AdminResponse {
     use mc_world::tools::{MINING_RULES, PICKAXES, TIER_NAMES};
     let tiers: Vec<serde_json::Value> = TIER_NAMES
         .iter()
@@ -439,8 +439,17 @@ fn handle_tools() -> AdminResponse {
         .collect();
     let tools: Vec<serde_json::Value> = PICKAXES
         .iter()
-        .map(|p| serde_json::json!({ "name": p.name, "item": format!("minecraft:{}", p.name), "item_id": p.item_id, "tier": p.tier }))
+        .map(|p| serde_json::json!({
+            "name": p.name,
+            "item": format!("minecraft:{}", p.name),
+            "item_id": p.item_id,
+            "tier": p.tier,
+            // P105：上限来自客户端全量表（不是手填），后台面板可直接显示。
+            "max_damage": crate::admin_tool_durability::tool_max_damage(p.item_id),
+        }))
         .collect();
+    // P105：在线玩家手持工具的当前/最大耐久（与 tools[] 的静态上限互补）。
+    let durability = crate::admin_tool_durability::durability_rows(state);
     let blocks: Vec<serde_json::Value> = MINING_RULES
         .iter()
         .map(|r| {
@@ -462,7 +471,8 @@ fn handle_tools() -> AdminResponse {
             "tiers": tiers,
             "tools": tools,
             "blocks": blocks,
-            "note": "P47 MVP: no durability / no mining speed; enchant is per-conn server flag",
+            "durability": durability,
+            "note": "P105: 1 durability per successful dig, speed gate from client hardness + project tier speeds; enchant is per-conn server flag",
         }),
     )
 }
@@ -1249,7 +1259,7 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("GET", "/api/world") => handle_world(state),
         ("GET", "/api/redstone") => crate::admin_redstone::handle_redstone_get(state),
         ("GET", "/api/items") => handle_items(),
-        ("GET", "/api/tools") => handle_tools(),
+        ("GET", "/api/tools") => handle_tools(state),
         ("GET", "/api/recipes") => handle_recipes(),
         ("GET", "/api/craft9") => handle_craft9(state),
         ("GET", "/api/inventory") => handle_inventory(state, &req.query),
@@ -1302,6 +1312,7 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("POST", "/api/set-food") => handle_set_food(state, &req.body),
         ("POST", "/api/give") => handle_give(state, &req.body),
         ("POST", "/api/tool-enchant") => handle_tool_enchant(state, &req.body),
+        ("POST", "/api/repair") => crate::admin_tool_durability::handle_repair(state, &req.body),
         ("POST", "/api/gamemode") => handle_gamemode(state, &req.body),
         ("POST", "/api/kick") => handle_kick(state, &req.body),
         ("POST", "/api/save") => handle_save(state),
@@ -1836,6 +1847,15 @@ mod tests {
         let r = route(&post("/api/tool-enchant", r#"{"username":"Miner","enchant":"silk_touch"}"#), &st);
         assert_eq!(body_json(&r)["enchant"], "silk_touch");
         assert_eq!(st.drops.tool_enchant(51), mc_world::tools::ToolEnchant::SilkTouch);
+    }
+
+    #[test]
+    fn repair_route_is_wired_and_rejects_bad_json() {
+        let st = test_state();
+        assert_eq!(route(&post("/api/repair", "{oops"), &st).status, 400);
+        let tools = body_json(&route(&get("/api/tools"), &st));
+        assert!(tools["tools"][0]["max_damage"].is_number());
+        assert!(tools["durability"].as_array().unwrap().is_empty());
     }
 
     #[test]

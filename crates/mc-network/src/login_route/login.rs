@@ -106,6 +106,8 @@ pub struct PlayOptions {
     pub with_vehicles: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
+    /// P105 工具耐久 + 挖掘速度门槛开关（默认关闭，旧挖掘包流不变）。
+    pub tool_durability: bool,
     /// P101 红石信号 MVP 开关（默认关闭；开时编辑后同步重算、拉杆可右键翻转）。
     pub redstone: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -142,6 +144,7 @@ impl PlayOptions {
             chat_broadcast: false,
             player_chat: false,
             tool_rules: false,
+            tool_durability: false,
             xp_merge: false,
             hunger_detail: false,
             settings_persist: false,
@@ -340,6 +343,12 @@ impl PlayOptions {
     /// P47：打开工具等级/时运/精准采集判定。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
+        self
+    }
+
+    /// P105：打开工具耐久扣减 + 挖掘速度门槛判定（默认关闭）。
+    pub fn with_tool_durability(mut self, enabled: bool) -> Self {
+        self.tool_durability = enabled;
         self
     }
 

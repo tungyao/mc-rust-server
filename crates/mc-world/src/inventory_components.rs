@@ -26,6 +26,17 @@ impl StackWithComponents {
     pub fn damage(&self) -> Option<i32> {
         self.to_protocol_slot().damage()
     }
+    /// max_damage 当前值（客户端原型自带时优先于工具类型表）。
+    pub fn max_damage(&self) -> Option<i32> {
+        self.to_protocol_slot().max_damage()
+    }
+    /// P105：写 damage 组件（None=删除该条），其余组件/removed 保序。
+    pub fn set_damage(&mut self, damage: Option<i32>) {
+        let mut slot = self.to_protocol_slot();
+        slot.set_damage(damage);
+        self.components = slot.components;
+        self.removed = slot.removed;
+    }
     /// enchantments 当前表（经协议 Slot 口径）。
     pub fn enchantments(&self) -> Option<Vec<(i32, i32)>> {
         self.to_protocol_slot().enchantments()

@@ -10,3 +10,4 @@ pub mod admin_trades; // P108：与 main.rs 同步声明
 pub mod admin_vehicles; // P107：与 main.rs 同步声明（/api/vehicles、/api/vehicle-spawn）
 pub mod admin_scoreboard;
 pub mod admin_tab;
+pub mod admin_tool_durability; // P105：与 main.rs 同步声明
