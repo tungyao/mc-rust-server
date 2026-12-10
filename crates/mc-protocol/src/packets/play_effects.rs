@@ -26,7 +26,10 @@
 //!   含 knockback/粒子池，超出三包范围，本任务不做），爆炸落点用 `1023`
 //!  （wither 生成：大爆炸音画 + 支持距离无关位）+ `disable_relative_volume=true`。
 //!
-//! 残留：`Explode` 0x24 不做；`item`(57)/`vibration`(58)/`trail`(59) 等复杂粒子
+//! P110 起真爆炸走 `Explode` 0x24（见 `play_explode.rs`）；1023 占位保留兼容旧
+//! 调用方，不再作为新爆炸入口。
+//!
+//! 残留：`item`(57)/`vibration`(58)/`trail`(59) 等复杂粒子
 //! data 不做（出现即整包拒绝，见下）；`SoundCategory` 显示名沿 Pumpkin 复数形
 //!（blocks/players/records），wiki 单数形（block/player/record）同值；
 //! SoundEvent registry id 直发（Registry 分支）只验范围，不查表（服务端恒用
@@ -103,7 +106,8 @@ pub enum SoundEventRef {
 }
 
 impl SoundEventRef {
-    fn encode_body(&self, out: &mut Vec<u8>) {
+    /// P110 `Explode` 复用同一 `IdOr<SoundEvent>` 布局（pub(crate) 供兄弟模块）。
+    pub(crate) fn encode_body(&self, out: &mut Vec<u8>) {
         match self {
             Self::Registry(id) => write_varint(*id as i32 + 1, out),
             Self::Direct { name, fixed_range } => {
@@ -120,7 +124,7 @@ impl SoundEventRef {
         }
     }
 
-    fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+    pub(crate) fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
         let (v, mut off) = read_varint(buf)?;
         if v == 0 {
             let (name, n) = decode_string(&buf[off..])?;

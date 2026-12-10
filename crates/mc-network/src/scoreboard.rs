@@ -6,14 +6,15 @@
 //! - SetObjective（0x6C）：后台建 objective（name/displayname）全服广播 Create；
 //!   Join 给新人 unicast 补齐既有 objectives（每队一个 Create 全量参数）。
 //! - UpdateScore（0x70）：后台增减分全服广播；Join 补齐既有 scores（全量）。
+//! - ResetScore（0x50，P110）：后台删分全服广播（objective Some=单榜 /
+//!   None=该人全部），删后 Join 自然不再补齐（无需墓碑）。
 //! - DisplayObjective（0x64）：后台设 display slot 全服广播；Join 补齐既有
 //!   displays（按槽排序）；空串 = 清槽（hide 语义）。
 //! - AwardStats（0x03）：挖掘/死亡等计数器变化时给本人 unicast（per-player 统计，
 //!   不进全服广播）；Join 不补（事件驱动，见 `login.rs`）。
 //! - 开关 `scoreboard` / `award_stats` 默认关闭，旧包流逐字节不变；生产入口显式打开。
 //!
-//! 残留：`ResetScore`（0x50 删分）不做（增减分走 UpdateScore 覆盖）；
-//! Styled 的完整 style NBT 不做（只发 Blank/Fixed/None）；
+//! 残留：Styled 的完整 style NBT 不做（只发 Blank/Fixed/None）；
 //! statistic_id 细分不做（只验 category）；记分板不落盘（内存态，重启清零，
 //! 与队伍 `TabTeamState` 同形）。
 
@@ -27,6 +28,7 @@ use std::sync::RwLock;
 pub enum ScoreboardOpError {
     Exists(String),
     UnknownObjective(String),
+    UnknownScore(String),
     BadName(String),
     BadEntity(String),
     BadSlot(String),
@@ -248,6 +250,44 @@ impl BroadcastHub {
         Ok(())
     }
 
+    /// 后台删分：objective 为 Some 时只删该榜该人（榜须存在、分须存在）；
+    /// None 时删该人的所有分（vanilla ResetScore 省略 objective 的语义）。
+    /// 落库移除后全服广播 0x50 ResetScore（objective 原样回填）。
+    pub fn remove_score(
+        &self,
+        objective: Option<&str>,
+        entity: &str,
+    ) -> Result<(), ScoreboardOpError> {
+        check_entity_name(entity)?;
+        if let Some(obj) = objective {
+            check_objective_name(obj)?;
+            if !self.scoreboards.objectives().contains_key(obj) {
+                return Err(ScoreboardOpError::UnknownObjective(obj.to_string()));
+            }
+            let removed = {
+                let mut scores = self.scoreboards.scores.write().unwrap_or_else(|p| p.into_inner());
+                scores.remove(&(obj.to_string(), entity.to_string())).is_some()
+            };
+            if !removed {
+                return Err(ScoreboardOpError::UnknownScore(format!("{entity}/{obj}")));
+            }
+        } else {
+            let removed = {
+                let mut scores = self.scoreboards.scores.write().unwrap_or_else(|p| p.into_inner());
+                let before = scores.len();
+                scores.retain(|(_, e), _| e != entity);
+                before - scores.len()
+            };
+            if removed == 0 {
+                return Err(ScoreboardOpError::UnknownScore(entity.to_string()));
+            }
+        }
+        let mut body = Vec::new();
+        packets::ResetScore::new(entity, objective.map(str::to_string)).encode_body(&mut body);
+        self.broadcast_all(None, packets::PLAY_RESET_SCORE_S2C_ID, &body);
+        Ok(())
+    }
+
     /// Join 补齐（`enter_play_inner` Join 序列尾部，P85 队伍补齐之后调用，不插既有包序）：
     /// 1. 既有 objectives 逐个打成 Create 只 unicast 给新人（按名排序）；
     /// 2. 既有 scores 逐个打成 UpdateScore 只 unicast 给新人（按 (objective, entity) 排序）；
@@ -366,6 +406,15 @@ mod tests {
         v
     }
 
+    fn read_reset(rx: &crossbeam_channel::Receiver<crate::QueuedPacket>) -> packets::ResetScore {
+        let pkt = rx.try_recv().expect("must receive ResetScore");
+        assert_eq!(pkt.id, packets::PLAY_RESET_SCORE_S2C_ID);
+        assert_eq!(pkt.id, 0x50);
+        let (v, used) = packets::ResetScore::decode_body(&pkt.body).unwrap();
+        assert_eq!(used, pkt.body.len());
+        v
+    }
+
     fn read_display(rx: &crossbeam_channel::Receiver<crate::QueuedPacket>) -> packets::DisplayObjective {
         let pkt = rx.try_recv().expect("must receive DisplayObjective");
         assert_eq!(pkt.id, packets::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID);
@@ -450,6 +499,43 @@ mod tests {
         assert!(hub.set_score("nope", "Steve".into(), 1).is_err());
         assert!(hub.set_score("obj", String::new(), 1).is_err());
         assert!(hub.set_score("obj", "p".repeat(41), 1).is_err());
+        assert!(arx.try_recv().is_err() && brx.try_recv().is_err());
+    }
+
+    #[test]
+    fn reset_score_broadcasts_and_validates() {
+        let (hub, arx, brx) = hub_pair();
+        hub.create_objective("obj".into(), packets::ObjectiveInfo::plain("B")).unwrap();
+        hub.create_objective("other".into(), packets::ObjectiveInfo::plain("O")).unwrap();
+        hub.set_score("obj", "Steve".into(), 42).unwrap();
+        hub.set_score("other", "Steve".into(), 7).unwrap();
+        hub.set_score("obj", "Alex".into(), 1).unwrap();
+        for rx in [&arx, &brx] {
+            while rx.try_recv().is_ok() {}
+        }
+        // 单榜删分：两端各收一个 0x50，objective 原样回填；快照只剩其它分。
+        hub.remove_score(Some("obj"), "Steve").unwrap();
+        for rx in [&arx, &brx] {
+            let v = read_reset(rx);
+            assert_eq!((v.entity_name.as_str(), v.objective_name.as_deref()), ("Steve", Some("obj")));
+        }
+        let (objs, _) = hub.scoreboard_snapshot();
+        let steve_scores: Vec<_> = objs.iter().flat_map(|o| o.scores.iter())
+            .filter(|s| s.entity == "Steve").collect();
+        assert_eq!(steve_scores.len(), 1);
+        assert_eq!(steve_scores[0].value, 7);
+        // None = 清该人所有分（本例只剩 other/Steve）。
+        hub.remove_score(None, "Steve").unwrap();
+        for rx in [&arx, &brx] {
+            let v = read_reset(rx);
+            assert_eq!((v.entity_name.as_str(), v.objective_name), ("Steve", None));
+        }
+        // 未知榜 / 未知分 / 坏名 / 空人名拒绝且零包。
+        assert!(hub.remove_score(Some("nope"), "Steve").is_err());
+        assert!(hub.remove_score(Some("obj"), "Steve").is_err());
+        assert!(hub.remove_score(None, "Nobody").is_err());
+        assert!(hub.remove_score(Some("obj"), "").is_err());
+        assert!(hub.remove_score(Some(""), "Alex").is_err());
         assert!(arx.try_recv().is_err() && brx.try_recv().is_err());
     }
 

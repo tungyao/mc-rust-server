@@ -4,7 +4,9 @@
 //! `POST /api/effects/sound`（手动音效：sound + 可选 category/volume/pitch +
 //! 必选 x/y/z，按方块视距扇出）、
 //! `POST /api/effects/particles`（手动粒子：particle + 必选 x/y/z + 可选
-//! count/blockstate/color/scale，按方块视距扇出）。
+//! count/blockstate/color/scale，按方块视距扇出）、
+//! `POST /api/effects/explode`（P110 手动爆炸：0x24，必选 x/y/z + 可选
+//! radius/sound，全服广播）。
 //! 与 P78 `/api/say` 同口径：走 hub 直发，不走 net 开关，空服也 200
 //! （视距内无接收方即零包）。包体口径见
 //! `mc-protocol/src/packets/play_effects.rs` 与
@@ -39,6 +41,25 @@ struct ParticlesReq {
     blockstate: Option<i32>,
     color: Option<i32>,
     scale: Option<f32>,
+}
+
+/// P110 手动爆炸请求（x/y/z 必选；radius 缺省 4.0；sound 缺省 vanilla 全名）。
+#[derive(Deserialize)]
+struct ExplodeReq {
+    sound: Option<String>,
+    x: Option<f64>,
+    y: Option<f64>,
+    z: Option<f64>,
+    radius: Option<f32>,
+}
+
+fn explode_error(e: mc_network::explode::ExplodeOpError) -> AdminResponse {
+    use mc_network::explode::ExplodeOpError::*;
+    match e {
+        BadSound(s) => AdminResponse::err(400, format!("bad sound {s:?}")),
+        BadPos(m) => AdminResponse::err(400, format!("bad pos: {m}")),
+        BadRadius(r) => AdminResponse::err(400, format!("bad radius {r} (must be finite and >= 0)")),
+    }
 }
 
 fn effect_error(e: mc_network::EffectOpError) -> AdminResponse {
@@ -129,6 +150,31 @@ pub(crate) fn handle_effects_particles_post(state: &AdminState, body: &[u8]) -> 
     let chunk = mc_world::chunk_of_block(bx, bz);
     let sent = state.hub.recipients_in_view(0, chunk).len();
     state.hub.broadcast(0, chunk, mc_protocol::packets::PLAY_LEVEL_PARTICLES_S2C_ID, &body);
+    AdminResponse::json(200, serde_json::json!({"ok": true, "sent": sent}))
+}
+
+/// P110 `POST /api/effects/explode`：全服广播一个 0x24 Explode（最小实现）。
+/// 400 口径：坏 json / 缺 x/y/z / 坏音名 / 坐标越界·非有限 / 半径非有限或负数。
+pub(crate) fn handle_effects_explode_post(state: &AdminState, body: &[u8]) -> AdminResponse {
+    let req: ExplodeReq = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => return AdminResponse::err(400, "bad json"),
+    };
+    let (x, y, z) = match (req.x, req.y, req.z) {
+        (Some(x), Some(y), Some(z)) => (x, y, z),
+        _ => return AdminResponse::err(400, "x/y/z required"),
+    };
+    let sent = match mc_network::explode::broadcast_explode(
+        &state.hub,
+        x,
+        y,
+        z,
+        req.radius.unwrap_or(mc_network::explode::DEFAULT_EXPLODE_RADIUS),
+        req.sound.as_deref().unwrap_or(mc_network::explode::DEFAULT_EXPLODE_SOUND),
+    ) {
+        Ok(n) => n,
+        Err(e) => return explode_error(e),
+    };
     AdminResponse::json(200, serde_json::json!({"ok": true, "sent": sent}))
 }
 
@@ -226,5 +272,43 @@ mod tests {
         assert_eq!(used, pkt.body.len());
         assert_eq!(p.particle_id, mc_protocol::packets::PARTICLE_DUST);
         assert!(brx.try_recv().is_err());
+    }
+
+    /// P110：爆炸端点 400 全形 + 空服 200 + 全服扇出（远近都收，0x50 非 0x24 不混）。
+    #[test]
+    fn effects_explode_handler_validates_and_broadcasts_globally() {
+        let st = test_state();
+        assert_eq!(handle_effects_explode_post(&st, b"{oops").status, 400);
+        assert_eq!(handle_effects_explode_post(&st, br#"{"x":0,"y":64}"#).status, 400);
+        assert_eq!(handle_effects_explode_post(&st, br#"{"sound":"","x":0,"y":64,"z":0}"#).status, 400);
+        assert_eq!(
+            handle_effects_explode_post(&st, br#"{"sound":"m:a","x":0,"y":64,"z":0,"radius":-1}"#).status,
+            400
+        );
+        assert_eq!(
+            handle_effects_explode_post(&st, br#"{"sound":"m:a","x":1e400,"y":64,"z":0}"#).status,
+            400
+        );
+        // 空服合法 200（sent=0）。
+        let r = handle_effects_explode_post(&st, br#"{"x":0,"y":64,"z":0}"#);
+        assert_eq!(r.status, 200);
+        assert_eq!(body_json(&r)["sent"], 0);
+        // 远近两端都收到 0x24，包体可解。
+        let (atx, arx) = crossbeam_channel::unbounded();
+        let (btx, brx) = crossbeam_channel::unbounded();
+        st.hub.register_with_name(41, atx, 2, (0.5, 64.0, 0.5), "Near".into(), "127.0.0.1:41".into());
+        st.hub.register_with_name(42, btx, 2, (900.5, 64.0, 900.5), "Far".into(), "127.0.0.1:42".into());
+        let r = handle_effects_explode_post(&st, br#"{"x":0,"y":64,"z":0,"radius":6.5}"#);
+        assert_eq!(r.status, 200);
+        assert_eq!(body_json(&r)["sent"], 2);
+        for rx in [&arx, &brx] {
+            let pkt = rx.try_recv().unwrap();
+            assert_eq!(pkt.id, mc_protocol::packets::PLAY_EXPLODE_S2C_ID);
+            assert_eq!(pkt.id, 0x24);
+            let (v, used) = mc_protocol::packets::Explode::decode_body(&pkt.body).unwrap();
+            assert_eq!(used, pkt.body.len());
+            assert_eq!(v.radius, 6.5);
+            assert_eq!(v.particle, mc_protocol::packets::PARTICLE_EXPLOSION_EMITTER);
+        }
     }
 }

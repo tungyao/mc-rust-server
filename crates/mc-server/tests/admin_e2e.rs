@@ -757,12 +757,22 @@ async fn admin_scoreboard_endpoints_deliver_to_live_client() {
     assert_eq!(used, payload.len());
     assert_eq!((sc.entity_name.as_str(), sc.value), ("ScorePlayer", 7));
 
-    // GET 复核终态。
+    // P110 删分：POST reset → 客户端收到 ResetScore（0x50，可解）。
+    let (st, _) = http(env.admin, "POST", "/api/scoreboard/scores/reset", r#"{"objective":"obj","player":"ScorePlayer"}"#).await;
+    assert_eq!(st, 200);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_RESET_SCORE_S2C_ID);
+    assert_eq!(id, 0x50);
+    let (rs, used) = packets::ResetScore::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!((rs.entity_name.as_str(), rs.objective_name.as_deref()), ("ScorePlayer", Some("obj")));
+
+    // GET 复核终态（分已清空，榜/槽仍在）。
     let (st, b) = http(env.admin, "GET", "/api/scoreboard", "").await;
     assert_eq!(st, 200);
     assert_eq!(j(&b)["count"], 1);
     assert_eq!(j(&b)["objectives"][0]["name"], "obj");
-    assert_eq!(j(&b)["objectives"][0]["scores"][0]["value"], 7);
+    assert_eq!(j(&b)["objectives"][0]["scores"], serde_json::json!([]));
     assert_eq!(j(&b)["displays"][0]["slot"], 1);
 
     env.drops.stop_global_tick();
@@ -835,6 +845,37 @@ async fn admin_effects_endpoints_deliver_to_live_client() {
     let (st, _) =
         http(env.admin, "POST", "/api/effects/particles", r#"{"particle":999,"x":0,"y":64,"z":0}"#)
             .await;
+    assert_eq!(st, 400);
+
+    // P110 手动爆炸：全服广播 0x24（可解，粒子=explosion_emitter）。
+    let (st, b) = http(
+        env.admin,
+        "POST",
+        "/api/effects/explode",
+        &format!(
+            r#"{{"x":{},"y":{},"z":{},"radius":5.0}}"#,
+            spawn.0, spawn.1, spawn.2
+        ),
+    )
+    .await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(j(&b)["sent"], 1);
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_EXPLODE_S2C_ID);
+    assert_eq!(id, 0x24);
+    let (ex, used) = packets::Explode::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len());
+    assert_eq!(ex.radius, 5.0);
+    assert_eq!(ex.particle, packets::PARTICLE_EXPLOSION_EMITTER);
+    assert_eq!(ex.knockback, None);
+    // 400 口径：负半径。
+    let (st, _) = http(
+        env.admin,
+        "POST",
+        "/api/effects/explode",
+        r#"{"x":0,"y":64,"z":0,"radius":-1}"#,
+    )
+    .await;
     assert_eq!(st, 400);
 
     env.drops.stop_global_tick();

@@ -52,6 +52,9 @@ pub struct NetConfig {
     pub hub: Option<Arc<BroadcastHub>>,
     /// P46 流体状态（全服唯一 50ms ticker 在 `serve` 启动，仅 V2 生效）。
     pub fluid: Option<Arc<FluidState>>,
+    /// P110 天气渐变（服务端 state 推进 + 后台展示；不改 0x27 包序）开关；
+    /// 库默认 false，生产入口显式打开（`serve` 注入 `world_time`）。
+    pub weather_ramp: bool,
     /// P43 玩家实体互见开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub player_visibility: bool,
     /// P47 挖掘动画 0x05 广播开关；默认 false 保持既有 e2e 包流逐字节不变，生产入口显式打开。
@@ -73,6 +76,9 @@ pub struct NetConfig {
     /// P86 统计同步（0x03 AwardStats；挖掘/死亡等计数器变化时给本人 unicast）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub award_stats: bool,
+    /// P110 删分（0x50 ResetScore）开关；库默认 false（无自动发包路径，
+    /// 后台端点走 hub 直发），生产入口显式打开。
+    pub reset_score: bool,
     /// P82 能力同步 0x41（Join 直补 + gamemode 联动）开关；默认 false，生产入口显式打开。
     pub player_abilities: bool,
     /// P83 配方书（Join 直补 Settings 全关 + Add 全量 1185）开关；默认 false，生产入口显式打开。
@@ -91,6 +97,9 @@ pub struct NetConfig {
     /// 进服/重生 SoundEffect 一次；后台手动触发）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub sound_particles: bool,
+    /// P110 爆炸（0x24 Explode）开关；库默认 false（无生产爆炸源，
+    /// 后台 `/api/effects/explode` 走 hub 直发），生产入口显式打开。
+    pub explode: bool,
     /// P89 可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 新老人互补）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub equipment: bool,
@@ -155,6 +164,7 @@ impl Default for NetConfig {
             drops: None,
             hub: None,
             fluid: None,
+            weather_ramp: false,
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
@@ -164,12 +174,14 @@ impl Default for NetConfig {
             player_team: false,
             scoreboard: false,
             award_stats: false,
+            reset_score: false,
             player_abilities: false,
             recipe_book: false,
             advancements: false,
             commands: false,
             command_execute: false,
             sound_particles: false,
+            explode: false,
             equipment: false,
             potion_effects: false,
             with_mobs: false,
@@ -213,6 +225,7 @@ impl NetConfig {
             drops: None,
             hub: None,
             fluid: None,
+            weather_ramp: false,
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
@@ -222,12 +235,14 @@ impl NetConfig {
             player_team: false,
             scoreboard: false,
             award_stats: false,
+            reset_score: false,
             player_abilities: false,
             recipe_book: false,
             advancements: false,
             commands: false,
             command_execute: false,
             sound_particles: false,
+            explode: false,
             equipment: false,
             potion_effects: false,
             with_mobs: false,
@@ -310,6 +325,12 @@ impl NetConfig {
         self
     }
 
+    /// P110：开启天气渐变 state 推进（库默认关闭，生产入口显式打开）。
+    pub fn with_weather_ramp(mut self, enabled: bool) -> Self {
+        self.weather_ramp = enabled;
+        self
+    }
+
     /// P43：开启玩家实体互见（需同时 `.with_hub(...)`）。
     pub fn with_player_visibility(mut self, enabled: bool) -> Self {
         self.player_visibility = enabled;
@@ -365,6 +386,12 @@ impl NetConfig {
         self
     }
 
+    /// P110：开启删分（0x50 ResetScore）标记；库默认关闭，生产入口显式打开。
+    pub fn with_reset_score(mut self, enabled: bool) -> Self {
+        self.reset_score = enabled;
+        self
+    }
+
     /// P82：开启能力同步 0x41（Join 直补 + gamemode 联动，需同时 `.with_hub(...)`）。
     pub fn with_player_abilities(mut self, enabled: bool) -> Self {
         self.player_abilities = enabled;
@@ -399,6 +426,12 @@ impl NetConfig {
     /// P88：开启音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音）。
     pub fn with_sound_particles(mut self, enabled: bool) -> Self {
         self.sound_particles = enabled;
+        self
+    }
+
+    /// P110：开启爆炸（0x24 Explode）标记；库默认关闭，生产入口显式打开。
+    pub fn with_explode(mut self, enabled: bool) -> Self {
+        self.explode = enabled;
         self
     }
 
@@ -588,6 +621,14 @@ mod tests {
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).award_stats);
         assert!(!NetConfig::default().scoreboard && !NetConfig::default().award_stats,
             "P86 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_weather_ramp(true);
+        assert!(cfg.weather_ramp);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).weather_ramp);
+        assert!(!NetConfig::default().weather_ramp, "P110 must be opt-in");
+        let cfg = NetConfig::default().with_reset_score(true);
+        assert!(cfg.reset_score);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).reset_score);
+        assert!(!NetConfig::default().reset_score, "P110 must be opt-in");
         let cfg = NetConfig::default().with_commands(true);
         assert!(cfg.commands);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).commands);
@@ -600,6 +641,10 @@ mod tests {
         assert!(cfg.sound_particles);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).sound_particles);
         assert!(!NetConfig::default().sound_particles, "P88 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_explode(true);
+        assert!(cfg.explode);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).explode);
+        assert!(!NetConfig::default().explode, "P110 must be opt-in");
         let cfg = NetConfig::default().with_equipment(true);
         assert!(cfg.equipment);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).equipment);

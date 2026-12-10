@@ -48,6 +48,16 @@ async fn read_score(stream: &mut tokio::net::TcpStream, who: &str) -> packets::U
     v
 }
 
+/// 读一个 0x50 并精确解码。
+async fn read_reset(stream: &mut tokio::net::TcpStream, who: &str) -> packets::ResetScore {
+    let (id, payload) = read_frame_timeout(stream, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(id, packets::PLAY_RESET_SCORE_S2C_ID, "{who} must get ResetScore, got {id:#04x}");
+    assert_eq!(id, 0x50);
+    let (v, used) = packets::ResetScore::decode_body(&payload).unwrap();
+    assert_eq!(used, payload.len(), "ResetScore body must be consumed exactly");
+    v
+}
+
 /// 循环读直到 0x03 AwardStats 到达（跳过 BlockUpdate/Ack/Spawn/Data/Respawn 等无关包）。
 async fn read_stats_until(
     stream: &mut tokio::net::TcpStream,
@@ -128,6 +138,15 @@ async fn two_connections_sync_scoreboard_and_stats() {
     assert_eq!(sc.entity_name, "ScoreA");
     let d = read_display(&mut c, "C(backfill display)").await;
     assert_eq!((d.slot, d.objective_name.as_str()), (1, "obj"));
+
+    // P110 删分：后台删 ScoreA/obj → 在线的 A/B 各收 0x50（C 后进服，不补 tombstone）。
+    hub.remove_score(Some("obj"), "ScoreA").unwrap();
+    for (s, who) in [(&mut a, "A(reset)"), (&mut b, "B(reset)")] {
+        let r = read_reset(s, who).await;
+        assert_eq!((r.entity_name.as_str(), r.objective_name.as_deref()), ("ScoreA", Some("obj")));
+    }
+    let (objs, _) = hub.scoreboard_snapshot();
+    assert!(objs[0].scores.is_empty(), "reset must clear the score in server state too");
 
     // 挖一次：A 同步位置后真挖脚下草 → 本人收到 AwardStats（MINED）。
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();

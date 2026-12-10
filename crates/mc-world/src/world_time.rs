@@ -9,10 +9,13 @@
 //!   旧“0x27 type 未确认不发包”口径已关闭，见 HANDOFF §5.68。
 //! - 时间/天气缺省 = 白天(1000 tick)/晴；旧存档缺 `meta.world_time`/`meta.weather`
 //!   时按缺省读，不触碰 P53 的 v4 存档/stats 表。
+//! - P110 渐变（仅服务端 state + 后台展示）：`rain_level` / `thunder_level`
+//!   在唯一 ticker 内按 `WEATHER_RAMP_TICKS` 向目标推进；**不改 0x27 包序/包体**，
+//!   线上仍是 P79 二值 snap（reason 1/2 + 7/8 的 1.0/0.0）。库默认关，生产开。
 //! - 本轮选择「手动切换 + 可选 duration 到期回晴」，不做 seed 派生的随机昼夜循环：
 //!   自动循环会改变现有真机截图/存档基线，且 §5.2 Q6 尚未给出用户决策。
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 /// 原版一天 tick 数（set_time 口径）。
 pub const TICKS_PER_DAY: i64 = 24_000;
@@ -20,6 +23,9 @@ pub const TICKS_PER_DAY: i64 = 24_000;
 pub const DEFAULT_DAY_TICK: i64 = 1000;
 /// 缺省夜晚时刻。
 pub const DEFAULT_NIGHT_TICK: i64 = 13_000;
+/// P110 渐变时长（long tick；50ms/tick → 100 tick ≈ 5s）。仅本地 state 展示用，
+/// 不是协议常量：0x27 仍按 P79 二值 snap 下发。
+pub const WEATHER_RAMP_TICKS: i64 = 100;
 
 /// 天气（服务端状态；数值只用于本地存档/API，不是网络包 type 值）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -77,6 +83,11 @@ pub struct WorldTimeState {
     /// 本开关已写死恒开（基本功能，不再可配）。
     /// 是否自动推进 tick（生产开；旧测试入口关可保持逐字节包流）。
     advance: AtomicBool,
+    /// P110：是否推进渐变等级（库默认关；生产从 NetConfig 注入开）。
+    weather_ramp: AtomicBool,
+    /// 渐变中的雨量/雷量（f32 位模式存原子；仅后台展示，不下发）。
+    rain_level: AtomicU32,
+    thunder_level: AtomicU32,
 }
 
 impl Default for WorldTimeState {
@@ -86,6 +97,9 @@ impl Default for WorldTimeState {
             weather: AtomicU64::new(Weather::Clear.code() as u64),
             weather_until: AtomicI64::new(0),
             advance: AtomicBool::new(true),
+            weather_ramp: AtomicBool::new(false),
+            rain_level: AtomicU32::new(0.0f32.to_bits()),
+            thunder_level: AtomicU32::new(0.0f32.to_bits()),
         }
     }
 }
@@ -124,6 +138,8 @@ impl WorldTimeState {
         if t >= TICKS_PER_DAY {
             self.tick.store(t.rem_euclid(TICKS_PER_DAY), Ordering::Relaxed);
         }
+        // P110：只推进本地展示用等级，绝不动 0x27 包流（线上仍二值 snap）。
+        self.ramp_levels();
         let until = self.weather_until.load(Ordering::Relaxed);
         if until > 0 && self.tick.load(Ordering::Relaxed) == until {
             self.weather.store(Weather::Clear.code() as u64, Ordering::Relaxed);
@@ -136,6 +152,43 @@ impl WorldTimeState {
 
     pub fn set_advance(&self, enabled: bool) {
         self.advance.store(enabled, Ordering::Relaxed);
+    }
+
+    /// P110：开/关渐变推进（库默认关；生产入口由 NetConfig 注入）。
+    pub fn set_weather_ramp(&self, enabled: bool) {
+        self.weather_ramp.store(enabled, Ordering::Relaxed);
+    }
+
+    /// 唯一 ticker 内的等级推进：雨目标=晴 0.0 / 雨·雷 1.0，雷目标=仅雷 1.0。
+    fn ramp_levels(&self) {
+        if !self.weather_ramp.load(Ordering::Relaxed) {
+            return;
+        }
+        let w = self.weather();
+        let rain_target = if matches!(w, Weather::Rain | Weather::Thunder) { 1.0 } else { 0.0 };
+        let thunder_target = if w == Weather::Thunder { 1.0 } else { 0.0 };
+        let step = 1.0 / WEATHER_RAMP_TICKS as f32;
+        let approach = |cur: f32, target: f32| {
+            let diff = target - cur;
+            // 末步直接吸附目标，避免 f32 累计残差（展示值收敛到精确 0.0/1.0）。
+            if diff.abs() <= step {
+                target
+            } else {
+                cur + step * diff.signum()
+            }
+        };
+        let rain = approach(f32::from_bits(self.rain_level.load(Ordering::Relaxed)), rain_target);
+        let thunder = approach(f32::from_bits(self.thunder_level.load(Ordering::Relaxed)), thunder_target);
+        self.rain_level.store(rain.to_bits(), Ordering::Relaxed);
+        self.thunder_level.store(thunder.to_bits(), Ordering::Relaxed);
+    }
+
+    /// P110 当前渐变等级（后台展示用；不参与 0x27 发包）。
+    pub fn weather_levels(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.rain_level.load(Ordering::Relaxed)),
+            f32::from_bits(self.thunder_level.load(Ordering::Relaxed)),
+        )
     }
 
     pub fn weather(&self) -> Weather {
@@ -187,6 +240,44 @@ mod tests {
         assert!(state.advance_tick(), "weather must expire inside the unique ticker");
         assert_eq!(state.weather(), Weather::Clear);
         assert_eq!(state.weather_until(), 0);
+    }
+
+    #[test]
+    fn weather_ramp_is_opt_in_and_state_only() {
+        let state = WorldTimeState::default();
+        assert_eq!(state.weather_levels(), (0.0, 0.0));
+        state.set_weather(Weather::Thunder, None);
+        for _ in 0..WEATHER_RAMP_TICKS + 5 {
+            state.advance_tick();
+        }
+        // 库默认关：ticker 不改等级（线上仍 P79 二值 snap）。
+        assert_eq!(state.weather_levels(), (0.0, 0.0));
+        // 生产注入开：100 tick 渐进到 1.0，雷量同步、雨量因雷=1.0。
+        state.set_weather_ramp(true);
+        let mut prev = state.weather_levels();
+        for _ in 0..WEATHER_RAMP_TICKS {
+            state.advance_tick();
+            let now = state.weather_levels();
+            assert!(now.0 >= prev.0 && now.1 >= prev.1);
+            prev = now;
+        }
+        // f32 累计（step=0.01）用近似断言，终点由 min/max 钳到目标附近。
+        let (r, t) = state.weather_levels();
+        assert!((r - 1.0).abs() < 1e-5 && (t - 1.0).abs() < 1e-5, "got {r}/{t}");
+        // 回晴渐降到 0.0，且过期返回 bool 语义不变（无 duration → 不返回 true）。
+        state.set_weather(Weather::Clear, None);
+        for _ in 0..WEATHER_RAMP_TICKS {
+            state.advance_tick();
+        }
+        let (r, t) = state.weather_levels();
+        assert!(r.abs() < 1e-5 && t.abs() < 1e-5, "down-ramp got {r}/{t}");
+        // 普通雨：只推雨量，雷量保持 0。
+        state.set_weather(Weather::Rain, None);
+        for _ in 0..WEATHER_RAMP_TICKS {
+            state.advance_tick();
+        }
+        let (r, t) = state.weather_levels();
+        assert!((r - 1.0).abs() < 1e-5 && t == 0.0, "got {r}/{t}");
     }
 
     #[test]

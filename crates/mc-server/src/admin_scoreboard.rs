@@ -5,7 +5,9 @@
 //! `POST /api/scoreboard/objectives`（建榜广播 Create）、
 //! `POST /api/scoreboard/objectives/remove`（删榜广播 Remove + 清槽）、
 //! `POST /api/scoreboard/display`（设槽广播 DisplayObjective，空串清槽）、
-//! `POST /api/scoreboard/scores`（增减分广播 UpdateScore）。
+//! `POST /api/scoreboard/scores`（增减分广播 UpdateScore）、
+//! `POST /api/scoreboard/scores/reset`（P110 删分广播 ResetScore；
+//! objective 省略 = 清该玩家全部分）。
 //! 与 P78 `/api/say` 同口径：走 hub 直发，不走 net 开关，空服也 200
 //! （`broadcast_all` 无接收方即空操作）。包体口径见
 //! `mc-protocol/src/packets/play_scoreboard.rs` 与 `mc-network/src/scoreboard.rs`。
@@ -41,6 +43,13 @@ struct ScoreReq {
     objective: Option<String>,
     player: Option<String>,
     value: Option<i32>,
+}
+
+/// P110 删分请求（objective 省略/空 = 清该玩家全部分）。
+#[derive(Deserialize)]
+struct ScoreResetReq {
+    objective: Option<String>,
+    player: Option<String>,
 }
 
 /// P86 `GET /api/scoreboard`：记分板全表（objectives 按名排序，displays 按槽排序）。
@@ -186,6 +195,37 @@ pub(crate) fn handle_scores_post(state: &AdminState, body: &[u8]) -> AdminRespon
             AdminResponse::err(400, format!("unknown objective {objective}"))
         }
         Err(e) => AdminResponse::err(400, format!("bad score: {e:?}")),
+    }
+}
+
+/// P110 `POST /api/scoreboard/scores/reset`：删分并全服广播 ResetScore。
+/// objective 省略或空串 = 清该玩家全部分；给出时须为已知榜且分存在。
+/// 400 口径：坏 json / 缺玩家 / 坏名 / 未知榜 / 未知分。
+pub(crate) fn handle_scores_reset_post(state: &AdminState, body: &[u8]) -> AdminResponse {
+    let req: ScoreResetReq = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => return AdminResponse::err(400, "bad json"),
+    };
+    let player = match req.player.as_deref() {
+        Some(p) if !p.is_empty() && p.chars().count() <= mc_protocol::packets::SCORE_ENTITY_NAME_LIMIT => {
+            p.to_string()
+        }
+        _ => return AdminResponse::err(400, "player required (1..=40 chars)"),
+    };
+    let objective = req.objective.as_deref().filter(|o| !o.is_empty());
+    match state.hub.remove_score(objective, &player) {
+        Ok(()) => AdminResponse::json(
+            200,
+            serde_json::json!({"ok": true, "player": player,
+                "objective": objective, "sent": state.hub.len()}),
+        ),
+        Err(mc_network::ScoreboardOpError::UnknownObjective(_)) => {
+            AdminResponse::err(400, format!("unknown objective {}", objective.unwrap_or("")))
+        }
+        Err(mc_network::ScoreboardOpError::UnknownScore(_)) => {
+            AdminResponse::err(400, format!("unknown score for {player}"))
+        }
+        Err(e) => AdminResponse::err(400, format!("bad reset: {e:?}")),
     }
 }
 
@@ -367,5 +407,65 @@ mod tests {
             let (v, _) = mc_protocol::packets::DisplayObjective::decode_body(&pkt.body).unwrap();
             assert!(v.objective_name.is_empty());
         }
+    }
+
+    /// P110：删分端点 400 全形 + 单榜/全清两种 200，两端各收 0x50 可解，GET 终态清空。
+    #[test]
+    fn scores_reset_validates_and_broadcasts() {
+        let st = test_state();
+        let (atx, arx) = crossbeam_channel::unbounded();
+        let (btx, brx) = crossbeam_channel::unbounded();
+        st.hub.register_with_name(31, atx, 2, (0.0, 64.0, 0.0), "A".into(), "127.0.0.1:31".into());
+        st.hub.register_with_name(32, btx, 2, (0.0, 64.0, 0.0), "B".into(), "127.0.0.1:32".into());
+        assert_eq!(route(&post("/api/scoreboard/objectives", r#"{"name":"obj"}"#), &st).status, 200);
+        assert_eq!(route(&post("/api/scoreboard/objectives", r#"{"name":"other"}"#), &st).status, 200);
+        for rx in [&arx, &brx] {
+            while rx.try_recv().is_ok() {}
+        }
+        assert_eq!(route(&post("/api/scoreboard/scores", r#"{"objective":"obj","player":"A","value":5}"#), &st).status, 200);
+        assert_eq!(route(&post("/api/scoreboard/scores", r#"{"objective":"other","player":"A","value":7}"#), &st).status, 200);
+        for rx in [&arx, &brx] {
+            while rx.try_recv().is_ok() {}
+        }
+        // 400：坏 json / 缺玩家 / 空玩家 / 超长玩家 / 未知榜 / 未知分。
+        assert_eq!(route(&post("/api/scoreboard/scores/reset", "{oops"), &st).status, 400);
+        assert_eq!(route(&post("/api/scoreboard/scores/reset", r#"{}"#), &st).status, 400);
+        assert_eq!(route(&post("/api/scoreboard/scores/reset", r#"{"player":""}"#), &st).status, 400);
+        assert_eq!(
+            route(&post("/api/scoreboard/scores/reset", &format!(r#"{{"player":"{}"}}"#, "p".repeat(41))), &st).status,
+            400
+        );
+        assert_eq!(
+            route(&post("/api/scoreboard/scores/reset", r#"{"objective":"nope","player":"A"}"#), &st).status,
+            400
+        );
+        assert_eq!(
+            route(&post("/api/scoreboard/scores/reset", r#"{"objective":"obj","player":"Nobody"}"#), &st).status,
+            400
+        );
+        assert!(arx.try_recv().is_err() && brx.try_recv().is_err());
+        // 单榜删分 200 + 两端各收 0x50（objective=obj）。
+        let r = route(&post("/api/scoreboard/scores/reset", r#"{"objective":"obj","player":"A"}"#), &st);
+        assert_eq!(r.status, 200);
+        assert_eq!(body_json(&r)["sent"], 2);
+        for rx in [&arx, &brx] {
+            let pkt = rx.try_recv().unwrap();
+            assert_eq!(pkt.id, 0x50);
+            let (v, used) = mc_protocol::packets::ResetScore::decode_body(&pkt.body).unwrap();
+            assert_eq!(used, pkt.body.len());
+            assert_eq!((v.entity_name.as_str(), v.objective_name.as_deref()), ("A", Some("obj")));
+        }
+        // 省略 objective = 清全部（A 只剩 other/7）。
+        let r = route(&post("/api/scoreboard/scores/reset", r#"{"player":"A"}"#), &st);
+        assert_eq!(r.status, 200);
+        for rx in [&arx, &brx] {
+            let pkt = rx.try_recv().unwrap();
+            assert_eq!(pkt.id, 0x50);
+            let (v, _) = mc_protocol::packets::ResetScore::decode_body(&pkt.body).unwrap();
+            assert_eq!((v.entity_name.as_str(), v.objective_name), ("A", None));
+        }
+        let v = body_json(&route(&get("/api/scoreboard"), &st));
+        assert_eq!(v["objectives"][0]["scores"], serde_json::json!([]));
+        assert_eq!(v["objectives"][1]["scores"], serde_json::json!([]));
     }
 }

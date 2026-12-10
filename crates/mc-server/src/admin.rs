@@ -585,6 +585,9 @@ fn handle_world(state: &AdminState) -> AdminResponse {
             "world_time": world_tick,
             "weather": mc_world::world_time::Weather::from_code(weather_code).as_str(),
             "weather_until": ex.world_time.weather_until(),
+            // P110：渐变等级仅供后台展示；0x27 发包仍二值 snap。
+            "rain_level": ex.world_time.weather_levels().0,
+            "thunder_level": ex.world_time.weather_levels().1,
             "craft_session_persist": ex.craft_persist,
         }),
     )
@@ -1157,12 +1160,16 @@ struct WeatherReq {
 
 fn handle_weather_get() -> AdminResponse {
     let ex = extras();
+    let (rain_level, thunder_level) = ex.world_time.weather_levels();
     AdminResponse::json(200, serde_json::json!({
         "ok": true,
         "weather": ex.world_time.weather().as_str(),
         "weather_until": ex.world_time.weather_until(),
         "weather_broadcast": true,
-        "note": "GameEvent 0x27 real packets (reason 1/2/7/8, u8+f32 BE); POST /api/weather sets state + broadcasts to all online conns",
+        // P110：渐变值仅服务端 state/后台展示；0x27 仍按 P79 二值 snap 下发。
+        "rain_level": rain_level,
+        "thunder_level": thunder_level,
+        "note": "GameEvent 0x27 real packets (reason 1/2/7/8, u8+f32 BE); POST /api/weather sets state + broadcasts to all online conns; P110 ramp is display-only",
     }))
 }
 
@@ -1194,9 +1201,12 @@ fn handle_weather_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     // 真发包：全服在线连接各收 3 个 GameEvent（reason 序列见 broadcast_weather）；
     // `delivered` 与 `/api/time` 同形（成功排队的 conn_id）。
     let delivered = mc_network::broadcast_weather(&state.hub, weather);
+    let (rain_level, thunder_level) = ex.world_time.weather_levels();
     AdminResponse::json(200, serde_json::json!({
         "ok": true, "weather": weather.as_str(),
         "weather_until": ex.world_time.weather_until(),
+        "rain_level": rain_level,
+        "thunder_level": thunder_level,
         "delivered": delivered,
         "note": "P79: state + meta persisted, GameEvent 0x27 broadcast to all online conns",
     }))
@@ -1265,12 +1275,18 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("POST", "/api/effects/particles") => {
             crate::admin_effects::handle_effects_particles_post(state, &req.body)
         }
+        ("POST", "/api/effects/explode") => {
+            crate::admin_effects::handle_effects_explode_post(state, &req.body)
+        }
         ("POST", "/api/scoreboard/objectives") => crate::admin_scoreboard::handle_objectives_post(state, &req.body),
         ("POST", "/api/scoreboard/objectives/remove") => {
             crate::admin_scoreboard::handle_objectives_remove_post(state, &req.body)
         }
         ("POST", "/api/scoreboard/display") => crate::admin_scoreboard::handle_display_post(state, &req.body),
         ("POST", "/api/scoreboard/scores") => crate::admin_scoreboard::handle_scores_post(state, &req.body),
+        ("POST", "/api/scoreboard/scores/reset") => {
+            crate::admin_scoreboard::handle_scores_reset_post(state, &req.body)
+        }
         ("GET", "/api/time") => handle_time_get(),
         ("POST", "/api/time") => handle_time_post(state, &req.body),
         ("GET", "/api/weather") => handle_weather_get(),
@@ -1553,6 +1569,12 @@ mod tests {
         // GET 形状：广播开关恒开 + note 指向 0x27 实包（旧“no packet”已关闭）。
         let r = route(&get("/api/weather"), &st);
         assert_eq!(body_json(&r)["weather_broadcast"], true);
+        // P110：后台展示渐变值（字段存在、0..=1）；包序/包体不变。
+        for key in ["rain_level", "thunder_level"] {
+            let v = body_json(&r)[key].as_f64().expect("ramp level must be a number");
+            assert!((0.0..=1.0).contains(&v), "{key} out of range: {v}");
+        }
+        assert!(body_json(&r)["note"].as_str().unwrap().contains("display-only"));
         // 空服 POST 形状不变（delivered 为空数组，不 500）。
         let empty = test_state();
         let r = route(&post("/api/weather", r#"{"weather":"clear"}"#), &empty);
