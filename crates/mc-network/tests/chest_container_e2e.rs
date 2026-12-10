@@ -190,7 +190,9 @@ async fn chest_place_open_store_close_reopen_and_break_spills_contents() {
         packets::Slot {
             item_id: mc_world::drops::ITEM_DIRT,
             count: 5,
-            potion: None
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new()
         },
         "window 27 mirrors backpack slot 9 (dirt x5)"
     );
@@ -212,7 +214,9 @@ async fn chest_place_open_store_close_reopen_and_break_spills_contents() {
         packets::Slot {
             item_id: mc_world::drops::ITEM_DIRT,
             count: 5,
-            potion: None
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new()
         }
     );
     assert_eq!(c.carried, packets::Slot::empty());
@@ -240,7 +244,9 @@ async fn chest_place_open_store_close_reopen_and_break_spills_contents() {
         packets::Slot {
             item_id: mc_world::drops::ITEM_DIRT,
             count: 5,
-            potion: None
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new()
         },
         "contents must survive close + reopen"
     );
