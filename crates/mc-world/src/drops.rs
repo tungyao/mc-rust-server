@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(block_for_item(ITEM_OAK_PLANKS), Some(OAK_PLANKS_BLOCK_ID));
         assert_eq!(block_for_item(ITEM_STICK), None);
         // P64 通用口径：火把同名直接映射（手写 match 不用再逐个加）；
-        // 小麦/空气在拒绝表里，红石粉名字对不上，都保持 None。
+        // 小麦/空气在拒绝表里保持 None。P101：红石粉特配红石线默认态。
         assert_eq!(
             block_for_item(crate::registry_id(mc_registry::ITEMS, "minecraft:torch") as i32),
             Some(crate::TORCH_BLOCK_ID)
@@ -516,7 +516,17 @@ mod tests {
         assert_eq!(block_for_item(ITEM_WHEAT), None);
         assert_eq!(
             block_for_item(crate::registry_id(mc_registry::ITEMS, "minecraft:redstone") as i32),
-            None
+            Some(crate::redstone::REDSTONE_WIRE_DEFAULT_ID)
+        );
+        // 线挖掉返还红石粉（任意状态；派生功率态也一样）。
+        let dust = crate::registry_id(mc_registry::ITEMS, "minecraft:redstone") as i32;
+        assert_eq!(
+            drops_for_block(crate::redstone::REDSTONE_WIRE_DEFAULT_ID, 0, 64, 0, 1),
+            vec![Drop { item_id: dust, count: 1 }]
+        );
+        assert_eq!(
+            drops_for_block(crate::redstone::wire_state(7, crate::redstone::WireSide::Side, crate::redstone::WireSide::None, crate::redstone::WireSide::None, crate::redstone::WireSide::None), 0, 64, 0, 1),
+            vec![Drop { item_id: dust, count: 1 }]
         );
     }
 

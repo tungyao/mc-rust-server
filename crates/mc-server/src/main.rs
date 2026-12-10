@@ -2,6 +2,7 @@
 //! 模块：config/resources/systems/net_thread/play/movement/persist/admin
 mod admin;
 mod admin_effects;
+mod admin_redstone; // P101：/api/redstone 只读快照（独立小模块避 admin.rs 预算）
 mod admin_items;
 mod admin_scoreboard;
 mod admin_tab;
@@ -185,6 +186,8 @@ fn main() {
         // P89：生产入口开启可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 互补；
         // 旧 e2e 默认关闭）。
         .with_equipment(true)
+        // P101：生产入口开启红石信号 MVP（库默认关；关时红石方块仍可放挖、灯门无响应）。
+        .with_redstone(true)
         // P47：生产入口开启挖掘进度 0x05 广播（旧 e2e 默认关闭，包流不变）。
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。

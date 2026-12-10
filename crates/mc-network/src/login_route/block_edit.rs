@@ -294,6 +294,46 @@ pub fn decide_till(
     })
 }
 
+/// P101 拉杆右键翻转判定（**被点格本身** powered 位翻转，原版 `LeverBlock.pull` 口径）：
+/// 要求被点是拉杆、y/视距/距离合法；成功时原地翻转 `mc_world::redstone::lever_toggled`
+/// （状态其余属性 face/facing 保位）。非法 → 回滚重发被点现状；无世界 → None。
+/// 调用方负责发包/广播；红石重算在 `apply_block_outcome` 的开关钩子里统一做。
+pub fn decide_lever_toggle(
+    world: Option<&MutableWorld>,
+    eye: (f64, f64, f64),
+    center: mc_core::ChunkPos,
+    radius: i32,
+    act: &packets::UseItemOn,
+) -> Option<BlockEditOutcome> {
+    let world = world?;
+    let (x, y, z) = (act.x, act.y, act.z);
+    if !(mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&y)
+        || !in_view(center, radius, x, z)
+        || eye_block_dist(eye, x, y, z) > mc_world::MAX_REACH
+    {
+        return Some(BlockEditOutcome {
+            sequence: act.sequence,
+            changes: vec![rollback(world, x, y, z)],
+            drops: Vec::new(),
+        });
+    }
+    let cur = world.get(x, y, z);
+    if !mc_world::redstone::is_lever(cur) {
+        return Some(BlockEditOutcome {
+            sequence: act.sequence,
+            changes: vec![BlockChange { x, y, z, old_id: cur, new_id: cur }],
+            drops: Vec::new(),
+        });
+    }
+    let new_id = mc_world::redstone::lever_toggled(cur);
+    let old = world.set(x, y, z, new_id);
+    Some(BlockEditOutcome {
+        sequence: act.sequence,
+        changes: vec![BlockChange { x, y, z, old_id: old, new_id }],
+        drops: Vec::new(),
+    })
+}
+
 /// P27/P33 骨粉作用目标（`decide_bonemeal` 的判定结果）：
 /// - `Wheat`：**任意作物**（含小麦）已推进 1~2 阶段（世界内已落子，调用方同步
 ///   生长跟踪 + 扣 1 骨粉）；变体名保留 `Wheat` 以兼容 P27 旧测试/调用方；
@@ -353,6 +393,41 @@ pub fn decide_bonemeal(
     }
 }
 
+/// P101：右键已存在的拉杆 → 翻转 powered（不放方块、不扣手持），红石重算由
+/// `apply_block_outcome` 的开关钩子统一完成。返回 true = 已处理（调用方 continue，
+/// 不得再走通用放置）；范围外拉杆由判定回滚重发并回 Ack，同样算已处理（与原版
+/// 交互优先、不穿透放置一致）。开关关或被点非拉杆 → false（旧行为不变）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_lever_use<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    addr: SocketAddr,
+    profile: &mc_core::PlayerProfile,
+    opts: &PlayOptions,
+    cache: Option<&ChunkCache>,
+    act: &packets::UseItemOn,
+    eye: (f64, f64, f64),
+    center: mc_core::ChunkPos,
+    radius: i32,
+) -> io::Result<bool> {
+    if !opts.redstone {
+        return Ok(false);
+    }
+    let Some(world) = &opts.mutable_world else {
+        return Ok(false);
+    };
+    if !mc_world::redstone::is_lever(world.get(act.x, act.y, act.z)) {
+        return Ok(false);
+    }
+    let outcome = mc_world::with_journal_actor(opts.conn_id, || {
+        decide_lever_toggle(Some(world.as_ref()), eye, center, radius, act)
+    });
+    let Some(outcome) = outcome else {
+        return Ok(false);
+    };
+    apply_block_outcome(stream, addr, profile, opts, cache, &outcome).await?;
+    Ok(true)
+}
+
 /// 落子后动作：缓存失效 → 发 BlockUpdate → 发 Ack → 投递 BlockEdit 事件。
 /// P21：每个 BlockUpdate 同步广播给视距内其它连接（`Ack` 仍只回操作者本人，
 /// 客户端序列预测是 per-connection 的）；无 hub 时行为与旧版逐字节一致。
@@ -364,7 +439,34 @@ pub(crate) async fn apply_block_outcome<S: AsyncRead + AsyncWrite + Unpin>(
     cache: Option<&ChunkCache>,
     outcome: &BlockEditOutcome,
 ) -> io::Result<()> {
-    for c in &outcome.changes {
+    // P101：编辑已落子后同步重算红石受影响区（非 ticker 轮询；开关关时跳过）。
+    // 派生变化（灯/门/线功率…）与活塞搬运的真实编辑追加到同一次广播尾部，
+    // 仍在本次 Ack 之前（客户端预测确认不被插队）。统计/破坏音效只认原始变化（见下）。
+    let primary_len = outcome.changes.len();
+    let mut all_changes: Vec<BlockChange> = outcome.changes.clone();
+    if opts.redstone {
+        if let Some(world) = &opts.mutable_world {
+            let seeds: Vec<mc_world::redstone::Pos> = outcome
+                .changes
+                .iter()
+                .filter(|c| c.old_id != c.new_id)
+                .map(|c| (c.x, c.y, c.z))
+                .collect();
+            if !seeds.is_empty() {
+                for e in world.recompute_redstone_around(&seeds) {
+                    all_changes.push(BlockChange {
+                        x: e.pos.0,
+                        y: e.pos.1,
+                        z: e.pos.2,
+                        old_id: e.old_id,
+                        new_id: e.new_id,
+                    });
+                }
+            }
+        }
+    }
+    for (change_idx, c) in all_changes.iter().enumerate() {
+        let is_primary = change_idx < primary_len;
         if let Some(cache) = cache {
             cache.invalidate(mc_world::chunk_of_block(c.x, c.z));
         }
@@ -405,13 +507,14 @@ pub(crate) async fn apply_block_outcome<S: AsyncRead + AsyncWrite + Unpin>(
             },
         );
         // P70：营火方块被挖：共享格食物塞给挖掘者背包（塞不下保留共享格），快照同步。
-        if c.old_id == mc_world::drops::CAMPFIRE_BLOCK_ID && c.new_id == mc_world::AIR_BLOCK_ID {
+        // P101：派生/活塞搬运变化不是玩家挖掘，不触发营火/统计/破坏反馈（is_primary 门）。
+        if is_primary && c.old_id == mc_world::drops::CAMPFIRE_BLOCK_ID && c.new_id == mc_world::AIR_BLOCK_ID {
             if let Some(ds) = &opts.drops {
                 ds.campfire_broken((c.x, c.y, c.z), opts.conn_id);
             }
         }
         // P53 A7：在既有 PlayEvent::BlockEdit 路径累加本地统计（不发包、不新增 ticker）。
-        if opts.stats && c.old_id != c.new_id {
+        if opts.stats && is_primary && c.old_id != c.new_id {
             if let Some(ds) = &opts.drops {
                 let stat = if c.new_id == mc_world::AIR_BLOCK_ID {
                     mc_world::store::stat_id::MINED
@@ -427,7 +530,7 @@ pub(crate) async fn apply_block_outcome<S: AsyncRead + AsyncWrite + Unpin>(
         }
         // P86：挖掘一次下发 AwardStats（MINED + 被挖 block id + 1，给本人 unicast；
         // 开关默认关，旧包流不变；放置暂不推，后续接）。
-        if opts.award_stats && c.new_id == mc_world::AIR_BLOCK_ID && c.old_id != c.new_id {
+        if opts.award_stats && is_primary && c.new_id == mc_world::AIR_BLOCK_ID && c.old_id != c.new_id {
             if let Some(hub) = &opts.hub {
                 hub.unicast(
                     opts.conn_id,
@@ -441,7 +544,7 @@ pub(crate) async fn apply_block_outcome<S: AsyncRead + AsyncWrite + Unpin>(
         // 放置不发 2001（原版放置无碎裂特效，否则放置原木也会播“砍伐动画”）；
         // 不再另发 LevelParticles（与 2001 重复，视觉上“播两次”）。
         // 本人直写 + 视距扇出，与 BlockUpdate 同口径；回滚不带效果。
-        if opts.sound_particles && c.new_id == mc_world::AIR_BLOCK_ID && c.old_id != c.new_id {
+        if opts.sound_particles && is_primary && c.new_id == mc_world::AIR_BLOCK_ID && c.old_id != c.new_id {
             let lv = crate::sound_particles::break_level_event_body(c.x, c.y, c.z, c.old_id as i32);
             if let Some(hub) = &opts.hub {
                 let chunk = mc_world::chunk_of_block(c.x, c.z);
@@ -472,6 +575,43 @@ mod tests {
     fn grass_top() -> (i32, i32, i32) {
         let s = WorldGen::new(DEFAULT_SEED).spawn_pos();
         (s.0, s.1 - 1, s.2)
+    }
+
+    /// P101：拉杆右键翻转 powered 位（保 face/facing），再点翻回；非拉杆/超距只回滚。
+    #[test]
+    fn p101_lever_toggle_flips_powered_and_back() {
+        let (world, feet, center) = dig_fixture();
+        let (x, y, z) = grass_top();
+        let eye = eye_of(feet);
+        world.set(x, y + 1, z, mc_world::redstone::LEVER_DEFAULT_ID);
+        let act = packets::UseItemOn {
+            hand: 0, x, y: y + 1, z, face: 1,
+            cursor_x: 0.5, cursor_y: 1.0, cursor_z: 0.5,
+            inside_block: false, world_border_hit: false, sequence: 101,
+        };
+        let out = decide_lever_toggle(Some(&world), eye, center, 2, &act).unwrap();
+        let on = mc_world::redstone::lever_toggled(mc_world::redstone::LEVER_DEFAULT_ID);
+        assert!(mc_world::redstone::lever_is_powered(on));
+        assert_eq!(out.changes, vec![BlockChange {
+            x, y: y + 1, z,
+            old_id: mc_world::redstone::LEVER_DEFAULT_ID, new_id: on,
+        }]);
+        assert_eq!(world.get(x, y + 1, z), on);
+        // 再点翻回。
+        let out2 = decide_lever_toggle(Some(&world), eye, center, 2, &act).unwrap();
+        assert_eq!(out2.changes[0].new_id, mc_world::redstone::LEVER_DEFAULT_ID);
+        // 点非拉杆：回滚重发，不落子。
+        let before = world.override_count();
+        world.set(x, y + 1, z, mc_world::STONE_BLOCK_ID);
+        let out3 = decide_lever_toggle(Some(&world), eye, center, 2, &act).unwrap();
+        assert_eq!(out3.changes[0].old_id, out3.changes[0].new_id);
+        assert_eq!(world.get(x, y + 1, z), mc_world::STONE_BLOCK_ID);
+        assert_eq!(world.override_count(), before);
+        // 超距：回滚；无世界：忽略。
+        let far_eye = (eye.0 + 100.0, eye.1, eye.2);
+        let out4 = decide_lever_toggle(Some(&world), far_eye, center, 2, &act).unwrap();
+        assert_eq!(out4.changes[0].old_id, out4.changes[0].new_id);
+        assert!(decide_lever_toggle(None, eye, center, 2, &act).is_none());
     }
 
     #[test]

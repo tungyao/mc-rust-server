@@ -1198,6 +1198,7 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("GET", "/") => AdminResponse::html(include_str!("admin_page.html")),
         ("GET", "/api/online") => handle_online(state),
         ("GET", "/api/world") => handle_world(state),
+        ("GET", "/api/redstone") => crate::admin_redstone::handle_redstone_get(state),
         ("GET", "/api/items") => handle_items(),
         ("GET", "/api/tools") => handle_tools(),
         ("GET", "/api/recipes") => handle_recipes(),

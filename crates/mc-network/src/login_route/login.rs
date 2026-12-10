@@ -85,6 +85,8 @@ pub struct PlayOptions {
     pub equipment: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
+    /// P101 红石信号 MVP 开关（默认关闭；开时编辑后同步重算、拉杆可右键翻转）。
+    pub redstone: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
     pub xp_merge: bool,
     pub hunger_detail: bool,
@@ -128,6 +130,7 @@ impl PlayOptions {
             commands: false,
             sound_particles: false,
             equipment: false,
+            redstone: false,
         }
     }
 
@@ -253,6 +256,12 @@ impl PlayOptions {
     /// P47：打开工具等级/时运/精准采集判定。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
+        self
+    }
+
+    /// P101：打开红石信号 MVP（默认关闭，保持旧包流）。
+    pub fn with_redstone(mut self, enabled: bool) -> Self {
+        self.redstone = enabled;
         self
     }
 
