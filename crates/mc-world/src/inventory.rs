@@ -18,6 +18,8 @@
 //! `craft_result`）；9–45 的 PICKUP/SWAP/QUICK_MOVE/THROW 语义一字未改。
 //! P77 背包组分存储：槽位 `potion`（vanilla holder id）随背包持久化（存档 v5 / redb v4），
 //! 普通槽逐字节不变；药水瓶仅同类型合并，存档缺字段回退 None，不断会话。
+//! P100 通用组件：每槽另存有序 added 组件 + removed 表（`inventory_components.rs`，
+//! 存档 v6 / redb players 记录 v5）；potion 行为逐字节不变，旧档缺组件 = 空。
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -39,13 +41,16 @@ pub const HOTBAR_END: usize = 44;
 /// （P53：exhaustion f32 BE + gamemode u8 + tool_enchant u8）；v5 = v4 + 每条目
 /// 组分（P77：槽u8+物品i32+数量i32+组分标志u8+标志为1时holder u32 BE，仅
 /// `carries_potion_contents` 三种药水瓶有效，其它槽标志恒 0）。
-/// v1–v4 旧档仍可读，XP/生存/疲劳/设置/组分分别缺省 0 / 满状态 / 0 / survival,none / None。
+/// v6 = v5 + 每条目通用组件块（P100：added 条数 u16 + [type i32 + 载荷长 u32 + 载荷] +
+/// removed 条数 u16 + [type i32]，编码见 `inventory_components::encode_components_block`）。
+/// v1–v5 旧档仍可读，XP/生存/疲劳/设置/组分/通用组件分别缺省 0 / 满状态 / 0 / survival,none / None / 空。
 const SAVE_MAGIC: [u8; 4] = *b"P18I";
-const SAVE_VERSION: u8 = 5;
+const SAVE_VERSION: u8 = 6;
 const LEGACY_SAVE_VERSION: u8 = 1;
 const LEGACY_SAVE_VERSION_V2: u8 = 2;
 const LEGACY_SAVE_VERSION_V3: u8 = 3;
 const LEGACY_SAVE_VERSION_V4: u8 = 4;
+const LEGACY_SAVE_VERSION_V5: u8 = 5;
 
 /// P53 A4：游戏模式存档码（与 `mc_network::GameMode` 的 as_str 顺序无关，固定映射）。
 pub const SETTINGS_GAMEMODE_SURVIVAL: u8 = 0;
@@ -64,12 +69,20 @@ pub struct PlayerInventory {
     /// P77：每槽药水组分（vanilla `minecraft:potion` holder id；仅三种药水瓶有效，
     /// 其它槽恒 None；`None` = 无组分旧形状，普通槽逐字节不变）。
     pub(crate) slot_potions: [Option<u32>; SLOT_COUNT],
+    /// P100：每槽其余 added 组件（有序、不含朴素 potion 53；空槽恒空，见 `components_at`）。
+    pub(crate) slot_components: [Vec<mc_protocol::packets::ComponentEntry>; SLOT_COUNT],
+    /// P100：每槽 removed 组件类型号表（空槽恒空）。
+    pub(crate) slot_removed: [Vec<i32>; SLOT_COUNT],
     selected: u8,
     state_id: i32,
     /// 鼠标手持栈（ContainerClick 拖拽中转；不存盘，断线时 `stow_cursor` 收回）。
     pub(crate) cursor: Option<(i32, i32)>,
     /// P77：光标组分 sidecar（与 cursor 同物时有效；断线收回背包时保留类型）。
     pub(crate) cursor_potion: Option<u32>,
+    /// P100：光标其余 added 组件（与 cursor 同物时有效；旧 `set_cursor*` 无组件 API 时清空）。
+    pub(crate) cursor_components: Vec<mc_protocol::packets::ComponentEntry>,
+    /// P100：光标 removed 表。
+    pub(crate) cursor_removed: Vec<i32>,
     /// P31 总经验值（与背包同文件存盘；旧存档缺省 0）。
     total_xp: i32,
     /// P40 生存状态（与背包同文件/同 redb 记录存盘；旧档默认满血满饥饿）。
@@ -86,10 +99,14 @@ impl Default for PlayerInventory {
         Self {
             slots: [None; SLOT_COUNT],
             slot_potions: [None; SLOT_COUNT],
+            slot_components: std::array::from_fn(|_| Vec::new()),
+            slot_removed: std::array::from_fn(|_| Vec::new()),
             selected: 0,
             state_id: 1,
             cursor: None,
             cursor_potion: None,
+            cursor_components: Vec::new(),
+            cursor_removed: Vec::new(),
             total_xp: 0,
             survival: crate::survival::SurvivalState::full(),
             exhaustion: 0.0,
@@ -114,6 +131,8 @@ impl PlayerInventory {
     pub fn set_cursor(&mut self, stack: Option<(i32, i32)>) {
         self.cursor = stack;
         self.cursor_potion = None;
+        self.cursor_components.clear();
+        self.cursor_removed.clear();
     }
 
     /// 手持栈搬回背包（断线时调用，避免凭空消失；实在装不下才丢弃）。
@@ -121,15 +140,20 @@ impl PlayerInventory {
     pub fn stow_cursor(&mut self) {
         while let Some((id, c)) = self.cursor {
             let pot = self.cursor_potion();
-            let left = self.add_item_with_potion(id, c, pot);
+            let (comps, rm) = (self.cursor_components.clone(), self.cursor_removed.clone());
+            let left = self.add_item_with_components(id, c, pot, &comps, &rm);
             if left >= c {
                 self.cursor = None;
                 self.cursor_potion = None;
+                self.cursor_components.clear();
+                self.cursor_removed.clear();
                 break;
             }
             self.cursor = if left > 0 { Some((id, left)) } else { None };
             if self.cursor.is_none() {
                 self.cursor_potion = None;
+                self.cursor_components.clear();
+                self.cursor_removed.clear();
             }
         }
     }
@@ -174,6 +198,8 @@ impl PlayerInventory {
             None => {
                 self.cursor = Some((id, count));
                 self.cursor_potion = None;
+                self.cursor_components.clear();
+                self.cursor_removed.clear();
             }
             Some((cid, cc)) if cid == id => {
                 let take = (crate::items::MAX_STACK - cc).min(count);
@@ -191,11 +217,13 @@ impl PlayerInventory {
                 self.slots[1 + i] = slot;
                 if slot.is_none() {
                     self.slot_potions[1 + i] = None;
+                    self.clear_slot_components(1 + i);
                 }
             }
         }
         self.slots[crate::crafting::RESULT_SLOT] = None;
         self.slot_potions[crate::crafting::RESULT_SLOT] = None;
+        self.clear_slot_components(crate::crafting::RESULT_SLOT);
         Some((id, count))
     }
 
@@ -205,18 +233,15 @@ impl PlayerInventory {
         if button != 0 && button != 1 {
             return None;
         }
-        let grid = [
-            self.slots[1],
-            self.slots[2],
-            self.slots[3],
-            self.slots[4],
-        ];
+        let grid = [self.slots[1], self.slots[2], self.slots[3], self.slots[4]];
         let hit = crate::special::match_special(&grid)?;
         let (id, count) = hit.output;
         match self.cursor {
             None => {
                 self.cursor = Some((id, count));
                 self.cursor_potion = None;
+                self.cursor_components.clear();
+                self.cursor_removed.clear();
             }
             Some((cid, cc)) if cid == id => {
                 let take = (crate::items::MAX_STACK - cc).min(count);
@@ -234,11 +259,13 @@ impl PlayerInventory {
                 self.slots[1 + i] = slot;
                 if slot.is_none() {
                     self.slot_potions[1 + i] = None;
+                    self.clear_slot_components(1 + i);
                 }
             }
         }
         self.slots[crate::crafting::RESULT_SLOT] = None;
         self.slot_potions[crate::crafting::RESULT_SLOT] = None;
+        self.clear_slot_components(crate::crafting::RESULT_SLOT);
         Some((id, count))
     }
 
@@ -262,14 +289,18 @@ impl PlayerInventory {
             }
             // P73：vanilla 循环耗尽后，特殊分支多轮收尾（含背包补料）。
             let Some(recipe) = crate::crafting::match_recipe(grid) else {
-                let Some(first) = crate::special::match_special(&grid) else { break };
+                let Some(first) = crate::special::match_special(&grid) else {
+                    break;
+                };
                 let (lock_name, lock_out) = (first.name, first.output.0);
                 loop {
                     let mut grid = [None; crate::crafting::GRID_SIZE];
                     for (i, slot) in grid.iter_mut().enumerate() {
                         *slot = self.slots[1 + i];
                     }
-                    let Some(hit) = crate::special::match_special(&grid) else { break };
+                    let Some(hit) = crate::special::match_special(&grid) else {
+                        break;
+                    };
                     if hit.name != lock_name {
                         break;
                     }
@@ -285,6 +316,7 @@ impl PlayerInventory {
                         self.slots[1 + i] = slot;
                         if slot.is_none() {
                             self.slot_potions[1 + i] = None;
+                            self.clear_slot_components(1 + i);
                         }
                     }
                     // 先补料后入库：本轮产物不参与补料（否则同物配方会把刚修好的
@@ -293,6 +325,7 @@ impl PlayerInventory {
                     assert_eq!(self.add_item(id, count), 0, "capacity pre-checked");
                     self.slots[crate::crafting::RESULT_SLOT] = None;
                     self.slot_potions[crate::crafting::RESULT_SLOT] = None;
+                    self.clear_slot_components(crate::crafting::RESULT_SLOT);
                     crafted += 1;
                 }
                 break;
@@ -308,11 +341,13 @@ impl PlayerInventory {
                 self.slots[1 + i] = slot;
                 if slot.is_none() {
                     self.slot_potions[1 + i] = None;
+                    self.clear_slot_components(1 + i);
                 }
             }
             assert_eq!(self.add_item(id, count), 0, "capacity pre-checked");
             self.slots[crate::crafting::RESULT_SLOT] = None;
             self.slot_potions[crate::crafting::RESULT_SLOT] = None;
+            self.clear_slot_components(crate::crafting::RESULT_SLOT);
             crafted += 1;
         }
         crafted
@@ -335,21 +370,26 @@ impl PlayerInventory {
             for t in MAIN_START..=45 {
                 if let Some((id, c)) = self.slots[t] {
                     if crate::special::special_refill_accept(lock_name, lock_out, idx, id) {
-                        take = Some((t, id, c, self.slot_potions[t]));
+                        take = Some((t, id, c, self.slot_potions[t], self.slot_components[t].clone(), self.slot_removed[t].clone()));
                         break;
                     }
                 }
             }
-            let Some((t, id, c, pot)) = take else { continue };
+            let Some((t, id, c, pot, comps, rm)) = take else {
+                continue;
+            };
             let mv = c.min(per_slot);
             if c > mv {
                 self.slots[t] = Some((id, c - mv));
             } else {
                 self.slots[t] = None;
                 self.slot_potions[t] = None;
+                self.clear_slot_components(t);
             }
             self.slots[1 + idx] = Some((id, mv));
             self.slot_potions[1 + idx] = pot;
+            self.slot_components[1 + idx] = comps;
+            self.slot_removed[1 + idx] = rm;
             filled = true;
             // 够配即停。
             let mut grid = [None; crate::crafting::GRID_SIZE];
@@ -373,6 +413,8 @@ impl PlayerInventory {
         }
         match crate::crafting::match_recipe(grid) {
             Some(recipe) => mc_protocol::packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
                 item_id: recipe.result.0,
                 count: recipe.result.1,
                 potion: None,
@@ -380,6 +422,8 @@ impl PlayerInventory {
             // P69：结果槽显示同样回落特殊分支（与 craft_result 一致）。
             None => match crate::special::match_special(&grid) {
                 Some(hit) => mc_protocol::packets::Slot {
+                    components: Vec::new(),
+                    removed: Vec::new(),
                     item_id: hit.output.0,
                     count: hit.output.1,
                     potion: None,
@@ -401,11 +445,16 @@ impl PlayerInventory {
         if self.cursor.is_some() || self.slots[idx].is_some() {
             return false;
         }
-        let Some((id, count)) = self.craft_result(0) else { return false };
+        let Some((id, count)) = self.craft_result(0) else {
+            return false;
+        };
         self.slots[idx] = Some((id, count));
         self.slot_potions[idx] = None;
+        self.clear_slot_components(idx);
         self.cursor = None;
         self.cursor_potion = None;
+        self.cursor_components.clear();
+        self.cursor_removed.clear();
         true
     }
 
@@ -418,15 +467,19 @@ impl PlayerInventory {
             return false;
         }
         let idx = slot as usize;
-        let Some((id, original)) = self.slots[idx] else { return false };
+        let Some((id, original)) = self.slots[idx] else {
+            return false;
+        };
         let want = self.slot_potions[idx];
+        let want_comps = self.slot_components[idx].clone();
+        let want_rm = self.slot_removed[idx].clone();
         let mut count = original;
         for t in (MAIN_START..=MAIN_END).chain(HOTBAR_START..=HOTBAR_END) {
             if count <= 0 {
                 break;
             }
             if let Some((tid, tc)) = self.slots[t] {
-                if tid == id && tc < MAX_STACK && self.slot_potions[t] == want {
+                if tid == id && tc < MAX_STACK && self.slot_potions[t] == want && self.slot_components[t] == want_comps && self.slot_removed[t] == want_rm {
                     let take = (MAX_STACK - tc).min(count);
                     self.slots[t] = Some((id, tc + take));
                     count -= take;
@@ -441,6 +494,8 @@ impl PlayerInventory {
                 let take = MAX_STACK.min(count);
                 self.slots[t] = Some((id, take));
                 self.slot_potions[t] = want;
+                self.slot_components[t] = want_comps.clone();
+                self.slot_removed[t] = want_rm.clone();
                 count -= take;
             }
         }
@@ -449,6 +504,7 @@ impl PlayerInventory {
         } else {
             self.slots[idx] = None;
             self.slot_potions[idx] = None;
+            self.clear_slot_components(idx);
         }
         count < original
     }
@@ -483,6 +539,8 @@ impl PlayerInventory {
         }
         self.slots.swap(idx, hidx);
         self.slot_potions.swap(idx, hidx);
+        self.slot_components.swap(idx, hidx);
+        self.slot_removed.swap(idx, hidx);
         true
     }
 
@@ -502,10 +560,9 @@ impl PlayerInventory {
             Some(i) => i,
             None => return false,
         };
-        // P77：槽/光标组分（非载体恒 None，可直接比较）。
+        // P77+P100：槽/光标组分（potion 消毒比较 + 通用组件表全等才合并；非载体 potion 恒 None）。
         let slot_pot = self.slot_potions[idx];
         let cur_pot = self.cursor_potion;
-        // 载体消毒后的比较值（非载体一律 None，避免 stale 误合并）。
         let slot_eq = match self.slots[idx] {
             Some((id, _)) => Self::sanitized_potion(id, slot_pot),
             None => None,
@@ -514,46 +571,60 @@ impl PlayerInventory {
             Some((id, _)) => Self::sanitized_potion(id, cur_pot),
             None => None,
         };
+        let (slot_comps, slot_rm) = self.slot_patch(idx);
+        let (cur_comps, cur_rm) = self.cursor_patch();
+        let same_patch = slot_comps == cur_comps && slot_rm == cur_rm;
         if button == 0 {
             match (self.slots[idx], self.cursor) {
                 (None, None) => false,
                 (Some(stack), None) => {
                     self.cursor = Some(stack);
                     self.cursor_potion = slot_eq;
+                    self.cursor_components = slot_comps;
+                    self.cursor_removed = slot_rm;
                     self.slots[idx] = None;
                     self.slot_potions[idx] = None;
+                    self.clear_slot_components(idx);
                     true
                 }
                 (None, Some(c)) => {
                     self.slots[idx] = Some(c);
                     self.slot_potions[idx] = cur_eq;
+                    self.slot_components[idx] = cur_comps;
+                    self.slot_removed[idx] = cur_rm;
                     self.cursor = None;
                     self.cursor_potion = None;
+                    self.cursor_components.clear();
+                    self.cursor_removed.clear();
                     true
                 }
-                (Some((aid, ac)), Some((bid, bc)))
-                    if aid == bid && slot_eq == cur_eq =>
-                {
+                (Some((aid, ac)), Some((bid, bc))) if aid == bid && slot_eq == cur_eq && same_patch => {
                     let room = MAX_STACK - ac;
                     if room <= 0 {
                         return false;
                     }
                     let take = room.min(bc);
                     self.slots[idx] = Some((aid, ac + take));
-                    // 组分不变（同类型合并）。
+                    // 组分不变（同类型合并，含同组件表）。
                     if bc > take {
                         self.cursor = Some((bid, bc - take));
                     } else {
                         self.cursor = None;
                         self.cursor_potion = None;
+                        self.cursor_components.clear();
+                        self.cursor_removed.clear();
                     }
                     true
                 }
                 (Some(a), Some(b)) => {
                     self.slots[idx] = Some(b);
                     self.slot_potions[idx] = cur_eq;
+                    self.slot_components[idx] = cur_comps;
+                    self.slot_removed[idx] = cur_rm;
                     self.cursor = Some(a);
                     self.cursor_potion = slot_eq;
+                    self.cursor_components = slot_comps;
+                    self.cursor_removed = slot_rm;
                     true
                 }
             }
@@ -563,11 +634,15 @@ impl PlayerInventory {
                 (None, Some((bid, bc))) => {
                     self.slots[idx] = Some((bid, 1));
                     self.slot_potions[idx] = cur_eq;
+                    self.slot_components[idx] = cur_comps;
+                    self.slot_removed[idx] = cur_rm;
                     if bc > 1 {
                         self.cursor = Some((bid, bc - 1));
                     } else {
                         self.cursor = None;
                         self.cursor_potion = None;
+                        self.cursor_components.clear();
+                        self.cursor_removed.clear();
                     }
                     true
                 }
@@ -575,23 +650,26 @@ impl PlayerInventory {
                     let take = (ac + 1) / 2;
                     self.cursor = Some((aid, take));
                     self.cursor_potion = slot_eq;
+                    self.cursor_components = slot_comps;
+                    self.cursor_removed = slot_rm;
                     if ac > take {
                         self.slots[idx] = Some((aid, ac - take));
                     } else {
                         self.slots[idx] = None;
                         self.slot_potions[idx] = None;
+                        self.clear_slot_components(idx);
                     }
                     true
                 }
-                (Some((aid, ac)), Some((bid, bc)))
-                    if aid == bid && slot_eq == cur_eq && ac < MAX_STACK =>
-                {
+                (Some((aid, ac)), Some((bid, bc))) if aid == bid && slot_eq == cur_eq && same_patch && ac < MAX_STACK => {
                     self.slots[idx] = Some((aid, ac + 1));
                     if bc > 1 {
                         self.cursor = Some((bid, bc - 1));
                     } else {
                         self.cursor = None;
                         self.cursor_potion = None;
+                        self.cursor_components.clear();
+                        self.cursor_removed.clear();
                     }
                     true
                 }
@@ -618,6 +696,8 @@ impl PlayerInventory {
         }
         self.slots.swap(idx, hidx);
         self.slot_potions.swap(idx, hidx);
+        self.slot_components.swap(idx, hidx);
+        self.slot_removed.swap(idx, hidx);
         true
     }
 
@@ -626,24 +706,14 @@ impl PlayerInventory {
     /// 左键均分（floor，余数留光标；货不够分格 per=0 时返回 None = 整单不动，
     /// 原版口径）；右键每格 1 个直到光标空。工作台/背包两窗共用。
     /// P77：组分版见 `drag_split_with_potion`（仅同 holder 可合并）。
-    pub fn drag_split(
-        id: i32,
-        total: i32,
-        left: bool,
-        cur: &[Option<(i32, i32)>],
-    ) -> Option<(Vec<i32>, i32)> {
+    pub fn drag_split(id: i32, total: i32, left: bool, cur: &[Option<(i32, i32)>]) -> Option<(Vec<i32>, i32)> {
         Self::drag_split_with_potion(id, total, None, left, &cur.iter().map(|s| s.map(|(a, b)| (a, b, None))).collect::<Vec<_>>())
     }
 
     /// P60 拖拽分堆落子（窗口 0：合成格 1..=4 + 背包 9..=45；结果槽 0 / 盔甲 5..8 不可进）。
     /// `cursor` 为光标（调用方传入传出）。任一槽非法则整单 no-op、光标不动，返回 false。
     /// P77：光标组分随落子保留（见 `inventory_potion.rs`）。
-    pub fn apply_drag_end(
-        &mut self,
-        cursor: &mut Option<(i32, i32)>,
-        left: bool,
-        slots: &[i16],
-    ) -> bool {
+    pub fn apply_drag_end(&mut self, cursor: &mut Option<(i32, i32)>, left: bool, slots: &[i16]) -> bool {
         // 旧口径（无组分）：光标组分按 None 处理；组分版走 `apply_drag_end_with_potion`。
         let mut cur_potion: Option<(i32, i32, Option<u32>)> = cursor.map(|(id, c)| (id, c, None));
         // 若调用方光标实际带组分（inventory.cursor_potion），此处无法得知；
@@ -669,15 +739,20 @@ impl PlayerInventory {
                 return false;
             };
             let pot = self.slot_potions[idx];
+            let (comps, rm) = self.slot_patch(idx);
             self.slot_potions[idx] = None;
+            self.clear_slot_components(idx);
             self.cursor = Some(stack);
             self.cursor_potion = Self::sanitized_potion(stack.0, pot);
+            self.cursor_components = comps;
+            self.cursor_removed = rm;
             changed = true;
         }
         let Some((id, mut total)) = self.cursor else {
             return false;
         };
         let want = self.cursor_potion();
+        let (want_comps, want_rm) = self.cursor_patch();
         if total >= MAX_STACK {
             return changed;
         }
@@ -686,7 +761,7 @@ impl PlayerInventory {
                 break;
             }
             if let Some((cid, c)) = self.slots[idx] {
-                if cid != id || self.slot_potions[idx] != want {
+                if cid != id || self.slot_potions[idx] != want || self.slot_components[idx] != want_comps || self.slot_removed[idx] != want_rm {
                     continue;
                 }
                 let take = (MAX_STACK - total).min(c);
@@ -695,6 +770,7 @@ impl PlayerInventory {
                 } else {
                     self.slots[idx] = None;
                     self.slot_potions[idx] = None;
+                    self.clear_slot_components(idx);
                 }
                 total += take;
                 changed = true;
@@ -714,6 +790,8 @@ impl PlayerInventory {
             None => return false,
         };
         let want = self.slot_potions[idx];
+        let want_comps = self.slot_components[idx].clone();
+        let want_rm = self.slot_removed[idx].clone();
         // 目标分区：主包 <-> 快捷栏（副手 45 视为快捷栏侧，搬进主包）。
         let targets: Vec<usize> = if (MAIN_START..=MAIN_END).contains(&idx) {
             (HOTBAR_START..=HOTBAR_END).collect()
@@ -726,7 +804,7 @@ impl PlayerInventory {
                 break;
             }
             match self.slots[t] {
-                Some((tid, tc)) if tid == id && self.slot_potions[t] == want && tc < MAX_STACK => {
+                Some((tid, tc)) if tid == id && self.slot_potions[t] == want && self.slot_components[t] == want_comps && self.slot_removed[t] == want_rm && tc < MAX_STACK => {
                     let take = (MAX_STACK - tc).min(count);
                     self.slots[t] = Some((tid, tc + take));
                     count -= take;
@@ -736,6 +814,8 @@ impl PlayerInventory {
                     let take = MAX_STACK.min(count);
                     self.slots[t] = Some((id, take));
                     self.slot_potions[t] = want;
+                    self.slot_components[t] = want_comps.clone();
+                    self.slot_removed[t] = want_rm.clone();
                     count -= take;
                     moved = true;
                 }
@@ -750,6 +830,7 @@ impl PlayerInventory {
         } else {
             self.slots[idx] = None;
             self.slot_potions[idx] = None;
+            self.clear_slot_components(idx);
         }
         true
     }
@@ -878,8 +959,16 @@ impl PlayerInventory {
         for p in self.slot_potions.iter_mut() {
             *p = None;
         }
+        for c in self.slot_components.iter_mut() {
+            c.clear();
+        }
+        for r in self.slot_removed.iter_mut() {
+            r.clear();
+        }
         self.cursor = None;
         self.cursor_potion = None;
+        self.cursor_components.clear();
+        self.cursor_removed.clear();
     }
 
     pub fn get(&self, idx: usize) -> Option<(i32, i32)> {
@@ -895,6 +984,7 @@ impl PlayerInventory {
         }
         self.slots[idx] = stack;
         self.slot_potions[idx] = None;
+        self.clear_slot_components(idx);
         true
     }
 
@@ -916,6 +1006,7 @@ impl PlayerInventory {
     pub fn slots_hotbar_starter(&mut self) {
         self.slots[HOTBAR_START] = Some((crate::drops::ITEM_STONE, STARTER_COUNT));
         self.slot_potions[HOTBAR_START] = None;
+        self.clear_slot_components(HOTBAR_START);
     }
 
     /// 手持槽物品（selected 对应快捷栏槽）。
@@ -945,6 +1036,7 @@ impl PlayerInventory {
         if c <= 1 {
             self.slots[idx] = None;
             self.slot_potions[idx] = None;
+            self.clear_slot_components(idx);
             Some((id, 0))
         } else {
             self.slots[idx] = Some((id, c - 1));
@@ -984,6 +1076,8 @@ impl PlayerInventory {
             .enumerate()
             .map(|(i, s)| match s {
                 Some((id, c)) => mc_protocol::packets::Slot {
+                    components: self.slot_components[i].clone(),
+                    removed: self.slot_removed[i].clone(),
                     count: *c,
                     item_id: *id,
                     potion: self.potion_at(i),
@@ -995,24 +1089,34 @@ impl PlayerInventory {
 
     pub fn protocol_slot(&self, idx: usize) -> mc_protocol::packets::Slot {
         match self.get(idx) {
-            Some((id, c)) => mc_protocol::packets::Slot {
-                count: c,
-                item_id: id,
-                potion: self.potion_at(idx),
-            },
+            Some((id, c)) => {
+                let (components, removed) = self.slot_patch(idx);
+                mc_protocol::packets::Slot {
+                    components,
+                    removed,
+                    count: c,
+                    item_id: id,
+                    potion: self.potion_at(idx),
+                }
+            }
             None => mc_protocol::packets::Slot::empty(),
         }
     }
 
     /// 鼠标手持同步槽（Content carried 用）。
-    /// P77：光标组分随包（载体+holder 才带 53）。
+    /// P77：光标组分随包（载体+holder 才带 53）。P100：其余组件随包。
     pub fn cursor_slot(&self) -> mc_protocol::packets::Slot {
         match self.cursor {
-            Some((id, c)) => mc_protocol::packets::Slot {
-                count: c,
-                item_id: id,
-                potion: self.cursor_potion(),
-            },
+            Some((id, c)) => {
+                let (components, removed) = self.cursor_patch();
+                mc_protocol::packets::Slot {
+                    components,
+                    removed,
+                    count: c,
+                    item_id: id,
+                    potion: self.cursor_potion(),
+                }
+            }
             None => mc_protocol::packets::Slot::empty(),
         }
     }
@@ -1023,15 +1127,16 @@ impl PlayerInventory {
     }
 
     /// 落盘（tmp+rename 原子替换）：魔数/版本/selected/state/条目
-    /// （v1–v4：槽u8+物品i32+数量i32；v5：+组分标志u8+标志为1时holder u32 BE）
-    /// + 尾部 4B 总经验（v2+）+ 12B 生存状态（v3+）+ 6B 疲劳/设置（v4+，P53；v5 同）。
-    /// P77：v5 每条目带组分（仅载体有效，其它标志恒 0；旧档缺组分回退 None）。
+    /// （v1–v4：槽u8+物品i32+数量i32；v5：+组分标志u8+标志为1时holder u32 BE；
+    /// v6：+P100 组件块）+ 尾部 4B 总经验（v2+）+ 12B 生存状态（v3+）+ 6B 疲劳/设置（v4+，P53）。
+    /// P77/P100：仅载体 potion 标志可为 1；旧档缺组分/组件回退 None/空，不断会话。
     pub fn save_to_dir(&self, dir: &Path, user_tag: &str, seed: i64) -> std::io::Result<usize> {
         std::fs::create_dir_all(dir)?;
         let mut entries = Vec::new();
         for (i, s) in self.slots.iter().enumerate() {
             if let Some((id, c)) = s {
-                entries.push((i as u8, *id, *c, self.slot_potions[i]));
+                let (comps, rm) = self.slot_patch(i);
+                entries.push((i as u8, *id, *c, self.slot_potions[i], comps, rm));
             }
         }
         let path = Self::save_path(dir, user_tag, seed);
@@ -1042,7 +1147,7 @@ impl PlayerInventory {
         buf.push(self.selected);
         buf.extend_from_slice(&self.state_id.to_be_bytes());
         buf.extend_from_slice(&(entries.len() as u16).to_be_bytes());
-        for (slot, id, count, pot) in &entries {
+        for (slot, id, count, pot, comps, rm) in &entries {
             buf.push(*slot);
             buf.extend_from_slice(&id.to_be_bytes());
             buf.extend_from_slice(&count.to_be_bytes());
@@ -1053,6 +1158,8 @@ impl PlayerInventory {
             } else {
                 buf.push(0);
             }
+            let (added, removed) = Self::sanitized_stack_components(*id, sanitized, comps.clone(), rm.clone());
+            crate::inventory_components::encode_components_block(&mut buf, &added, &removed);
         }
         // v2：尾部追加总经验（i32 BE）；旧版本文件无此字段，读盘按 0 处理。
         buf.extend_from_slice(&self.total_xp.to_be_bytes());
@@ -1074,7 +1181,7 @@ impl PlayerInventory {
     }
 
     /// 读盘（缺文件=空背包，返回 (inventory, is_new)；损坏报错由调用方回退空背包）。
-    /// P77：v5 条目带组分；v1–v4 旧档（9B 条目）缺组分回退 None，不断会话。
+    /// P77/P100：v6 条目带 potion + 通用组件块，v5 带 potion，v1–v4 旧档缺省回退，不断会话。
     pub fn load_from_dir(dir: &Path, user_tag: &str, seed: i64) -> std::io::Result<(Self, bool)> {
         let path = Self::save_path(dir, user_tag, seed);
         let mut f = match std::fs::File::open(&path) {
@@ -1083,25 +1190,18 @@ impl PlayerInventory {
             Err(e) => return Err(e),
         };
         let mut head = [0u8; 12];
-        f.read_exact(&mut head).map_err(|e| {
-            std::io::Error::new(e.kind(), format!("{}: 头损坏 ({e})", path.display()))
-        })?;
+        f.read_exact(&mut head).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 头损坏 ({e})", path.display())))?;
         if head[0..4] != SAVE_MAGIC {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{}: 魔数不符（非 P18 背包存档）", path.display()),
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: 魔数不符（非 P18 背包存档）", path.display())));
         }
         if head[4] != SAVE_VERSION
             && head[4] != LEGACY_SAVE_VERSION
             && head[4] != LEGACY_SAVE_VERSION_V2
             && head[4] != LEGACY_SAVE_VERSION_V3
             && head[4] != LEGACY_SAVE_VERSION_V4
+            && head[4] != LEGACY_SAVE_VERSION_V5
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{}: 版本 {} 不支持", path.display(), head[4]),
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: 版本 {} 不支持", path.display(), head[4])));
         }
         let version = head[4];
         let mut inv = Self::new();
@@ -1109,48 +1209,45 @@ impl PlayerInventory {
         inv.state_id = i32::from_be_bytes(head[6..10].try_into().unwrap()).max(1);
         let count = u16::from_be_bytes(head[10..12].try_into().unwrap()) as usize;
         if count > SLOT_COUNT {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{}: 条目数 {count} 过大", path.display()),
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: 条目数 {count} 过大", path.display())));
         }
         for _ in 0..count {
-            if version == SAVE_VERSION {
-                // v5：9B + 1B 标志 + 标志为1时4B holder。
+            if version == SAVE_VERSION || version == LEGACY_SAVE_VERSION_V5 {
+                // v5/v6：9B + 1B 标志 + 标志为1时4B holder（v6 再加组件块）。
                 let mut e = [0u8; 9];
-                f.read_exact(&mut e).map_err(|e| {
-                    std::io::Error::new(e.kind(), format!("{}: 条目截断 ({e})", path.display()))
-                })?;
+                f.read_exact(&mut e).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 条目截断 ({e})", path.display())))?;
                 let slot = e[0] as usize;
                 let id = i32::from_be_bytes(e[1..5].try_into().unwrap());
                 let c = i32::from_be_bytes(e[5..9].try_into().unwrap());
                 let mut flag = [0u8; 1];
-                f.read_exact(&mut flag).map_err(|e| {
-                    std::io::Error::new(e.kind(), format!("{}: 组分标志截断 ({e})", path.display()))
-                })?;
+                f.read_exact(&mut flag).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 组分标志截断 ({e})", path.display())))?;
                 let pot = if flag[0] == 1 {
                     let mut h = [0u8; 4];
-                    f.read_exact(&mut h).map_err(|e| {
-                        std::io::Error::new(e.kind(), format!("{}: 组分截断 ({e})", path.display()))
-                    })?;
+                    f.read_exact(&mut h).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 组分截断 ({e})", path.display())))?;
                     Some(u32::from_be_bytes(h))
                 } else if flag[0] == 0 {
                     None
                 } else {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("{}: 组分标志 {} 非法", path.display(), flag[0]),
-                    ));
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: 组分标志 {} 非法", path.display(), flag[0])));
+                };
+                let patch = if version == SAVE_VERSION {
+                    Some(crate::inventory_components::read_components_block(&mut f).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 组件块截断 ({e})", path.display())))?)
+                } else {
+                    None
                 };
                 if slot < SLOT_COUNT && id > 0 && c > 0 && c <= MAX_STACK {
                     inv.slots[slot] = Some((id, c));
-                    inv.slot_potions[slot] = Self::sanitized_potion(id, pot);
+                    let sanitized = Self::sanitized_potion(id, pot);
+                    inv.slot_potions[slot] = sanitized;
+                    if let Some((added, removed)) = patch {
+                        let (a, r) = Self::sanitized_stack_components(id, sanitized, added, removed);
+                        inv.slot_components[slot] = a;
+                        inv.slot_removed[slot] = r;
+                    }
                 }
             } else {
                 let mut e = [0u8; 9];
-                f.read_exact(&mut e).map_err(|e| {
-                    std::io::Error::new(e.kind(), format!("{}: 条目截断 ({e})", path.display()))
-                })?;
+                f.read_exact(&mut e).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 条目截断 ({e})", path.display())))?;
                 let slot = e[0] as usize;
                 let id = i32::from_be_bytes(e[1..5].try_into().unwrap());
                 let c = i32::from_be_bytes(e[5..9].try_into().unwrap());
@@ -1160,34 +1257,20 @@ impl PlayerInventory {
             }
         }
         // v2+ 尾部 4 字节总经验；v1 无此字段，XP 缺省 0（向后兼容旧存档）。
-        if version == SAVE_VERSION
-            || version == LEGACY_SAVE_VERSION_V2
-            || version == LEGACY_SAVE_VERSION_V3
-            || version == LEGACY_SAVE_VERSION_V4
-        {
+        if version == SAVE_VERSION || version == LEGACY_SAVE_VERSION_V2 || version == LEGACY_SAVE_VERSION_V3 || version == LEGACY_SAVE_VERSION_V4 || version == LEGACY_SAVE_VERSION_V5 {
             let mut xp = [0u8; 4];
-            f.read_exact(&mut xp).map_err(|e| {
-                std::io::Error::new(e.kind(), format!("{}: 经验字段截断 ({e})", path.display()))
-            })?;
+            f.read_exact(&mut xp).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 经验字段截断 ({e})", path.display())))?;
             inv.total_xp = i32::from_be_bytes(xp).max(0);
         }
         // v3+ 生存三字段；v1/v2 无此字段，生存状态取默认满值（向后兼容）。
-        if version == SAVE_VERSION
-            || version == LEGACY_SAVE_VERSION_V3
-            || version == LEGACY_SAVE_VERSION_V4
-        {
+        if version == SAVE_VERSION || version == LEGACY_SAVE_VERSION_V3 || version == LEGACY_SAVE_VERSION_V4 || version == LEGACY_SAVE_VERSION_V5 {
             let mut health = [0u8; 4];
             let mut food = [0u8; 4];
             let mut sat = [0u8; 4];
-            f.read_exact(&mut health).map_err(|e| {
-                std::io::Error::new(e.kind(), format!("{}: 生命字段截断 ({e})", path.display()))
-            })?;
-            f.read_exact(&mut food).map_err(|e| {
-                std::io::Error::new(e.kind(), format!("{}: 饥饿字段截断 ({e})", path.display()))
-            })?;
-            f.read_exact(&mut sat).map_err(|e| {
-                std::io::Error::new(e.kind(), format!("{}: 饱和字段截断 ({e})", path.display()))
-            })?;
+            f.read_exact(&mut health)
+                .map_err(|e| std::io::Error::new(e.kind(), format!("{}: 生命字段截断 ({e})", path.display())))?;
+            f.read_exact(&mut food).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 饥饿字段截断 ({e})", path.display())))?;
+            f.read_exact(&mut sat).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 饱和字段截断 ({e})", path.display())))?;
             inv.set_survival(crate::survival::SurvivalState {
                 health: f32::from_be_bytes(health),
                 food: i32::from_be_bytes(food),
@@ -1195,26 +1278,19 @@ impl PlayerInventory {
             });
         }
         // v4+ 疲劳/设置；v1–v3 旧档缺字段按 0 / survival / none（向后兼容）。
-        // P77：v5 与 v4 同尾部（组分在条目区，不在尾部）。
-        if version == SAVE_VERSION || version == LEGACY_SAVE_VERSION_V4 {
+        // P77/P100：v5/v6 与 v4 同尾部（组分/组件块在条目区，不在尾部）。
+        if version == SAVE_VERSION || version == LEGACY_SAVE_VERSION_V4 || version == LEGACY_SAVE_VERSION_V5 {
             let mut ex = [0u8; 4];
-            f.read_exact(&mut ex).map_err(|e| {
-                std::io::Error::new(e.kind(), format!("{}: 疲劳字段截断 ({e})", path.display()))
-            })?;
+            f.read_exact(&mut ex).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 疲劳字段截断 ({e})", path.display())))?;
             let mut flags = [0u8; 2];
-            f.read_exact(&mut flags).map_err(|e| {
-                std::io::Error::new(e.kind(), format!("{}: 设置字段截断 ({e})", path.display()))
-            })?;
+            f.read_exact(&mut flags).map_err(|e| std::io::Error::new(e.kind(), format!("{}: 设置字段截断 ({e})", path.display())))?;
             inv.set_exhaustion(f32::from_be_bytes(ex));
             inv.set_persisted_gamemode(flags[0]);
             inv.set_persisted_tool_enchant(flags[1]);
         }
         let mut tail = [0u8; 1];
         if f.read(&mut tail)? != 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{}: 文件尾有多余字节", path.display()),
-            ));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: 文件尾有多余字节", path.display())));
         }
         Ok((inv, false))
     }
@@ -1493,7 +1569,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut inv = PlayerInventory::new();
         inv.add_item(55, 3);
-        inv.set_survival(crate::survival::SurvivalState { health: 11.5, food: 7, saturation: 2.0 });
+        inv.set_survival(crate::survival::SurvivalState {
+            health: 11.5,
+            food: 7,
+            saturation: 2.0,
+        });
         inv.save_to_dir(&dir, "surv-user", 88).unwrap();
         let (back, _) = PlayerInventory::load_from_dir(&dir, "surv-user", 88).unwrap();
         assert_eq!(back.survival(), inv.survival());
@@ -1624,11 +1704,7 @@ mod tests {
         inv.slots[1] = Some((crate::drops::ITEM_OAK_LOG, 2));
         assert_eq!(inv.craft_result_quick_move(), 2);
         assert_eq!(inv.slots[1], None);
-        let planks_total: i32 = (9..=44)
-            .filter_map(|s| inv.get(s))
-            .filter(|(id, _)| *id == crate::drops::ITEM_OAK_PLANKS)
-            .map(|(_, c)| c)
-            .sum();
+        let planks_total: i32 = (9..=44).filter_map(|s| inv.get(s)).filter(|(id, _)| *id == crate::drops::ITEM_OAK_PLANKS).map(|(_, c)| c).sum();
         assert_eq!(planks_total, 8);
     }
 
@@ -1770,7 +1846,16 @@ mod tests {
         inv.slots[2] = Some((sword, 1));
         // Result slot shows the special output.
         let slot = inv.craft_result_protocol_slot();
-        assert_eq!(slot, mc_protocol::packets::Slot { item_id: sword, count: 1, potion: None });
+        assert_eq!(
+            slot,
+            mc_protocol::packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: sword,
+                count: 1,
+                potion: None
+            }
+        );
         // Take: grid clears, cursor holds the product.
         assert_eq!(inv.craft_result(0), Some((sword, 1)));
         assert_eq!(inv.get(1), None);
@@ -1796,12 +1881,7 @@ mod tests {
         assert_eq!(inv.get(9), None);
         assert_eq!(inv.get(10), None);
         // 守恒：4 剑进 → 2 轮各 -1 → 剩 2。
-        let total: i32 = (1..=4)
-            .chain(9..=45)
-            .filter_map(|s| inv.get(s))
-            .filter(|(id, _)| *id == sword)
-            .map(|(_, c)| c)
-            .sum();
+        let total: i32 = (1..=4).chain(9..=45).filter_map(|s| inv.get(s)).filter(|(id, _)| *id == sword).map(|(_, c)| c).sum();
         assert_eq!(total, 2);
         assert_eq!(inv.cursor(), None, "SHIFT never touches the cursor");
     }

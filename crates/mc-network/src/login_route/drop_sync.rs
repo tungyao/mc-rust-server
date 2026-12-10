@@ -1,13 +1,13 @@
 //! drop_sync: drop spawn / Spawn / Data / Remove + inventory sync + pickup tick (moved from login_route.rs P18/P19 section, no logic change).
-use tokio::io::{AsyncRead, AsyncWrite};
 use super::block_edit::BlockEditOutcome;
 use super::login::{write_packet_any, PlayOptions};
 use crate::chunk_view::ChunkView;
 use crate::drop_state::{DropState, PLAYER_ENTITY_ID};
 use mc_protocol::packets;
 use mc_world::MutableWorld;
-use tracing::debug;
 use std::io;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tracing::debug;
 
 // ---------------------------------------------------------------------------
 // P18 掉落物 + 背包（服务端权威，net 线程即时同步；ECS 无写通道，见模块文档）。
@@ -50,9 +50,23 @@ pub(crate) async fn send_spawn<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let snap = {
         let items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
-        items.get(id).map(|e| (e.id, e.uuid, e.pos, e.vel, e.item_id, e.count, e.potion))
+        items.get(id).map(|e| {
+            (
+                e.id,
+                e.uuid,
+                e.pos,
+                e.vel,
+                e.item_id,
+                e.count,
+                e.potion,
+                e.components.clone(),
+                e.removed.clone(),
+            )
+        })
     };
-    let Some((id, uuid, (x, y, z), vel, item_id, count, potion)) = snap else { return Ok(()) };
+    let Some((id, uuid, (x, y, z), vel, item_id, count, potion, components, removed)) = snap else {
+        return Ok(());
+    };
     let mut body = Vec::new();
     packets::SpawnItemEntity {
         entity_id: id,
@@ -62,21 +76,43 @@ pub(crate) async fn send_spawn<S: AsyncRead + AsyncWrite + Unpin>(
         z,
         // 把服务端初速下发，让客户端用自己的掉落物物理模拟抛物线/落地弹跳/静止。
         // 之前固定发零速度 + 每 50ms Teleport 覆盖，会和客户端物理打架导致原地狂蹦。
-        vel: packets::LpVec3 { x: vel.0, y: vel.1, z: vel.2 },
+        vel: packets::LpVec3 {
+            x: vel.0,
+            y: vel.1,
+            z: vel.2,
+        },
         pitch: 0,
         yaw: 0,
         head_yaw: 0,
     }
     .encode_body(&mut body);
-    write_packet_any(stream, packets::PLAY_SPAWN_ENTITY_S2C_ID, &body, opts.threshold).await?;
+    write_packet_any(
+        stream,
+        packets::PLAY_SPAWN_ENTITY_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await?;
     let mut body = Vec::new();
     // P77：掉落瓶带组分（普通槽逐字节不变，非药水瓶 potion 恒 None）。
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id, potion },
+        slot: packets::Slot {
+            components,
+            removed,
+            count,
+            item_id,
+            potion,
+        },
     }
     .encode_body(&mut body);
-    write_packet_any(stream, packets::PLAY_SET_ENTITY_DATA_S2C_ID, &body, opts.threshold).await?;
+    write_packet_any(
+        stream,
+        packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await?;
     drops.mark_known(opts.conn_id, id);
     Ok(())
 }
@@ -89,16 +125,39 @@ pub(crate) async fn send_data<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let snap = {
         let items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
-        items.get(id).map(|e| (e.id, e.item_id, e.count, e.potion))
+        items.get(id).map(|e| {
+            (
+                e.id,
+                e.item_id,
+                e.count,
+                e.potion,
+                e.components.clone(),
+                e.removed.clone(),
+            )
+        })
     };
-    let Some((id, item_id, count, potion)) = snap else { return Ok(()) };
+    let Some((id, item_id, count, potion, components, removed)) = snap else {
+        return Ok(());
+    };
     let mut body = Vec::new();
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id, potion },
+        slot: packets::Slot {
+            components,
+            removed,
+            count,
+            item_id,
+            potion,
+        },
     }
     .encode_body(&mut body);
-    write_packet_any(stream, packets::PLAY_SET_ENTITY_DATA_S2C_ID, &body, opts.threshold).await
+    write_packet_any(
+        stream,
+        packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await
 }
 
 pub(crate) async fn send_remove<S: AsyncRead + AsyncWrite + Unpin>(
@@ -112,7 +171,13 @@ pub(crate) async fn send_remove<S: AsyncRead + AsyncWrite + Unpin>(
     }
     let mut body = Vec::new();
     packets::RemoveEntities { ids: ids.to_vec() }.encode_body(&mut body);
-    write_packet_any(stream, packets::PLAY_REMOVE_ENTITIES_S2C_ID, &body, opts.threshold).await?;
+    write_packet_any(
+        stream,
+        packets::PLAY_REMOVE_ENTITIES_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await?;
     for id in ids {
         drops.unmark_known(opts.conn_id, *id);
     }
@@ -132,7 +197,9 @@ pub(crate) async fn send_orb_spawn<S: AsyncRead + AsyncWrite + Unpin>(
         let orbs = drops.orbs.lock().unwrap_or_else(|p| p.into_inner());
         orbs.get(id).map(|o| (o.id, o.uuid, o.pos, o.vel, o.amount))
     };
-    let Some((id, uuid, (x, y, z), vel, amount)) = snap else { return Ok(()) };
+    let Some((id, uuid, (x, y, z), vel, amount)) = snap else {
+        return Ok(());
+    };
     let mut body = Vec::new();
     packets::SpawnExperienceOrb {
         entity_id: id,
@@ -140,16 +207,36 @@ pub(crate) async fn send_orb_spawn<S: AsyncRead + AsyncWrite + Unpin>(
         x,
         y,
         z,
-        vel: packets::LpVec3 { x: vel.0, y: vel.1, z: vel.2 },
+        vel: packets::LpVec3 {
+            x: vel.0,
+            y: vel.1,
+            z: vel.2,
+        },
         pitch: 0,
         yaw: 0,
         head_yaw: 0,
     }
     .encode_body(&mut body);
-    write_packet_any(stream, packets::PLAY_SPAWN_ENTITY_S2C_ID, &body, opts.threshold).await?;
+    write_packet_any(
+        stream,
+        packets::PLAY_SPAWN_ENTITY_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await?;
     let mut body = Vec::new();
-    packets::XpOrbEntityData { entity_id: id, amount }.encode_body(&mut body);
-    write_packet_any(stream, packets::PLAY_SET_ENTITY_DATA_S2C_ID, &body, opts.threshold).await?;
+    packets::XpOrbEntityData {
+        entity_id: id,
+        amount,
+    }
+    .encode_body(&mut body);
+    write_packet_any(
+        stream,
+        packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await?;
     drops.mark_known(opts.conn_id, id);
     Ok(())
 }
@@ -166,8 +253,19 @@ pub(crate) async fn send_experience<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(());
     };
     let mut body = Vec::new();
-    packets::SetExperience { progress, level, total }.encode_body(&mut body);
-    write_packet_any(stream, packets::PLAY_SET_EXPERIENCE_S2C_ID, &body, opts.threshold).await
+    packets::SetExperience {
+        progress,
+        level,
+        total,
+    }
+    .encode_body(&mut body);
+    write_packet_any(
+        stream,
+        packets::PLAY_SET_EXPERIENCE_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await
 }
 
 /// P21/P31：向视距内其它连接同步单个经验球（未知→Spawn+Data，已知→Data）。
@@ -186,9 +284,15 @@ pub(crate) fn broadcast_orb_to_viewers(
         let orbs = drops.orbs.lock().unwrap_or_else(|p| p.into_inner());
         orbs.get(id).map(|o| (o.id, o.uuid, o.pos, o.vel, o.amount))
     };
-    let Some((id, uuid, (x, y, z), vel, amount)) = snap else { return };
+    let Some((id, uuid, (x, y, z), vel, amount)) = snap else {
+        return;
+    };
     let mut dbody = Vec::new();
-    packets::XpOrbEntityData { entity_id: id, amount }.encode_body(&mut dbody);
+    packets::XpOrbEntityData {
+        entity_id: id,
+        amount,
+    }
+    .encode_body(&mut dbody);
     for viewer in viewers {
         if drops.is_known(viewer, id) {
             hub.unicast(viewer, packets::PLAY_SET_ENTITY_DATA_S2C_ID, dbody.clone());
@@ -201,7 +305,11 @@ pub(crate) fn broadcast_orb_to_viewers(
             x,
             y,
             z,
-            vel: packets::LpVec3 { x: vel.0, y: vel.1, z: vel.2 },
+            vel: packets::LpVec3 {
+                x: vel.0,
+                y: vel.1,
+                z: vel.2,
+            },
             pitch: 0,
             yaw: 0,
             head_yaw: 0,
@@ -231,13 +339,33 @@ pub(crate) fn broadcast_entity_to_viewers(
     }
     let snap = {
         let items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
-        items.get(id).map(|e| (e.id, e.uuid, e.pos, e.vel, e.item_id, e.count, e.potion))
+        items.get(id).map(|e| {
+            (
+                e.id,
+                e.uuid,
+                e.pos,
+                e.vel,
+                e.item_id,
+                e.count,
+                e.potion,
+                e.components.clone(),
+                e.removed.clone(),
+            )
+        })
     };
-    let Some((id, uuid, (x, y, z), vel, item_id, count, potion)) = snap else { return };
+    let Some((id, uuid, (x, y, z), vel, item_id, count, potion, components, removed)) = snap else {
+        return;
+    };
     let mut dbody = Vec::new();
     packets::ItemEntityData {
         entity_id: id,
-        slot: packets::Slot { count, item_id, potion },
+        slot: packets::Slot {
+            components,
+            removed,
+            count,
+            item_id,
+            potion,
+        },
     }
     .encode_body(&mut dbody);
     for viewer in viewers {
@@ -252,7 +380,11 @@ pub(crate) fn broadcast_entity_to_viewers(
             x,
             y,
             z,
-            vel: packets::LpVec3 { x: vel.0, y: vel.1, z: vel.2 },
+            vel: packets::LpVec3 {
+                x: vel.0,
+                y: vel.1,
+                z: vel.2,
+            },
             pitch: 0,
             yaw: 0,
             head_yaw: 0,
@@ -326,8 +458,13 @@ pub(crate) async fn send_full_inventory<S: AsyncRead + AsyncWrite + Unpin>(
         .encode_body(&mut body);
         body
     });
-    write_packet_any(stream, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, &body, opts.threshold)
-        .await
+    write_packet_any(
+        stream,
+        packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await
 }
 
 /// P25 管理面板：组全量背包同步包体（纯函数，不碰 socket、不落盘）。
@@ -372,7 +509,13 @@ pub(crate) async fn send_held_slot<S: AsyncRead + AsyncWrite + Unpin>(
         data: slot,
     }
     .encode_body(&mut body);
-    write_packet_any(stream, packets::PLAY_SET_CONTAINER_SLOT_S2C_ID, &body, opts.threshold).await
+    write_packet_any(
+        stream,
+        packets::PLAY_SET_CONTAINER_SLOT_S2C_ID,
+        &body,
+        opts.threshold,
+    )
+    .await
 }
 
 /// 挖掘掉落生成：每种 drop 一个物品实体（同位合并由 ItemEntities 处理），
@@ -461,10 +604,20 @@ pub(crate) async fn spawn_drops<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// 只回 Ack（无世界影响的操作：空手 Q/空手放/UseItem；对齐客户端序列预测）。
-pub(crate) async fn send_ack_only<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, threshold: i32, sequence: i32) -> io::Result<()> {
+pub(crate) async fn send_ack_only<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    threshold: i32,
+    sequence: i32,
+) -> io::Result<()> {
     let mut ack = Vec::new();
     mc_protocol::write_varint(sequence, &mut ack);
-    write_packet_any(stream, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID, &ack, threshold).await
+    write_packet_any(
+        stream,
+        packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID,
+        &ack,
+        threshold,
+    )
+    .await
 }
 
 /// P28 朝向扔物：yaw/pitch（度，原版约定：yaw=0 朝 +Z、yaw=-90 朝 +X、
@@ -498,7 +651,9 @@ pub(crate) const THROW_UP_BIAS: f64 = 0.1;
 /// DROP_ALL_ITEMS=4（Ctrl+Q，扔整栈），`ServerPlayer.drop` 从手持槽拿走；
 /// 背包打开时按 Q 走 ContainerClick THROW（`ContainerInput` id=4，button 0/1），
 /// 要求光标为空（`doClick` THROW 分支先查 carried，手持栈时无操作）。
-pub(crate) async fn spawn_thrown_items<S: AsyncRead + AsyncWrite + Unpin>(
+/// P100：带通用组件的扔物生成（组件随掉落实体保真，拾取收回仍在）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn spawn_thrown_items_with_components<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
     drops: &DropState,
@@ -508,6 +663,8 @@ pub(crate) async fn spawn_thrown_items<S: AsyncRead + AsyncWrite + Unpin>(
     item_id: i32,
     count: i32,
     potion: Option<u32>,
+    components: &[packets::ComponentEntry],
+    removed: &[i32],
 ) -> io::Result<()> {
     if count <= 0 {
         return Ok(());
@@ -520,18 +677,23 @@ pub(crate) async fn spawn_thrown_items<S: AsyncRead + AsyncWrite + Unpin>(
     let sy = eye.1 + dir.1 * THROW_FORWARD_DIST;
     let sz = eye.2 + dir.2 * THROW_FORWARD_DIST;
     // 初速 = 朝向×THROW_SPEED(0.06) + 纵向基线 0.25（P18.2 `spawn` 默认 vy 同值，平扔抛物线一致）。
-    let vel =
-        (dir.0 * THROW_SPEED, THROW_UP_BIAS + dir.1 * THROW_SPEED, dir.2 * THROW_SPEED);
+    let vel = (
+        dir.0 * THROW_SPEED,
+        THROW_UP_BIAS + dir.1 * THROW_SPEED,
+        dir.2 * THROW_SPEED,
+    );
     let (bx, by, bz) = (sx.floor() as i32, sy.floor() as i32, sz.floor() as i32);
     let chunk = mc_world::chunk_of_block(bx, bz);
     let rest = world.drop_rest_y(bx, bz, by) as f64;
     let touched = {
         let mut items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
-        match items.spawn_with_velocity_and_potion(
+        match items.spawn_with_velocity_and_components(
             id,
             item_id,
             count,
             potion,
+            components.to_vec(),
+            removed.to_vec(),
             sx,
             sy,
             sz,
@@ -577,9 +739,24 @@ pub(crate) async fn handle_throw_action<S: AsyncRead + AsyncWrite + Unpin>(
         (Some(d), Some(w)) => (d, w),
         _ => return send_ack_only(stream, opts.threshold, act.sequence).await,
     };
-    let thrown = drops.with_inventory(opts.conn_id, |inv| inv.throw_held_full(all)).flatten();
-    if let Some((item_id, count, potion)) = thrown {
-        spawn_thrown_items(stream, opts, drops, world, feet, look, item_id, count, potion).await?;
+    let thrown = drops
+        .with_inventory(opts.conn_id, |inv| inv.throw_held_with_components(all))
+        .flatten();
+    if let Some(stack) = thrown {
+        spawn_thrown_items_with_components(
+            stream,
+            opts,
+            drops,
+            world,
+            feet,
+            look,
+            stack.item_id,
+            stack.count,
+            stack.potion,
+            &stack.components,
+            &stack.removed,
+        )
+        .await?;
         send_full_inventory(stream, opts, drops).await?;
         drops.save_inventory(opts.conn_id, conn_user);
     }
@@ -614,25 +791,47 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
                 on_ground: false,
             }
             .encode_body(&mut body);
-            write_packet_any(stream, packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID, &body, opts.threshold).await?;
+            write_packet_any(
+                stream,
+                packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID,
+                &body,
+                opts.threshold,
+            )
+            .await?;
         }
     }
     // 拾取：delay 到期 + 距离 <1.5 → TakeItem+Remove，入库，全量同步 + 刷盘。
     // items.pickable + items.remove 在同一把锁内，连接间先到先得，天然互斥。
     // P77：入库带组分（同类型合并，不同类型另起槽）。
-    let picked: Vec<(i32, i32, i32, Option<u32>, mc_core::ChunkPos)> = {
+    let picked: Vec<(
+        i32,
+        i32,
+        i32,
+        Option<u32>,
+        Vec<packets::ComponentEntry>,
+        Vec<i32>,
+        mc_core::ChunkPos,
+    )> = {
         let mut items = drops.items.lock().unwrap_or_else(|p| p.into_inner());
         let ids = items.pickable(last_pos);
         let mut out = Vec::new();
         for id in ids {
             if let Some(e) = items.remove(id) {
-                out.push((id, e.item_id, e.count, e.potion, e.chunk));
+                out.push((
+                    id,
+                    e.item_id,
+                    e.count,
+                    e.potion,
+                    e.components,
+                    e.removed,
+                    e.chunk,
+                ));
             }
         }
         out
     };
     if !picked.is_empty() {
-        for (id, _, count, _, _) in &picked {
+        for (id, _, count, _, _, _, _) in &picked {
             let mut body = Vec::new();
             packets::TakeItemEntity {
                 collected_id: *id,
@@ -640,18 +839,24 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
                 count: *count,
             }
             .encode_body(&mut body);
-            write_packet_any(stream, packets::PLAY_PICKUP_ITEM_S2C_ID, &body, opts.threshold).await?;
+            write_packet_any(
+                stream,
+                packets::PLAY_PICKUP_ITEM_S2C_ID,
+                &body,
+                opts.threshold,
+            )
+            .await?;
         }
-        let gone: Vec<i32> = picked.iter().map(|(id, _, _, _, _)| *id).collect();
+        let gone: Vec<i32> = picked.iter().map(|(id, _, _, _, _, _, _)| *id).collect();
         send_remove(stream, opts, drops, &gone).await?;
         // P21：拾取动画 + 移除即时同步给同视距其它连接（逐实体按其所在区块判定）。
-        for (id, _, count, _, chunk) in &picked {
+        for (id, _, count, _, _, _, chunk) in &picked {
             broadcast_takeitem_to_viewers(opts, *chunk, *id, *count);
             broadcast_remove_to_viewers(opts, drops, *chunk, &[*id]);
         }
-        for (_, item_id, count, potion, _) in picked {
+        for (_, item_id, count, potion, components, removed, _) in picked {
             drops.with_inventory(opts.conn_id, |inv| {
-                inv.add_item_with_potion(item_id, count, potion);
+                inv.add_item_with_components(item_id, count, potion, &components, &removed);
             });
         }
         send_full_inventory(stream, opts, drops).await?;
@@ -679,7 +884,13 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
                 count: 1, // wiki take_item_entity：XP 球恒为 1
             }
             .encode_body(&mut body);
-            write_packet_any(stream, packets::PLAY_PICKUP_ITEM_S2C_ID, &body, opts.threshold).await?;
+            write_packet_any(
+                stream,
+                packets::PLAY_PICKUP_ITEM_S2C_ID,
+                &body,
+                opts.threshold,
+            )
+            .await?;
         }
         let gone: Vec<i32> = picked_orbs.iter().map(|(id, _, _)| *id).collect();
         send_remove(stream, opts, drops, &gone).await?;
@@ -743,13 +954,15 @@ pub(crate) async fn sync_view_entities<S: AsyncRead + AsyncWrite + Unpin>(
     };
     let mut gone = Vec::new();
     for (id, chunk, _) in &snap {
-        if !drop_in_view(view.center(), view.radius(), *chunk) && drops.is_known(opts.conn_id, *id) {
+        if !drop_in_view(view.center(), view.radius(), *chunk) && drops.is_known(opts.conn_id, *id)
+        {
             gone.push(*id);
         }
     }
     send_remove(stream, opts, drops, &gone).await?;
     for (id, chunk, kind) in &snap {
-        if drop_in_view(view.center(), view.radius(), *chunk) && !drops.is_known(opts.conn_id, *id) {
+        if drop_in_view(view.center(), view.radius(), *chunk) && !drops.is_known(opts.conn_id, *id)
+        {
             match kind {
                 SyncKind::Item => send_spawn(stream, opts, drops, *id).await?,
                 SyncKind::Orb => send_orb_spawn(stream, opts, drops, *id).await?,
@@ -783,7 +996,16 @@ mod tests {
         let (content, _) = packets::SetContainerContent::decode_body(&body).unwrap();
         assert_eq!(content.window_id, packets::PLAYER_INVENTORY_WINDOW_ID);
         assert_eq!(content.slots.len(), packets::PLAYER_INVENTORY_SLOT_COUNT);
-        assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1, potion: None });
+        assert_eq!(
+            content.slots[36],
+            packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 64,
+                item_id: 1,
+                potion: None
+            }
+        );
         assert_eq!(content.carried, packets::Slot::empty());
         // 加 cobble 后重组包：新包体含新增物，且 state_id 单调递增。
         let cobble = mc_world::drops::ITEM_COBBLESTONE;
@@ -791,11 +1013,18 @@ mod tests {
         let body2 = build_full_inventory_body(&drops, 42).unwrap();
         let (c2, _) = packets::SetContainerContent::decode_body(&body2).unwrap();
         assert!(c2.state_id > content.state_id, "state_id must be monotonic");
-        let total: i32 =
-            c2.slots.iter().filter(|s| s.item_id == cobble).map(|s| s.count).sum();
+        let total: i32 = c2
+            .slots
+            .iter()
+            .filter(|s| s.item_id == cobble)
+            .map(|s| s.count)
+            .sum();
         assert_eq!(total, 65, "added cobble must appear in the sync body");
         drops.unload_inventory(42, "body-test");
-        assert!(build_full_inventory_body(&drops, 42).is_none(), "after unload no body");
+        assert!(
+            build_full_inventory_body(&drops, 42).is_none(),
+            "after unload no body"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -803,41 +1032,68 @@ mod tests {
     #[test]
     fn look_dir_cardinal_and_vertical_boundaries() {
         // 平视四正向（pitch=0）：yaw=0 → +Z，yaw=180 → -Z，yaw=-90 → +X，yaw=90 → -X。
-        for (yaw, want) in
-            [(0.0f32, (0.0, 0.0, 1.0)), (180.0, (0.0, 0.0, -1.0)), (-90.0, (1.0, 0.0, 0.0)), (90.0, (-1.0, 0.0, 0.0))]
-        {
+        for (yaw, want) in [
+            (0.0f32, (0.0, 0.0, 1.0)),
+            (180.0, (0.0, 0.0, -1.0)),
+            (-90.0, (1.0, 0.0, 0.0)),
+            (90.0, (-1.0, 0.0, 0.0)),
+        ] {
             let d = look_dir(yaw, 0.0);
             assert!(
-                (d.0 - want.0).abs() < 1e-6 && (d.1 - want.1).abs() < 1e-6 && (d.2 - want.2).abs() < 1e-6,
+                (d.0 - want.0).abs() < 1e-6
+                    && (d.1 - want.1).abs() < 1e-6
+                    && (d.2 - want.2).abs() < 1e-6,
                 "yaw={yaw} must face {want:?}, got {d:?}"
             );
         }
         // 垂直：pitch=-90 抬头 → +Y，pitch=90 低头 → -Y（yaw 无关）。
         for yaw in [0.0f32, -90.0, 90.0, 180.0] {
             let up = look_dir(yaw, -90.0);
-            assert!((up.0).abs() < 1e-6 && (up.2).abs() < 1e-6 && (up.1 - 1.0).abs() < 1e-6,
-                "pitch=-90 must face up regardless of yaw={yaw}, got {up:?}");
+            assert!(
+                (up.0).abs() < 1e-6 && (up.2).abs() < 1e-6 && (up.1 - 1.0).abs() < 1e-6,
+                "pitch=-90 must face up regardless of yaw={yaw}, got {up:?}"
+            );
             let down = look_dir(yaw, 90.0);
-            assert!((down.0).abs() < 1e-6 && (down.2).abs() < 1e-6 && (down.1 + 1.0).abs() < 1e-6,
-                "pitch=90 must face down regardless of yaw={yaw}, got {down:?}");
+            assert!(
+                (down.0).abs() < 1e-6 && (down.2).abs() < 1e-6 && (down.1 + 1.0).abs() < 1e-6,
+                "pitch=90 must face down regardless of yaw={yaw}, got {down:?}"
+            );
         }
         // 45° 俯仰：yaw=0/pitch=-45 → (0, +√2/2, +√2/2)，模长为 1。
         let d = look_dir(0.0, -45.0);
         let s = std::f64::consts::FRAC_1_SQRT_2;
-        assert!((d.0).abs() < 1e-6 && (d.1 - s).abs() < 1e-6 && (d.2 - s).abs() < 1e-6,
-            "yaw=0/pitch=-45 must split +Y/+Z evenly, got {d:?}");
+        assert!(
+            (d.0).abs() < 1e-6 && (d.1 - s).abs() < 1e-6 && (d.2 - s).abs() < 1e-6,
+            "yaw=0/pitch=-45 must split +Y/+Z evenly, got {d:?}"
+        );
         let n = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
-        assert!((n - 1.0).abs() < 1e-9, "look_dir must be unit length, got {n}");
+        assert!(
+            (n - 1.0).abs() < 1e-9,
+            "look_dir must be unit length, got {n}"
+        );
     }
 
     /// P28.2：平扔初速口径（朝向×0.06 + 纵向基线 0.1；0.25 会从脸前弹起，手感不对）。
     #[test]
     fn throw_velocity_matches_flat_throw_caliber() {
         let dir = look_dir(-90.0, 0.0);
-        let vel = (dir.0 * THROW_SPEED, THROW_UP_BIAS + dir.1 * THROW_SPEED, dir.2 * THROW_SPEED);
-        assert!((vel.0 - 0.06).abs() < 1e-9, "flat +X throw must carry +X speed, got {vel:?}");
-        assert!((vel.1 - 0.1).abs() < 1e-9, "flat throw uses the gentle 0.1 up bias, got {vel:?}");
-        assert!(vel.2.abs() < 1e-9, "flat +X throw must not drift in Z, got {vel:?}");
+        let vel = (
+            dir.0 * THROW_SPEED,
+            THROW_UP_BIAS + dir.1 * THROW_SPEED,
+            dir.2 * THROW_SPEED,
+        );
+        assert!(
+            (vel.0 - 0.06).abs() < 1e-9,
+            "flat +X throw must carry +X speed, got {vel:?}"
+        );
+        assert!(
+            (vel.1 - 0.1).abs() < 1e-9,
+            "flat throw uses the gentle 0.1 up bias, got {vel:?}"
+        );
+        assert!(
+            vel.2.abs() < 1e-9,
+            "flat +X throw must not drift in Z, got {vel:?}"
+        );
         assert_eq!(THROW_FORWARD_DIST, 0.15, "spawn offset stays near the head");
     }
 
@@ -850,8 +1106,11 @@ mod tests {
         let sx = feet.0 + dir.0 * THROW_FORWARD_DIST;
         let sy = feet.1 + mc_world::EYE_HEIGHT + dir.1 * THROW_FORWARD_DIST;
         let sz = feet.2 + dir.2 * THROW_FORWARD_DIST;
-        let vel =
-            (dir.0 * THROW_SPEED, THROW_UP_BIAS + dir.1 * THROW_SPEED, dir.2 * THROW_SPEED);
+        let vel = (
+            dir.0 * THROW_SPEED,
+            THROW_UP_BIAS + dir.1 * THROW_SPEED,
+            dir.2 * THROW_SPEED,
+        );
         let mut es = mc_world::ItemEntities::new();
         es.spawn_with_velocity(
             9001,
@@ -875,6 +1134,9 @@ mod tests {
         assert!(e.on_ground, "thrown drop must land, pos={:?}", e.pos);
         let (dx, dy, dz) = (e.pos.0 - feet.0, e.pos.1 - feet.1, e.pos.2 - feet.2);
         let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-        assert!(dist < mc_world::items::PICKUP_RADIUS, "landed drop must be re-pickable, dist={dist}");
+        assert!(
+            dist < mc_world::items::PICKUP_RADIUS,
+            "landed drop must be re-pickable, dist={dist}"
+        );
     }
 }

@@ -37,7 +37,10 @@ async fn send_click(
         .unwrap();
 }
 
-async fn read_content_window(s: &mut tokio::net::TcpStream, window: i32) -> packets::SetContainerContent {
+async fn read_content_window(
+    s: &mut tokio::net::TcpStream,
+    window: i32,
+) -> packets::SetContainerContent {
     for _ in 0..40 {
         let (id, body) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
         if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
@@ -100,8 +103,7 @@ async fn place_workbench(s: &mut tokio::net::TcpStream) {
 async fn gui_enabled_place_open_screen_content_and_authoritative_clicks() {
     let dir = std::env::temp_dir().join(format!("mc-p55-gui-on-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (addr, drops, _mutable) =
-        serve_gui(&dir, "GuiCrafter").await;
+    let (addr, drops, _mutable) = serve_gui(&dir, "GuiCrafter").await;
     let mut s = login_and_join(addr, "GuiCrafter", 2).await;
     place_workbench(&mut s).await;
 
@@ -110,7 +112,9 @@ async fn gui_enabled_place_open_screen_content_and_authoritative_clicks() {
     let mut open = None;
     let mut content = None;
     for _ in 0..30 {
-        let (id, body) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, body) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         ids.push(id);
         if id == packets::PLAY_OPEN_SCREEN_S2C_ID {
             open = Some(packets::OpenScreen::decode_body(&body).unwrap().0);
@@ -133,7 +137,11 @@ async fn gui_enabled_place_open_screen_content_and_authoritative_clicks() {
         .iter()
         .position(|&id| id == packets::PLAY_BLOCK_UPDATE_S2C_ID)
         .expect("place must send block update");
-    assert_eq!(ack, update + 1, "Ack must stay adjacent to BlockUpdate (P52 red line)");
+    assert_eq!(
+        ack,
+        update + 1,
+        "Ack must stay adjacent to BlockUpdate (P52 red line)"
+    );
     let screen_idx = ids
         .iter()
         .position(|&id| id == packets::PLAY_OPEN_SCREEN_S2C_ID)
@@ -141,7 +149,10 @@ async fn gui_enabled_place_open_screen_content_and_authoritative_clicks() {
     assert!(screen_idx > ack, "GUI packets must follow BlockUpdate→Ack");
     let open = open.expect("Open Screen body");
     assert_eq!(open.window_id, mc_world::crafting::CRAFT9_WINDOW_ID);
-    assert_eq!(open.menu_type, 12, "26.3 jar: MenuType.CRAFTING is 13th builtin menu");
+    assert_eq!(
+        open.menu_type, 12,
+        "26.3 jar: MenuType.CRAFTING is 13th builtin menu"
+    );
     assert_eq!(open.title, "Crafting");
     let content = content.expect("window 1 content");
     assert_eq!(content.slots.len(), 46);
@@ -160,11 +171,23 @@ async fn gui_enabled_place_open_screen_content_and_authoritative_clicks() {
     let c = read_content_window(&mut s, window).await;
     assert_eq!(
         c.slots[1],
-        packets::Slot { item_id: mc_world::drops::ITEM_OAK_PLANKS, count: 1, potion: None }
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: mc_world::drops::ITEM_OAK_PLANKS,
+            count: 1,
+            potion: None
+        }
     );
     assert_eq!(
         c.slots[4],
-        packets::Slot { item_id: mc_world::drops::ITEM_OAK_PLANKS, count: 1, potion: None }
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: mc_world::drops::ITEM_OAK_PLANKS,
+            count: 1,
+            potion: None
+        }
     );
     send_click(&mut s, window, 5, 0, 0, packets::CLICK_PICKUP).await;
     let c = read_content_window(&mut s, window).await;
@@ -176,9 +199,17 @@ async fn gui_enabled_place_open_screen_content_and_authoritative_clicks() {
         .0;
     assert_eq!(c.carried.item_id, sticks);
     assert_eq!(c.carried.count, 4);
-    assert_eq!(c.slots[1], packets::Slot::empty(), "inputs must be authoritative");
+    assert_eq!(
+        c.slots[1],
+        packets::Slot::empty(),
+        "inputs must be authoritative"
+    );
     assert_eq!(c.slots[4], packets::Slot::empty());
-    assert_eq!(drops.craft9_sessions().len(), 1, "GUI uses the single craft9 session");
+    assert_eq!(
+        drops.craft9_sessions().len(),
+        1,
+        "GUI uses the single craft9 session"
+    );
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -207,7 +238,9 @@ async fn workbench_drag_paint_distributes_over_socket() {
     let window = mc_world::crafting::CRAFT9_WINDOW_ID;
     let mut content = None;
     for _ in 0..30 {
-        let (id, body) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, body) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
             let c = packets::SetContainerContent::decode_body(&body).unwrap().0;
             if c.window_id == window {
@@ -231,9 +264,31 @@ async fn workbench_drag_paint_distributes_over_socket() {
     send_click(&mut s, window, 4, 2, 1, qc).await;
     send_click(&mut s, window, 5, 0, 2, qc).await;
     let c = read_content_window(&mut s, window).await;
-    assert_eq!(c.carried, packets::Slot::empty(), "cursor must be empty after even split");
-    assert_eq!(c.slots[1], packets::Slot { item_id: planks, count: 5, potion: None });
-    assert_eq!(c.slots[2], packets::Slot { item_id: planks, count: 5, potion: None });
+    assert_eq!(
+        c.carried,
+        packets::Slot::empty(),
+        "cursor must be empty after even split"
+    );
+    assert_eq!(
+        c.slots[1],
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: planks,
+            count: 5,
+            potion: None
+        }
+    );
+    assert_eq!(
+        c.slots[2],
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: planks,
+            count: 5,
+            potion: None
+        }
+    );
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -272,7 +327,9 @@ async fn workbench_pickaxe_shape_crafts_over_socket() {
     // 等 Open Screen + window-1 全量（复用首测包序）。
     let mut content = None;
     for _ in 0..30 {
-        let (id, body) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, body) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
             let c = packets::SetContainerContent::decode_body(&body).unwrap().0;
             if c.window_id == mc_world::crafting::CRAFT9_WINDOW_ID {
@@ -298,7 +355,10 @@ async fn workbench_pickaxe_shape_crafts_over_socket() {
         .unwrap()
         .result
         .0;
-    assert_eq!(c.carried.item_id, pick, "pickaxe shape must craft over socket");
+    assert_eq!(
+        c.carried.item_id, pick,
+        "pickaxe shape must craft over socket"
+    );
     assert_eq!(c.slots[1], packets::Slot::empty(), "top row consumed");
     assert_eq!(c.slots[5], packets::Slot::empty());
     assert_eq!(c.slots[8], packets::Slot::empty());
@@ -311,14 +371,15 @@ async fn workbench_pickaxe_shape_crafts_over_socket() {
 async fn gui_disabled_keeps_old_packet_stream_with_no_open_screen() {
     let dir = std::env::temp_dir().join(format!("mc-p55-gui-off-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (addr, drops, _mutable) =
-        serve_gui(&dir, "NoGuiCrafter").await;
+    let (addr, drops, _mutable) = serve_gui(&dir, "NoGuiCrafter").await;
     let mut s = login_and_join(addr, "NoGuiCrafter", 2).await;
     place_workbench(&mut s).await;
 
     let mut ids = Vec::new();
     for _ in 0..30 {
-        let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         ids.push(id);
         if ids.contains(&packets::PLAY_OPEN_SCREEN_S2C_ID) {
             break;
@@ -342,8 +403,7 @@ async fn gui_disabled_keeps_old_packet_stream_with_no_open_screen() {
 async fn right_click_existing_workbench_opens_gui_without_block_edit() {
     let dir = std::env::temp_dir().join(format!("mc-p55-rightclick-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let (addr, drops, mutable) =
-        serve_gui(&dir, "RightClicker").await;
+    let (addr, drops, mutable) = serve_gui(&dir, "RightClicker").await;
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
     let (gx, gy, gz) = (spawn.0, spawn.1 - 1, spawn.2);
     mutable.set(gx, gy, gz, mc_world::drops::CRAFTING_TABLE_BLOCK_ID);
@@ -373,7 +433,9 @@ async fn right_click_existing_workbench_opens_gui_without_block_edit() {
 
     let mut ids = Vec::new();
     for _ in 0..20 {
-        let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         ids.push(id);
         if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
             break;
@@ -397,7 +459,11 @@ async fn gui_enabled_join_sequence_unchanged() {
     let _ = std::fs::remove_dir_all(&dir);
     let (addr, _drops, _mutable) = serve_gui(&dir, "JoinCrafter").await;
     let (mut s, obs) = login_and_join_observed(addr, "JoinCrafter", 2).await;
-    assert_eq!(obs.chunk_count, mc_network::view_chunk_count(2), "GUI must not add Join packets");
+    assert_eq!(
+        obs.chunk_count,
+        mc_network::view_chunk_count(2),
+        "GUI must not add Join packets"
+    );
     assert_eq!(obs.batch_size, mc_network::view_chunk_count(2) as i32);
     // Join 完成后仍无 Open Screen（只在右键工作台时触发）。
     let extra = tokio::time::timeout(Duration::from_millis(250), read_frame(&mut s)).await;

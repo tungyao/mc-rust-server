@@ -12,8 +12,8 @@ use mc_network::{ChunkCache, NetConfig, PlayEvent};
 use mc_protocol::packets::{self, HandshakeNextState};
 use mc_protocol::read_varint;
 use mc_world::{MutableWorld, WorldGen, DEFAULT_SEED};
-use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -36,7 +36,9 @@ async fn serve_honors_net_config_compression_threshold() {
     s.write_all(&start).await.unwrap();
 
     // 第一包必须是明文 SetCompression(0x03)，阈值来自 NetConfig。
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::SET_COMPRESSION_PACKET_ID);
     assert_eq!(packets::decode_set_compression(&payload).unwrap(), 64);
 
@@ -61,7 +63,10 @@ async fn net_config_seed_drives_spawn_and_chunk_terrain() {
     let world = WorldGen::new(seed);
     let spawn = world.spawn_pos();
     assert_eq!(obs.spawn.x, spawn.0 as f64 + 0.5, "PositionSync x");
-    assert_eq!(obs.spawn.y, spawn.1 as f64, "PositionSync y must come from WorldGen");
+    assert_eq!(
+        obs.spawn.y, spawn.1 as f64,
+        "PositionSync y must come from WorldGen"
+    );
     assert_eq!(obs.spawn.z, spawn.2 as f64 + 0.5, "PositionSync z");
     assert_eq!(obs.center.chunk_x, 23);
     assert_eq!(obs.center.chunk_z, 23);
@@ -89,7 +94,9 @@ async fn movement_and_keepalive_packets_reach_play_event_channel() {
     // 出生区块内的移动：只转发事件，不触发动态区块补发。
     send_move(&mut s, 369.5, 381.5).await;
     match next_event(&rx).await {
-        PlayEvent::Movement { conn_id, movement, .. } => {
+        PlayEvent::Movement {
+            conn_id, movement, ..
+        } => {
             assert!(conn_id > 0, "conn_id must be assigned at accept");
             match movement {
                 packets::C2SMovement::Pos(p) => {
@@ -109,7 +116,10 @@ async fn movement_and_keepalive_packets_reach_play_event_channel() {
         .await
         .unwrap();
     match next_event(&rx).await {
-        PlayEvent::KeepAlive { addr: ev_addr, conn_id } => {
+        PlayEvent::KeepAlive {
+            addr: ev_addr,
+            conn_id,
+        } => {
             assert_eq!(ev_addr, s.local_addr().unwrap());
             assert!(conn_id > 0);
         }
@@ -119,31 +129,57 @@ async fn movement_and_keepalive_packets_reach_play_event_channel() {
 
 #[tokio::test]
 async fn view_distance_two_streams_25_chunks_and_5_crossing() {
-    let config = NetConfig::new(100, "radius2".into(), Arc::new(AtomicUsize::new(0)))
-        .with_view_distance(2);
+    let config =
+        NetConfig::new(100, "radius2".into(), Arc::new(AtomicUsize::new(0))).with_view_distance(2);
     let addr = spawn_server(config).await;
     let (mut s, obs) = login_and_join_observed(addr, "RadiusTwo", 2).await;
 
     // 初始 25 块 + LoginPlay 下发 view_distance=2 / simulation_distance=2。
-    assert_eq!(obs.chunk_count, 25, "radius=2 must send (2*2+1)^2=25 chunks");
-    assert_eq!(obs.batch_size, 25, "initial batch_size must equal chunk count");
-    assert_eq!(obs.login.view_distance, 2, "LoginPlay view_distance must match effective radius");
-    assert_eq!(obs.login.simulation_distance, 2, "simulation_distance must not stay at 10");
+    assert_eq!(
+        obs.chunk_count, 25,
+        "radius=2 must send (2*2+1)^2=25 chunks"
+    );
+    assert_eq!(
+        obs.batch_size, 25,
+        "initial batch_size must equal chunk count"
+    );
+    assert_eq!(
+        obs.login.view_distance, 2,
+        "LoginPlay view_distance must match effective radius"
+    );
+    assert_eq!(
+        obs.login.simulation_distance, 2,
+        "simulation_distance must not stay at 10"
+    );
     assert_eq!(obs.login.seed, DEFAULT_SEED);
 
     // 出生点 x=369.5 → chunk 23；走到 x=384.5 → chunk 24（跨一格区块边界）。
     send_move(&mut s, 384.5, 381.5).await;
 
     // SetCenterChunk(24,23) → 卸载西侧 5 块 → 一批补发东侧 5 块。
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CENTER_CHUNK_ID);
     let (center, _) = packets::SetCenterChunk::decode_body(&payload).unwrap();
-    assert_eq!(center, packets::SetCenterChunk { chunk_x: 24, chunk_z: 23 });
+    assert_eq!(
+        center,
+        packets::SetCenterChunk {
+            chunk_x: 24,
+            chunk_z: 23
+        }
+    );
 
     let mut unloaded = Vec::new();
     for _ in 0..(2 * 2 + 1) {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-        assert_eq!(id, packets::PLAY_UNLOAD_CHUNK_ID, "expected unload before new batch");
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            id,
+            packets::PLAY_UNLOAD_CHUNK_ID,
+            "expected unload before new batch"
+        );
         let (u, _) = packets::UnloadChunk::decode_body(&payload).unwrap();
         unloaded.push((u.chunk_x, u.chunk_z));
     }
@@ -151,11 +187,15 @@ async fn view_distance_two_streams_25_chunks_and_5_crossing() {
     let expected_unload: Vec<(i32, i32)> = (21..=25).map(|z| (21, z)).collect();
     assert_eq!(unloaded, expected_unload);
 
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_CHUNK_BATCH_START_ID);
     let mut loaded = Vec::new();
     for _ in 0..(2 * 2 + 1) {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_CHUNK_DATA_ID);
         let (chunk, used) = packets::PlayChunkData::decode_body(&payload).unwrap();
         assert_eq!(used, payload.len(), "chunk body must be fully consumed");
@@ -165,9 +205,15 @@ async fn view_distance_two_streams_25_chunks_and_5_crossing() {
     let expected_load: Vec<(i32, i32)> = (21..=25).map(|z| (26, z)).collect();
     assert_eq!(loaded, expected_load);
 
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_CHUNK_BATCH_FINISHED_ID);
-    assert_eq!(read_varint(&payload).unwrap().0, 5, "crossing batch_size must be 5");
+    assert_eq!(
+        read_varint(&payload).unwrap().0,
+        5,
+        "crossing batch_size must be 5"
+    );
 }
 
 #[tokio::test]
@@ -181,16 +227,30 @@ async fn crossing_chunk_streams_exact_add_unload_batch_without_duplicates() {
     send_move(&mut s, 384.5, 381.5).await;
 
     // 1) 先发 SetCenterChunk(24,23)。
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CENTER_CHUNK_ID);
     let (center, _) = packets::SetCenterChunk::decode_body(&payload).unwrap();
-    assert_eq!(center, packets::SetCenterChunk { chunk_x: 24, chunk_z: 23 });
+    assert_eq!(
+        center,
+        packets::SetCenterChunk {
+            chunk_x: 24,
+            chunk_z: 23
+        }
+    );
 
     // 2) 卸载旧视距最西一列：x=19, z=19..27。
     let mut unloaded = Vec::new();
     for _ in 0..(2 * VIEW_SIDE + 1) {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-        assert_eq!(id, packets::PLAY_UNLOAD_CHUNK_ID, "expected unload before new batch");
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            id,
+            packets::PLAY_UNLOAD_CHUNK_ID,
+            "expected unload before new batch"
+        );
         let (u, _) = packets::UnloadChunk::decode_body(&payload).unwrap();
         unloaded.push((u.chunk_x, u.chunk_z));
     }
@@ -199,11 +259,15 @@ async fn crossing_chunk_streams_exact_add_unload_batch_without_duplicates() {
     assert_eq!(unloaded, expected_unload);
 
     // 3) 一批新区块：BatchStart + 9×ChunkData(新最东一列 x=28) + BatchFinished(9)。
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_CHUNK_BATCH_START_ID);
     let mut loaded = Vec::new();
     for _ in 0..(2 * VIEW_SIDE + 1) {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_CHUNK_DATA_ID);
         let (chunk, used) = packets::PlayChunkData::decode_body(&payload).unwrap();
         assert_eq!(used, payload.len(), "chunk body must be fully consumed");
@@ -216,43 +280,66 @@ async fn crossing_chunk_streams_exact_add_unload_batch_without_duplicates() {
     loaded.dedup();
     assert_eq!(loaded.len(), 9, "no duplicate chunk data in one batch");
 
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_CHUNK_BATCH_FINISHED_ID);
     let (batch_size, _) = read_varint(&payload).unwrap();
-    assert_eq!(batch_size, 9, "ChunkBatchFinished batch_size must equal sent chunk count");
+    assert_eq!(
+        batch_size, 9,
+        "ChunkBatchFinished batch_size must equal sent chunk count"
+    );
 
     // 4) 同区块内再移动：不发任何区块包（300ms 只能超时）。
     send_move(&mut s, 385.5, 381.5).await;
     assert!(
-        read_frame_timeout(&mut s, Duration::from_millis(300)).await.is_err(),
+        read_frame_timeout(&mut s, Duration::from_millis(300))
+            .await
+            .is_err(),
         "same-chunk movement must not resend chunks"
     );
 
     // 5) 继续跨到 chunk 25：再补 9 块、卸 9 块，边界对称。
     send_move(&mut s, 400.5, 381.5).await;
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CENTER_CHUNK_ID);
     let (center, _) = packets::SetCenterChunk::decode_body(&payload).unwrap();
-    assert_eq!(center, packets::SetCenterChunk { chunk_x: 25, chunk_z: 23 });
+    assert_eq!(
+        center,
+        packets::SetCenterChunk {
+            chunk_x: 25,
+            chunk_z: 23
+        }
+    );
     let mut unloaded2 = Vec::new();
     for _ in 0..9 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_UNLOAD_CHUNK_ID);
         let (u, _) = packets::UnloadChunk::decode_body(&payload).unwrap();
         unloaded2.push((u.chunk_x, u.chunk_z));
     }
     assert!(unloaded2.iter().all(|&(x, _)| x == 20));
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_CHUNK_BATCH_START_ID);
     let mut loaded2 = Vec::new();
     for _ in 0..9 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_CHUNK_DATA_ID);
         let (chunk, _) = packets::PlayChunkData::decode_body(&payload).unwrap();
         loaded2.push((chunk.chunk_x, chunk.chunk_z));
     }
     assert!(loaded2.iter().all(|&(x, _)| x == 29));
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_CHUNK_BATCH_FINISHED_ID);
     assert_eq!(read_varint(&payload).unwrap().0, 9);
 }
@@ -261,8 +348,8 @@ async fn crossing_chunk_streams_exact_add_unload_batch_without_duplicates() {
 /// 不再每个边界都发一批，也不漏发或重复。
 #[tokio::test]
 async fn consecutive_chunk_crossings_are_coalesced_into_one_batch() {
-    let config = NetConfig::new(100, "throttle".into(), Arc::new(AtomicUsize::new(0)))
-        .with_view_distance(2);
+    let config =
+        NetConfig::new(100, "throttle".into(), Arc::new(AtomicUsize::new(0))).with_view_distance(2);
     let addr = spawn_server(config).await;
     let mut s = login_and_join(addr, "Throttle", 2).await;
 
@@ -283,45 +370,65 @@ async fn consecutive_chunk_crossings_are_coalesced_into_one_batch() {
     s.write_all(&wire).await.unwrap();
 
     // 只有一个 SetCenterChunk，且是最终中心（不是中间中心）。
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(2)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(2))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CENTER_CHUNK_ID);
     let (center, _) = packets::SetCenterChunk::decode_body(&payload).unwrap();
-    assert_eq!(center, packets::SetCenterChunk { chunk_x: 26, chunk_z: 23 });
+    assert_eq!(
+        center,
+        packets::SetCenterChunk {
+            chunk_x: 26,
+            chunk_z: 23
+        }
+    );
 
     // 净差：旧视距 x=21..25 → 新视距 x=24..28；卸 x=21..23，补 x=26..28（各 15 块）。
     let mut unloaded = Vec::new();
     for _ in 0..15 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(2)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(2))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_UNLOAD_CHUNK_ID);
         let (u, _) = packets::UnloadChunk::decode_body(&payload).unwrap();
         unloaded.push((u.chunk_x, u.chunk_z));
     }
     unloaded.sort();
-    let expected_unload: Vec<(i32, i32)> =
-        (21..=23).flat_map(|x| (21..=25).map(move |z| (x, z))).collect();
+    let expected_unload: Vec<(i32, i32)> = (21..=23)
+        .flat_map(|x| (21..=25).map(move |z| (x, z)))
+        .collect();
     assert_eq!(unloaded, expected_unload);
 
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(2)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(2))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_CHUNK_BATCH_START_ID);
     let mut loaded = Vec::new();
     for _ in 0..15 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(2)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(2))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_CHUNK_DATA_ID);
         let (chunk, used) = packets::PlayChunkData::decode_body(&payload).unwrap();
         assert_eq!(used, payload.len());
         loaded.push((chunk.chunk_x, chunk.chunk_z));
     }
     loaded.sort();
-    let expected_load: Vec<(i32, i32)> =
-        (26..=28).flat_map(|x| (21..=25).map(move |z| (x, z))).collect();
+    let expected_load: Vec<(i32, i32)> = (26..=28)
+        .flat_map(|x| (21..=25).map(move |z| (x, z)))
+        .collect();
     assert_eq!(loaded, expected_load);
 
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(2)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(2))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_CHUNK_BATCH_FINISHED_ID);
     assert_eq!(read_varint(&payload).unwrap().0, 15);
 
     assert!(
-        read_frame_timeout(&mut s, Duration::from_millis(300)).await.is_err(),
+        read_frame_timeout(&mut s, Duration::from_millis(300))
+            .await
+            .is_err(),
         "coalesced update must not emit extra intermediate batches"
     );
 }
@@ -345,14 +452,20 @@ async fn dig_and_place_roundtrip_with_blockupdate_ack_and_persistence() {
     let addr = spawn_server(config).await;
     let mut s = login_and_join(addr, "Editor", 2).await;
     // 有背包时 Join 多发一个全量 Content（burst 末尾），先消费掉。
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     // 出生点脚下是草方块（3×3 干燥平台保证）。
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
     let (fx, fy, fz) = (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5);
     let (gx, gy, gz) = (spawn.0, spawn.1 - 1, spawn.2);
-    assert_eq!(mutable.get(gx, gy, gz), 9, "spawn footing must be grass_block(9)");
+    assert_eq!(
+        mutable.get(gx, gy, gz),
+        9,
+        "spawn footing must be grass_block(9)"
+    );
     // 先同步服务端 last_pos（判定距离用它），消费掉移动事件。
     send_pos_y(&mut s, fx, fy, fz).await;
     match next_event(&rx).await {
@@ -362,27 +475,65 @@ async fn dig_and_place_roundtrip_with_blockupdate_ack_and_persistence() {
 
     // 挖：Player Action finish digging，seq=11 → BlockUpdate(air) + Ack(11)。
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 11 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 11,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_BLOCK_UPDATE_S2C_ID, "dig must push BlockUpdate first");
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_BLOCK_UPDATE_S2C_ID,
+        "dig must push BlockUpdate first"
+    );
     let (u, _) = packets::BlockUpdate::decode_body(&payload).unwrap();
-    assert_eq!((u.x, u.y, u.z, u.block_id), (gx, gy, gz, 0), "dug block must become air(0)");
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID, "dig must be acked");
+    assert_eq!(
+        (u.x, u.y, u.z, u.block_id),
+        (gx, gy, gz, 0),
+        "dug block must become air(0)"
+    );
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID,
+        "dig must be acked"
+    );
     assert_eq!(read_varint(&payload).unwrap().0, 11);
     // 挖草必刷 dirt 掉落：Spawn(0x01) + SetEntityData(0x65) 紧跟在 ack 后面，先消费掉，
     // 否则后面读放置回包会错位。
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SPAWN_ENTITY_S2C_ID, "dig must spawn drop");
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID, "drop must carry item data");
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+        "drop must carry item data"
+    );
     assert_eq!(mutable.get(gx, gy, gz), 0, "server world must record air");
     match next_event(&rx).await {
-        PlayEvent::BlockEdit { x, y, z, old_id, new_id, .. } => {
+        PlayEvent::BlockEdit {
+            x,
+            y,
+            z,
+            old_id,
+            new_id,
+            ..
+        } => {
             assert_eq!((x, y, z, old_id, new_id), (gx, gy, gz, 9, 0));
         }
         other => panic!("expected block edit event, got {other:?}"),
@@ -407,16 +558,39 @@ async fn dig_and_place_roundtrip_with_blockupdate_ack_and_persistence() {
     mc_network::framing::write_packet(&mut s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body)
         .await
         .unwrap();
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_BLOCK_UPDATE_S2C_ID, "place must push BlockUpdate first");
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_BLOCK_UPDATE_S2C_ID,
+        "place must push BlockUpdate first"
+    );
     let (u, _) = packets::BlockUpdate::decode_body(&payload).unwrap();
-    assert_eq!((u.x, u.y, u.z, u.block_id), (gx, gy, gz, 1), "placed block must be stone(1)");
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID, "place must be acked");
+    assert_eq!(
+        (u.x, u.y, u.z, u.block_id),
+        (gx, gy, gz, 1),
+        "placed block must be stone(1)"
+    );
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID,
+        "place must be acked"
+    );
     assert_eq!(read_varint(&payload).unwrap().0, 12);
     assert_eq!(mutable.get(gx, gy, gz), 1, "server world must record stone");
     match next_event(&rx).await {
-        PlayEvent::BlockEdit { x, y, z, old_id, new_id, .. } => {
+        PlayEvent::BlockEdit {
+            x,
+            y,
+            z,
+            old_id,
+            new_id,
+            ..
+        } => {
             assert_eq!((x, y, z, old_id, new_id), (gx, gy, gz, 0, 1));
         }
         other => panic!("expected block edit event, got {other:?}"),
@@ -430,9 +604,17 @@ async fn dig_and_place_roundtrip_with_blockupdate_ack_and_persistence() {
     }
     let dir = std::env::temp_dir().join(format!("mc-p17-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(mutable.save_to_dir(&dir).unwrap(), 1, "dig+place on one column = 1 override");
+    assert_eq!(
+        mutable.save_to_dir(&dir).unwrap(),
+        1,
+        "dig+place on one column = 1 override"
+    );
     let back = MutableWorld::load_from_dir(&dir, DEFAULT_SEED).unwrap();
-    assert_eq!(back.get(gx, gy, gz), 1, "placed stone must survive save/load");
+    assert_eq!(
+        back.get(gx, gy, gz),
+        1,
+        "placed stone must survive save/load"
+    );
     assert_eq!(back.override_count(), 1);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&drop_dir);
@@ -460,12 +642,27 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
     let mut s = login_and_join(addr, "Dropper", 2).await;
 
     // Join 背包：全量 Content，46 槽，hotbar 槽 36 = 64 石头开局。
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, "join must sync inventory");
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+        "join must sync inventory"
+    );
     let (content, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
     assert_eq!(content.window_id, 0);
     assert_eq!(content.slots.len(), 46);
-    assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1, potion: None });
+    assert_eq!(
+        content.slots[36],
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 64,
+            item_id: 1,
+            potion: None
+        }
+    );
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
     let (fx, fy, fz) = (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5);
@@ -479,29 +676,71 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
 
     // 挖草：BlockUpdate(air) + Ack + Spawn(掉落物) + Data(dirt×1)。
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 11 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 11,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_UPDATE_S2C_ID);
-    assert_eq!(packets::BlockUpdate::decode_body(&payload).unwrap().0.block_id, 0);
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        packets::BlockUpdate::decode_body(&payload)
+            .unwrap()
+            .0
+            .block_id,
+        0
+    );
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID);
     assert_eq!(read_varint(&payload).unwrap().0, 11);
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_SPAWN_ENTITY_S2C_ID, "dig must spawn a drop entity");
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_SPAWN_ENTITY_S2C_ID,
+        "dig must spawn a drop entity"
+    );
     let (spawned, _) = packets::SpawnItemEntity::decode_body(&payload).unwrap();
     let drop_id = spawned.entity_id;
-    assert!(drop_id >= 1000, "drop ids must not collide with the player entity");
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert!(
+        drop_id >= 1000,
+        "drop ids must not collide with the player entity"
+    );
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
     let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
     assert_eq!(data.entity_id, drop_id);
-    assert_eq!(data.slot, packets::Slot { count: 1, item_id: 55, potion: None }, "grass must drop dirt");
+    assert_eq!(
+        data.slot,
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 55,
+            potion: None
+        },
+        "grass must drop dirt"
+    );
     match next_event(&rx).await {
-        PlayEvent::BlockEdit { old_id: 9, new_id: 0, .. } => {}
+        PlayEvent::BlockEdit {
+            old_id: 9,
+            new_id: 0,
+            ..
+        } => {}
         other => panic!("expected block edit event, got {other:?}"),
     }
 
@@ -511,7 +750,9 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
     let mut saw_remove = false;
     let mut saw_content = false;
     for _ in 0..60 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         match id {
             packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID => continue,
             packets::PLAY_PICKUP_ITEM_S2C_ID => {
@@ -527,7 +768,19 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
                 assert_eq!(c.slots.len(), 46);
-                let dirt: i32 = c.slots.iter().filter(|s| **s == packets::Slot { count: 1, item_id: 55, potion: None }).count() as i32;
+                let dirt: i32 = c
+                    .slots
+                    .iter()
+                    .filter(|s| {
+                        **s == packets::Slot {
+                            components: Vec::new(),
+                            removed: Vec::new(),
+                            count: 1,
+                            item_id: 55,
+                            potion: None,
+                        }
+                    })
+                    .count() as i32;
                 assert_eq!(dirt, 1, "picked dirt must appear exactly once, got {c:?}");
                 saw_content = true;
             }
@@ -537,7 +790,10 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
             break;
         }
     }
-    assert!(saw_take && saw_remove && saw_content, "pickup animation + remove + inventory sync");
+    assert!(
+        saw_take && saw_remove && saw_content,
+        "pickup animation + remove + inventory sync"
+    );
 
     // 切手持到槽 1（空）再切回槽 0：不断线（无回包，只验证连接存活）。
     for slot in [1i16, 0i16] {
@@ -566,19 +822,48 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
     mc_network::framing::write_packet(&mut s, packets::PLAY_USE_ITEM_ON_C2S_ID, &body)
         .await
         .unwrap();
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_UPDATE_S2C_ID);
-    assert_eq!(packets::BlockUpdate::decode_body(&payload).unwrap().0.block_id, 1);
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        packets::BlockUpdate::decode_body(&payload)
+            .unwrap()
+            .0
+            .block_id,
+        1
+    );
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID);
     assert_eq!(read_varint(&payload).unwrap().0, 12);
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_SET_CONTAINER_SLOT_S2C_ID, "place must sync the held slot");
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_SET_CONTAINER_SLOT_S2C_ID,
+        "place must sync the held slot"
+    );
     let (slot_pkt, _) = packets::SetContainerSlot::decode_body(&payload).unwrap();
     assert_eq!(slot_pkt.slot, 36);
-    assert_eq!(slot_pkt.data, packets::Slot { count: 63, item_id: 1, potion: None });
+    assert_eq!(
+        slot_pkt.data,
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 63,
+            item_id: 1,
+            potion: None
+        }
+    );
     match next_event(&rx).await {
-        PlayEvent::BlockEdit { old_id: 0, new_id: 1, .. } => {}
+        PlayEvent::BlockEdit {
+            old_id: 0,
+            new_id: 1,
+            ..
+        } => {}
         other => panic!("expected block edit event, got {other:?}"),
     }
 
@@ -598,7 +883,11 @@ async fn dig_spawns_pickable_drop_and_inventory_syncs() {
     let (back, is_new) = PlayerInventory::load_from_dir(&dir, "Dropper", DEFAULT_SEED).unwrap();
     assert!(!is_new, "reconnect must load the saved backpack");
     assert_eq!(back.get(36), Some((1, 63)), "placed stone must be consumed");
-    assert_eq!(back.get(37), Some((55, 1)), "picked dirt must persist in hotbar");
+    assert_eq!(
+        back.get(37),
+        Some((55, 1)),
+        "picked dirt must persist in hotbar"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -624,10 +913,21 @@ async fn dig_ore_spawns_xp_orb_pickup_syncs_and_survives_reconnect() {
     let mut s = login_and_join(addr, "XpMiner", 2).await;
 
     // Join 背包：XP=0 不发 SetExperience（保持既有零包序）。
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
     let (content, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-    assert_eq!(content.slots[36], packets::Slot { count: 64, item_id: 1, potion: None });
+    assert_eq!(
+        content.slots[36],
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 64,
+            item_id: 1,
+            potion: None
+        }
+    );
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
     let (fx, fy, fz) = (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5);
@@ -642,22 +942,41 @@ async fn dig_ore_spawns_xp_orb_pickup_syncs_and_survives_reconnect() {
 
     // 挖矿：BlockUpdate + Ack + 物品 Spawn/Data + 经验球 Spawn/Data。
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 31 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 31,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_UPDATE_S2C_ID);
-    assert_eq!(packets::BlockUpdate::decode_body(&payload).unwrap().0.block_id, 0);
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        packets::BlockUpdate::decode_body(&payload)
+            .unwrap()
+            .0
+            .block_id,
+        0
+    );
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID);
     assert_eq!(read_varint(&payload).unwrap().0, 31);
     let mut item_id = None;
     let mut orb_id = None;
     let mut orb_amount = None;
     for _ in 0..4 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         match id {
             packets::PLAY_SPAWN_ENTITY_S2C_ID => {
                 if let Ok((v, _)) = packets::SpawnItemEntity::decode_body(&payload) {
@@ -684,7 +1003,10 @@ async fn dig_ore_spawns_xp_orb_pickup_syncs_and_survives_reconnect() {
         }
     }
     let orb_id = orb_id.expect("dig must spawn an XP orb");
-    assert!(item_id.is_some() && item_id.unwrap() != orb_id, "item/orb ids must not collide");
+    assert!(
+        item_id.is_some() && item_id.unwrap() != orb_id,
+        "item/orb ids must not collide"
+    );
     assert_eq!(orb_amount, Some(1), "iron ore drops exactly 1 XP");
     match next_event(&rx).await {
         PlayEvent::BlockEdit { old_id, .. } => assert_eq!(old_id, mc_world::IRON_ORE_BLOCK_ID),
@@ -696,13 +1018,19 @@ async fn dig_ore_spawns_xp_orb_pickup_syncs_and_survives_reconnect() {
     let mut saw_xp_remove = false;
     let mut saw_exp = false;
     for _ in 0..80 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         match id {
             packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID | packets::PLAY_KEEPALIVE_S2C_ID => continue,
             packets::PLAY_PICKUP_ITEM_S2C_ID => {
                 let (t, _) = packets::TakeItemEntity::decode_body(&payload).unwrap();
                 if t.collected_id == orb_id {
-                    assert_eq!((t.collector_id, t.count), (1, 1), "XP orb pickup count must be 1");
+                    assert_eq!(
+                        (t.collector_id, t.count),
+                        (1, 1),
+                        "XP orb pickup count must be 1"
+                    );
                     saw_xp_take = true;
                 }
             }
@@ -725,7 +1053,10 @@ async fn dig_ore_spawns_xp_orb_pickup_syncs_and_survives_reconnect() {
             break;
         }
     }
-    assert!(saw_xp_take && saw_xp_remove && saw_exp, "XP pickup must animate, remove and sync");
+    assert!(
+        saw_xp_take && saw_xp_remove && saw_exp,
+        "XP pickup must animate, remove and sync"
+    );
     assert_eq!(drops.with_inventory(conn_id, |inv| inv.total_xp()), Some(1));
 
     // 断线 → 刷盘 → 重进：Join 补发 SetExperience，XP 不丢。
@@ -741,12 +1072,17 @@ async fn dig_ore_spawns_xp_orb_pickup_syncs_and_survives_reconnect() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let (back, is_new) = PlayerInventory::load_from_dir(&dir, "XpMiner", DEFAULT_SEED).unwrap();
-    assert!(!is_new && back.total_xp() == 1, "XP must be persisted on disconnect");
+    assert!(
+        !is_new && back.total_xp() == 1,
+        "XP must be persisted on disconnect"
+    );
 
     let mut s2 = login_and_join(addr, "XpMiner", 2).await;
     let mut saw_rejoin_exp = false;
     for _ in 0..40 {
-        let (id, payload) = read_frame_timeout(&mut s2, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s2, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_SET_EXPERIENCE_S2C_ID {
             let (e, _) = packets::SetExperience::decode_body(&payload).unwrap();
             assert_eq!(e.total, 1, "reconnect must restore XP");
@@ -754,7 +1090,10 @@ async fn dig_ore_spawns_xp_orb_pickup_syncs_and_survives_reconnect() {
             break;
         }
     }
-    assert!(saw_rejoin_exp, "join after reconnect must send SetExperience for saved XP");
+    assert!(
+        saw_rejoin_exp,
+        "join after reconnect must send SetExperience for saved XP"
+    );
     drop(s2);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -781,7 +1120,9 @@ async fn drop_pickup_works_on_busy_connection() {
     let mut s = login_and_join(addr, "Busy", 2).await;
 
     // Join 背包同步先消费掉（不断线，只读第一帧 Content 的存在性）。
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
@@ -791,14 +1132,23 @@ async fn drop_pickup_works_on_busy_connection() {
     // 挖草显式站位后开挖。
     send_pos_y(&mut s, fx, fy, fz).await;
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 11 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 11,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
     // BlockUpdate + Ack + Spawn + Data，先消费掉。
     for _ in 0..4 {
-        let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert!(
             id == packets::PLAY_BLOCK_UPDATE_S2C_ID
                 || id == packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID
@@ -820,8 +1170,14 @@ async fn drop_pickup_works_on_busy_connection() {
             use tokio::io::AsyncWriteExt;
             while !stop.load(Ordering::Relaxed) {
                 let mut body = Vec::new();
-                packets::MovePlayerPos { x: fx, y: fy, z: fz, on_ground: true, horizontal_collision: false }
-                    .encode_body(&mut body);
+                packets::MovePlayerPos {
+                    x: fx,
+                    y: fy,
+                    z: fz,
+                    on_ground: true,
+                    horizontal_collision: false,
+                }
+                .encode_body(&mut body);
                 let mut framed = Vec::new();
                 packets::encode_packet(packets::PLAY_MOVE_POS_C2S_ID, &body, &mut framed);
                 if wh.write_all(&framed).await.is_err() {
@@ -831,7 +1187,9 @@ async fn drop_pickup_works_on_busy_connection() {
             }
         })
     };
-    async fn read_half_frame(rh: &mut tokio::net::tcp::OwnedReadHalf) -> std::io::Result<(i32, Vec<u8>)> {
+    async fn read_half_frame(
+        rh: &mut tokio::net::tcp::OwnedReadHalf,
+    ) -> std::io::Result<(i32, Vec<u8>)> {
         use tokio::io::AsyncReadExt;
         let mut num = 0i32;
         let mut shift = 0u32;
@@ -873,7 +1231,14 @@ async fn drop_pickup_works_on_busy_connection() {
             }
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-                assert!(c.slots.iter().any(|sl| *sl == packets::Slot { count: 1, item_id: 55, potion: None }));
+                assert!(c.slots.iter().any(|sl| *sl
+                    == packets::Slot {
+                        components: Vec::new(),
+                        removed: Vec::new(),
+                        count: 1,
+                        item_id: 55,
+                        potion: None
+                    }));
                 saw_content = true;
             }
             other => panic!("unexpected packet {other:#04x} on busy connection"),
@@ -884,7 +1249,10 @@ async fn drop_pickup_works_on_busy_connection() {
     }
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = writer.await;
-    assert!(saw_take && saw_remove && saw_content, "pickup must happen on a busy connection");
+    assert!(
+        saw_take && saw_remove && saw_content,
+        "pickup must happen on a busy connection"
+    );
     drop(rh);
     drop(rx);
     let _ = std::fs::remove_dir_all(&dir);
@@ -942,16 +1310,30 @@ async fn two_connections_share_one_global_drop_physics_tick() {
     let (gx, gy, gz) = (spawn.0, spawn.1 - 1, spawn.2);
     send_pos_y(&mut a, fx, fy, fz).await;
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 21 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 21,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut a, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
     let mut drop_id = None;
     for _ in 0..8 {
-        let (id, payload) = read_frame_timeout(&mut a, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut a, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_SPAWN_ENTITY_S2C_ID {
-            drop_id = Some(packets::SpawnItemEntity::decode_body(&payload).unwrap().0.entity_id);
+            drop_id = Some(
+                packets::SpawnItemEntity::decode_body(&payload)
+                    .unwrap()
+                    .0
+                    .entity_id,
+            );
             break;
         }
     }
@@ -961,7 +1343,12 @@ async fn two_connections_share_one_global_drop_physics_tick() {
 
     // 300ms ≈ 6 次全局 tick：delay 应从 10 降到 ~4，但绝不能像双份 tick 那样归零。
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let delay = drops.items.lock().unwrap().get(drop_id).map(|e| e.pickup_delay);
+    let delay = drops
+        .items
+        .lock()
+        .unwrap()
+        .get(drop_id)
+        .map(|e| e.pickup_delay);
     assert!(
         matches!(delay, Some(1..=10)),
         "pickup_delay={delay:?} after 300ms: two connections must not accelerate physics"
@@ -1003,7 +1390,9 @@ async fn drag_then_place_uses_held_block() {
         .with_drops(Arc::clone(&drops));
     let addr = spawn_server(config).await;
     let mut s = login_and_join(addr, "Dragger", 2).await;
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
@@ -1012,17 +1401,34 @@ async fn drag_then_place_uses_held_block() {
     send_pos_y(&mut s, fx, fy, fz).await;
     // 挖草出土，站着等拾取（快捷栏优先 → 槽 37）。
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 11 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 11,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
     let mut saw_dirt_content = false;
     for _ in 0..60 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
             let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
-            if c.slots.get(37) == Some(&packets::Slot { count: 1, item_id: 55, potion: None }) {
+            if c.slots.get(37)
+                == Some(&packets::Slot {
+                    components: Vec::new(),
+                    removed: Vec::new(),
+                    count: 1,
+                    item_id: 55,
+                    potion: None,
+                })
+            {
                 saw_dirt_content = true;
                 break;
             }
@@ -1036,14 +1442,40 @@ async fn drag_then_place_uses_held_block() {
         mc_network::framing::write_packet(&mut s, packets::PLAY_CLICK_CONTAINER_C2S_ID, &frame)
             .await
             .unwrap();
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-        assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, "click must full-sync");
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(
+            id,
+            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+            "click must full-sync"
+        );
         let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
         if slot == 37 {
-            assert_eq!(c.carried, packets::Slot { count: 1, item_id: 55, potion: None }, "pickup must lift to cursor");
+            assert_eq!(
+                c.carried,
+                packets::Slot {
+                    components: Vec::new(),
+                    removed: Vec::new(),
+                    count: 1,
+                    item_id: 55,
+                    potion: None
+                },
+                "pickup must lift to cursor"
+            );
             assert_eq!(c.slots[37], packets::Slot::empty());
         } else {
-            assert_eq!(c.slots[40], packets::Slot { count: 1, item_id: 55, potion: None }, "drop must land in 40");
+            assert_eq!(
+                c.slots[40],
+                packets::Slot {
+                    components: Vec::new(),
+                    removed: Vec::new(),
+                    count: 1,
+                    item_id: 55,
+                    potion: None
+                },
+                "drop must land in 40"
+            );
             assert_eq!(c.carried, packets::Slot::empty());
         }
     }
@@ -1055,18 +1487,32 @@ async fn drag_then_place_uses_held_block() {
         .unwrap();
     let mut ubody = Vec::new();
     packets::UseItemOn {
-        hand: 0, x: gx, y: gy - 1, z: gz, face: 1,
-        cursor_x: 0.5, cursor_y: 1.0, cursor_z: 0.5,
-        inside_block: false, world_border_hit: false, sequence: 12,
+        hand: 0,
+        x: gx,
+        y: gy - 1,
+        z: gz,
+        face: 1,
+        cursor_x: 0.5,
+        cursor_y: 1.0,
+        cursor_z: 0.5,
+        inside_block: false,
+        world_border_hit: false,
+        sequence: 12,
     }
     .encode_body(&mut ubody);
     mc_network::framing::write_packet(&mut s, packets::PLAY_USE_ITEM_ON_C2S_ID, &ubody)
         .await
         .unwrap();
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_UPDATE_S2C_ID);
     assert_eq!(
-        packets::BlockUpdate::decode_body(&payload).unwrap().0.block_id, 10,
+        packets::BlockUpdate::decode_body(&payload)
+            .unwrap()
+            .0
+            .block_id,
+        10,
         "held dirt must place dirt, not fallback stone"
     );
     drop(rx);
@@ -1094,7 +1540,9 @@ async fn rejoin_syncs_selected_held_slot() {
         .with_drops(Arc::clone(&drops));
     let addr = spawn_server(config).await;
     let mut s = login_and_join(addr, "HeldSyncer", 2).await;
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     // 切到 3 格（C2S Short BE），随后断线；存盘带走 selected=3。
@@ -1110,10 +1558,18 @@ async fn rejoin_syncs_selected_held_slot() {
 
     // 同名重进：先 Content，再 S2C 0x6B（VarInt 3），客户端选中对齐服务端。
     let mut s = login_and_join(addr, "HeldSyncer", 2).await;
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_SET_HELD_SLOT_S2C_ID, "rejoin must sync selected slot");
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_SET_HELD_SLOT_S2C_ID,
+        "rejoin must sync selected slot"
+    );
     assert_eq!(read_varint(&payload).unwrap().0, 3);
     drop(s);
     drop(rx);
@@ -1139,7 +1595,9 @@ async fn empty_hand_places_nothing() {
         .with_drops(Arc::clone(&drops));
     let addr = spawn_server(config).await;
     let mut s = login_and_join(addr, "NoPlacer", 2).await;
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
@@ -1155,9 +1613,17 @@ async fn empty_hand_places_nothing() {
     // 空手必须只回 ack，绝不能落石头。
     let mut ubody = Vec::new();
     packets::UseItemOn {
-        hand: 0, x: gx, y: gy, z: gz, face: 1,
-        cursor_x: 0.5, cursor_y: 1.0, cursor_z: 0.5,
-        inside_block: false, world_border_hit: false, sequence: 77,
+        hand: 0,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        cursor_x: 0.5,
+        cursor_y: 1.0,
+        cursor_z: 0.5,
+        inside_block: false,
+        world_border_hit: false,
+        sequence: 77,
     }
     .encode_body(&mut ubody);
     mc_network::framing::write_packet(&mut s, packets::PLAY_USE_ITEM_ON_C2S_ID, &ubody)
@@ -1166,9 +1632,12 @@ async fn empty_hand_places_nothing() {
     // 只允许 ack（0x04，sequence=77）；绝不能出现 BlockUpdate（0x08）。
     let mut saw_ack = false;
     for _ in 0..40 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert_ne!(
-            id, packets::PLAY_BLOCK_UPDATE_S2C_ID,
+            id,
+            packets::PLAY_BLOCK_UPDATE_S2C_ID,
             "empty hand must not place any block"
         );
         if id == packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID {
@@ -1180,7 +1649,11 @@ async fn empty_hand_places_nothing() {
         }
     }
     assert!(saw_ack, "empty-hand use must still be acked");
-    assert_eq!(mutable.get(gx, gy + 1, gz), 0, "target above grass must stay air");
+    assert_eq!(
+        mutable.get(gx, gy + 1, gz),
+        0,
+        "target above grass must stay air"
+    );
     drop(rx);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1207,7 +1680,9 @@ async fn dig_far_from_spawn_still_spawns_drop() {
     let mut s = login_and_join(addr, "FarDig", 2).await;
 
     // Join  Content（背包），之后才能收到掉落相关包。
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     // 走到远离出生点的位置（x=600,z=700，距离 spawn ~370 格）。
@@ -1226,29 +1701,53 @@ async fn dig_far_from_spawn_still_spawns_drop() {
     }
 
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 21 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 21,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
     // 远距离移动会先触发跨视距批次（SetCenterChunk/UnloadChunk/ChunkData...），
     // 一直读到 BlockUpdate 为止。
     let u_payload = loop {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
             break payload;
         }
     };
     let (u, _) = packets::BlockUpdate::decode_body(&u_payload).unwrap();
-    assert_eq!((u.x, u.y, u.z, u.block_id), (gx, gy, gz, 0), "far dig must push BlockUpdate");
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    assert_eq!(
+        (u.x, u.y, u.z, u.block_id),
+        (gx, gy, gz, 0),
+        "far dig must push BlockUpdate"
+    );
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID);
     assert_eq!(read_varint(&payload).unwrap().0, 21);
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_SPAWN_ENTITY_S2C_ID, "far dig must still spawn a drop");
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_SPAWN_ENTITY_S2C_ID,
+        "far dig must still spawn a drop"
+    );
     let (spawned, _) = packets::SpawnItemEntity::decode_body(&payload).unwrap();
-    assert!((spawned.y - (gy as f64 + 0.5)).abs() < 1.5,
-        "drop must appear near the broken block, got y={}", spawned.y);
+    assert!(
+        (spawned.y - (gy as f64 + 0.5)).abs() < 1.5,
+        "drop must appear near the broken block, got y={}",
+        spawned.y
+    );
     drop(s);
     drop(rx);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1265,15 +1764,21 @@ async fn dig_underground_far_from_spawn_drops_near_the_hole() {
     let mutable = Arc::new(MutableWorld::new(DEFAULT_SEED));
     let cache = Arc::new(ChunkCache::new(DEFAULT_SEED, 64).with_mutable(Arc::clone(&mutable)));
     let drops = Arc::new(DropState::new(dir.clone(), DEFAULT_SEED));
-    let config = NetConfig::new(100, "underground-drop".into(), Arc::new(AtomicUsize::new(0)))
-        .with_play_events(tx)
-        .with_view_distance(2)
-        .with_chunk_cache(cache)
-        .with_mutable_world(Arc::clone(&mutable))
-        .with_drops(Arc::clone(&drops));
+    let config = NetConfig::new(
+        100,
+        "underground-drop".into(),
+        Arc::new(AtomicUsize::new(0)),
+    )
+    .with_play_events(tx)
+    .with_view_distance(2)
+    .with_chunk_cache(cache)
+    .with_mutable_world(Arc::clone(&mutable))
+    .with_drops(Arc::clone(&drops));
     let addr = spawn_server(config).await;
     let mut s = login_and_join(addr, "Miner", 2).await;
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     let world = WorldGen::new(DEFAULT_SEED);
@@ -1293,21 +1798,38 @@ async fn dig_underground_far_from_spawn_drops_near_the_hole() {
     }
 
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 31 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 31,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
     let _ = loop {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
             break payload;
         }
     };
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID);
-    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
-    assert_eq!(id, packets::PLAY_SPAWN_ENTITY_S2C_ID, "underground dig must spawn a drop");
+    let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(
+        id,
+        packets::PLAY_SPAWN_ENTITY_S2C_ID,
+        "underground dig must spawn a drop"
+    );
     let (spawned, _) = packets::SpawnItemEntity::decode_body(&payload).unwrap();
     let drop_id = spawned.entity_id;
 
@@ -1343,7 +1865,9 @@ async fn vanilla_style_walk_then_dig_far_spawns_drop() {
         .with_drops(Arc::clone(&drops));
     let addr = spawn_server(config).await;
     let mut s = login_and_join(addr, "Walker", 2).await;
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     let world = WorldGen::new(DEFAULT_SEED);
@@ -1369,14 +1893,25 @@ async fn vanilla_style_walk_then_dig_far_spawns_drop() {
 
     // 原版：START_DIG（进度动画）→ 若干移动包 → FINISH_DIG。
     let mut body = Vec::new();
-    packets::PlayerAction { status: 0, x: gx, y: gy, z: gz, face: 1, sequence: 40 }
-        .encode_body(&mut body);
-    mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+    packets::PlayerAction {
+        status: 0,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 40,
+    }
+    .encode_body(&mut body);
+    mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
+        .await
+        .unwrap();
     // START_DIG 的 ack 不应破坏方块（view move 包可能仍在流里，循环找 ack）。
     // 走远会触发大量跨区块补发（radius=2 时约 380 个包），循环找 ack。
     let mut saw_start_ack = false;
     for _ in 0..2000 {
-        let (id, _) = read_frame_timeout(&mut s, Duration::from_millis(100)).await.unwrap();
+        let (id, _) = read_frame_timeout(&mut s, Duration::from_millis(100))
+            .await
+            .unwrap();
         if id == packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID {
             saw_start_ack = true;
             break;
@@ -1388,19 +1923,38 @@ async fn vanilla_style_walk_then_dig_far_spawns_drop() {
     // 挖掘期间原版客户端继续发移动包。
     body.clear();
     packets::MovePlayerPos {
-        x: feet.0, y: feet.1, z: feet.2, on_ground: true, horizontal_collision: false,
-    }.encode_body(&mut body);
-    mc_network::framing::write_packet(&mut s, packets::PLAY_MOVE_POS_C2S_ID, &body).await.unwrap();
+        x: feet.0,
+        y: feet.1,
+        z: feet.2,
+        on_ground: true,
+        horizontal_collision: false,
+    }
+    .encode_body(&mut body);
+    mc_network::framing::write_packet(&mut s, packets::PLAY_MOVE_POS_C2S_ID, &body)
+        .await
+        .unwrap();
 
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 41 }
-        .encode_body(&mut body);
-    mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 41,
+    }
+    .encode_body(&mut body);
+    mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
+        .await
+        .unwrap();
 
     let mut saw_update = false;
     let mut saw_spawn = false;
     for _ in 0..200 {
-        let (id, _payload) = match read_frame_timeout(&mut s, Duration::from_millis(100)).await.ok() {
+        let (id, _payload) = match read_frame_timeout(&mut s, Duration::from_millis(100))
+            .await
+            .ok()
+        {
             Some(v) => v,
             None => continue,
         };
@@ -1412,7 +1966,10 @@ async fn vanilla_style_walk_then_dig_far_spawns_drop() {
             break;
         }
     }
-    assert!(saw_update, "vanilla-style far dig must break block (BlockUpdate)");
+    assert!(
+        saw_update,
+        "vanilla-style far dig must break block (BlockUpdate)"
+    );
     assert!(saw_spawn, "vanilla-style far dig must spawn a drop");
     drop(s);
     drop(rx);
@@ -1438,7 +1995,9 @@ async fn drop_recomputes_rest_y_when_support_is_dug() {
         .with_drops(Arc::clone(&drops));
     let addr = spawn_server(config).await;
     let mut s = login_and_join(addr, "Digger", 2).await;
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
@@ -1452,14 +2011,30 @@ async fn drop_recomputes_rest_y_when_support_is_dug() {
 
     // 挖草 → 掉落 dirt。
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 51 }
-        .encode_body(&mut body);
-    mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body).await.unwrap();
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 51,
+    }
+    .encode_body(&mut body);
+    mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
+        .await
+        .unwrap();
     let mut drop_id = None;
     for _ in 0..50 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_millis(100)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_millis(100))
+            .await
+            .unwrap();
         if id == packets::PLAY_SPAWN_ENTITY_S2C_ID {
-            drop_id = Some(packets::SpawnItemEntity::decode_body(&payload).unwrap().0.entity_id);
+            drop_id = Some(
+                packets::SpawnItemEntity::decode_body(&payload)
+                    .unwrap()
+                    .0
+                    .entity_id,
+            );
             break;
         }
     }
@@ -1471,7 +2046,12 @@ async fn drop_recomputes_rest_y_when_support_is_dug() {
     // 等掉落物落地。
     let mut landed = false;
     for _ in 0..100 {
-        let snap = drops.items.lock().unwrap().get(drop_id).map(|e| e.on_ground);
+        let snap = drops
+            .items
+            .lock()
+            .unwrap()
+            .get(drop_id)
+            .map(|e| e.on_ground);
         if snap == Some(true) {
             landed = true;
             break;
@@ -1479,9 +2059,18 @@ async fn drop_recomputes_rest_y_when_support_is_dug() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(landed, "drop must land before support is dug");
-    let old = drops.items.lock().unwrap().get(drop_id)
-        .map(|e| (e.rest_y, e.support)).unwrap();
-    assert_eq!(old.1, Some((gx, gy - 1, gz)), "support must be the dirt under the grass");
+    let old = drops
+        .items
+        .lock()
+        .unwrap()
+        .get(drop_id)
+        .map(|e| (e.rest_y, e.support))
+        .unwrap();
+    assert_eq!(
+        old.1,
+        Some((gx, gy - 1, gz)),
+        "support must be the dirt under the grass"
+    );
 
     // 挖掉支撑方块（泥土）。
     assert_eq!(mutable.get(gx, gy - 1, gz), mc_world::DIRT_BLOCK_ID);
@@ -1491,7 +2080,11 @@ async fn drop_recomputes_rest_y_when_support_is_dug() {
     let mut recomputed = None;
     for _ in 0..50 {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let snap = drops.items.lock().unwrap().get(drop_id)
+        let snap = drops
+            .items
+            .lock()
+            .unwrap()
+            .get(drop_id)
             .map(|e| (e.rest_y, e.on_ground));
         if snap.map(|(r, _)| r < old.0).unwrap_or(false) {
             recomputed = snap;
@@ -1499,7 +2092,11 @@ async fn drop_recomputes_rest_y_when_support_is_dug() {
         }
     }
     let (new_rest, on_ground) = recomputed.expect("rest_y must drop after support is dug");
-    assert_eq!(new_rest, (gy - 1) as f64, "new rest must be top of the next block down");
+    assert_eq!(
+        new_rest,
+        (gy - 1) as f64,
+        "new rest must be top of the next block down"
+    );
     assert!(!on_ground, "drop must resume falling after recompute");
     drop(s);
     drop(rx);
@@ -1529,33 +2126,55 @@ async fn drop_leaves_view_then_respawns_on_return() {
     let mut s = login_and_join(addr, "ViewReturn", 2).await;
 
     // Join 背包 Content 先消费掉。
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
     let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
     let (fx, fz) = (spawn.0 as f64 + 0.5, spawn.2 as f64 + 0.5);
     let (gx, gy, gz) = (spawn.0, spawn.1 - 1, spawn.2);
-    assert_eq!(mutable.get(gx, gy, gz), 9, "spawn footing must be grass_block(9)");
+    assert_eq!(
+        mutable.get(gx, gy, gz),
+        9,
+        "spawn footing must be grass_block(9)"
+    );
 
     // 挖草出土：服务端 last_pos 默认就是出生点，无需先发移动包。
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 61 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 61,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
 
     let mut drop_id = None;
     for _ in 0..16 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_SPAWN_ENTITY_S2C_ID {
-            drop_id = Some(packets::SpawnItemEntity::decode_body(&payload).unwrap().0.entity_id);
+            drop_id = Some(
+                packets::SpawnItemEntity::decode_body(&payload)
+                    .unwrap()
+                    .0
+                    .entity_id,
+            );
             break;
         }
     }
     let drop_id = drop_id.expect("dig must spawn a drop");
     // Spawn 之后紧跟 SetEntityData（send_spawn 在写完两包后才 mark_known）。
-    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+    let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
 
     let conn_id = match next_event(&rx).await {
@@ -1566,7 +2185,10 @@ async fn drop_leaves_view_then_respawns_on_return() {
     while !drops.is_known(conn_id, drop_id) && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(drops.is_known(conn_id, drop_id), "spawn must mark the drop known");
+    assert!(
+        drops.is_known(conn_id, drop_id),
+        "spawn must mark the drop known"
+    );
 
     // 先离开掉落物 4 格（同 chunk，不触发视距批次），避免 delay 到期后被拾取。
     send_pos_y(&mut s, fx + 4.0, 65.0, fz).await;
@@ -1575,7 +2197,9 @@ async fn drop_leaves_view_then_respawns_on_return() {
 
     let mut saw_remove = false;
     for _ in 0..300 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_REMOVE_ENTITIES_S2C_ID {
             let (r, _) = packets::RemoveEntities::decode_body(&payload).unwrap();
             if r.ids.contains(&drop_id) {
@@ -1584,17 +2208,28 @@ async fn drop_leaves_view_then_respawns_on_return() {
             }
         }
     }
-    assert!(saw_remove, "leaving view must send RemoveEntities for the drop");
-    assert!(!drops.is_known(conn_id, drop_id), "RemoveEntities must unmark known");
+    assert!(
+        saw_remove,
+        "leaving view must send RemoveEntities for the drop"
+    );
+    assert!(
+        !drops.is_known(conn_id, drop_id),
+        "RemoveEntities must unmark known"
+    );
 
     // 走回原处附近（仍在 chunk 23、距掉落物 4 格，保证不会被立刻拾取）。
     send_pos_y(&mut s, fx + 4.0, 65.0, fz).await;
     let mut saw_spawn = false;
     for _ in 0..300 {
-        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         if id == packets::PLAY_SPAWN_ENTITY_S2C_ID {
             let (sp, _) = packets::SpawnItemEntity::decode_body(&payload).unwrap();
-            assert_eq!(sp.entity_id, drop_id, "return must respawn the same drop entity");
+            assert_eq!(
+                sp.entity_id, drop_id,
+                "return must respawn the same drop entity"
+            );
             saw_spawn = true;
             break;
         }
@@ -1608,7 +2243,10 @@ async fn drop_leaves_view_then_respawns_on_return() {
     while !drops.is_known(conn_id, drop_id) && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(drops.is_known(conn_id, drop_id), "respawn must restore known");
+    assert!(
+        drops.is_known(conn_id, drop_id),
+        "respawn must restore known"
+    );
 
     drop(s);
     drop(rx);

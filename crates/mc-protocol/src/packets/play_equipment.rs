@@ -81,7 +81,10 @@ pub struct SetEquipment {
 impl SetEquipment {
     /// 单槽构造（换主手/穿脱单件落点用；空 Slot 表示卸下，照发不跳过）。
     pub fn single(entity_id: i32, slot: EquipmentSlot, item: Slot) -> Self {
-        Self { entity_id, entries: vec![(slot, item)] }
+        Self {
+            entity_id,
+            entries: vec![(slot, item)],
+        }
     }
 
     pub fn encode_body(&self, out: &mut Vec<u8>) {
@@ -153,7 +156,10 @@ mod tests {
         // data/777/packets.json：set_equipment=104；Pumpkin 生成表 SET_EQUIPMENT=104。
         assert_eq!(PLAY_SET_EQUIPMENT_S2C_ID, 104);
         assert_eq!(PLAY_SET_EQUIPMENT_S2C_ID, 0x68);
-        assert_eq!(mc_registry::packet_id_in("clientbound.play", "set_equipment"), Some(104));
+        assert_eq!(
+            mc_registry::packet_id_in("clientbound.play", "set_equipment"),
+            Some(104)
+        );
     }
 
     #[test]
@@ -179,7 +185,17 @@ mod tests {
     #[test]
     fn single_mainhand_body_is_byte_exact() {
         // entity=42(1B) + slot 0x00(末项清零) + Slot(count=1/item=55/add=0/rm=0，共 4B)，总 6B。
-        let v = SetEquipment::single(42, EquipmentSlot::MainHand, Slot { count: 1, item_id: 55, potion: None });
+        let v = SetEquipment::single(
+            42,
+            EquipmentSlot::MainHand,
+            Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: 55,
+                potion: None,
+            },
+        );
         let mut body = Vec::new();
         v.encode_body(&mut body);
         assert_eq!(body, vec![0x2A, 0x00, 0x01, 0x37, 0x00, 0x00]);
@@ -200,11 +216,26 @@ mod tests {
     #[test]
     fn armor_pair_uses_continuation_bit() {
         // Pumpkin 同例：chest(4)+legs(3)，首项置位 0x84，末项清零 0x03。
-        let chest = Slot { count: 1, item_id: 100, potion: None };
-        let legs = Slot { count: 1, item_id: 101, potion: None };
+        let chest = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 100,
+            potion: None,
+        };
+        let legs = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 101,
+            potion: None,
+        };
         let v = SetEquipment {
             entity_id: 42,
-            entries: vec![(EquipmentSlot::Chestplate, chest), (EquipmentSlot::Leggings, legs)],
+            entries: vec![
+                (EquipmentSlot::Chestplate, chest),
+                (EquipmentSlot::Leggings, legs),
+            ],
         };
         let mut body = Vec::new();
         v.encode_body(&mut body);
@@ -229,7 +260,13 @@ mod tests {
         let v = SetEquipment::single(
             9,
             EquipmentSlot::MainHand,
-            Slot { count: 1, item_id: 1271, potion: Some(0) },
+            Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: 1271,
+                potion: Some(0),
+            },
         );
         let mut body = Vec::new();
         v.encode_body(&mut body);
@@ -241,12 +278,25 @@ mod tests {
 
     #[test]
     fn rejects_unknown_slot_empty_and_truncation() {
-        let v = SetEquipment::single(42, EquipmentSlot::MainHand, Slot { count: 1, item_id: 55, potion: None });
+        let v = SetEquipment::single(
+            42,
+            EquipmentSlot::MainHand,
+            Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: 55,
+                potion: None,
+            },
+        );
         let mut body = Vec::new();
         v.encode_body(&mut body);
         // 逐字节截断全拒绝。
         for cut in 1..body.len() {
-            assert!(SetEquipment::decode_body(&body[..cut]).is_err(), "cut {cut}");
+            assert!(
+                SetEquipment::decode_body(&body[..cut]).is_err(),
+                "cut {cut}"
+            );
         }
         assert!(SetEquipment::decode_body(&[]).is_err());
         // 空数组（仅 entity，无槽字节）拒绝。
@@ -263,7 +313,14 @@ mod tests {
         let mut early_term = Vec::new();
         write_varint(42, &mut early_term);
         early_term.push(0x00);
-        Slot { count: 1, item_id: 55, potion: None }.encode_body(&mut early_term);
+        Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 55,
+            potion: None,
+        }
+        .encode_body(&mut early_term);
         early_term.push(0x05);
         Slot::empty().encode_body(&mut early_term);
         // 首项已终止，后面多余字节必须拒绝。
@@ -272,7 +329,14 @@ mod tests {
         let mut no_term = Vec::new();
         write_varint(42, &mut no_term);
         no_term.push(0x80);
-        Slot { count: 1, item_id: 55, potion: None }.encode_body(&mut no_term);
+        Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 55,
+            potion: None,
+        }
+        .encode_body(&mut no_term);
         assert!(SetEquipment::decode_body(&no_term).is_err());
         // 超长延续（9 项全置位）拒绝防 OOM。
         let mut long = Vec::new();

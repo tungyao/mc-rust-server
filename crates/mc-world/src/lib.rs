@@ -1,49 +1,51 @@
 //! mc-world: Chunk 存储 + 生成 + 存档，不依赖网络
 //! 对标 FerrumC world + SteelMC parity 思路
 pub mod blockitems; // P64：通用方块物品口径（同名即方块物品）
-pub mod crafting;
-pub mod stonecutting; // P67：切石机 351 配方（jar 直提，单物品输入）
-pub mod furnace; // P68：炉子全家（smelting/blasting/smoking/campfire，tag 展开）
-pub mod smithing; // P69：锻造（transform 12 + trim 18，tag 不展开运行时匹配）
 pub mod brewing; // P69：酿造 279（含 potion_contents 组分，服务端按槽跟踪类型）
-pub mod special; // P69：特殊合成（transmute/dye/imbue/banner/…，多重集 MVP 口径）
+pub mod crafting;
 pub mod crops;
 pub mod drops;
 pub mod fluid;
+pub mod furnace; // P68：炉子全家（smelting/blasting/smoking/campfire，tag 展开）
+pub mod inventory;
+pub mod inventory_components; // P100：通用组件保真扩展（StackWithComponents + 存档块 + 搬运 API）
+pub mod inventory_potion; // P77：背包组分扩展（与 inventory 同体的组分 helpers，拆分避预算）
+pub mod items;
 pub mod load;
-pub mod survival;
 pub mod mutable;
 pub mod save;
+pub mod smithing; // P69：锻造（transform 12 + trim 18，tag 不展开运行时匹配）
+pub mod special; // P69：特殊合成（transmute/dye/imbue/banner/…，多重集 MVP 口径）
+pub mod stonecutting; // P67：切石机 351 配方（jar 直提，单物品输入）
 pub mod store; // P36：redb 自有世界存储原型（不接入生产路径，不做 Anvil）
-pub mod worldgen;
-pub mod items;
-pub mod inventory;
-pub mod inventory_potion; // P77：背包组分扩展（与 inventory 同体的组分 helpers，拆分避预算）
+pub mod survival;
 pub mod tools;
 pub mod uuid_migration; // P51：玩家存档 username → 稳定 UUID 键迁移
 pub mod world_time; // P54 A6：全局时间/天气服务端状态
+pub mod worldgen;
 pub mod xp;
 
 pub use crops::{
     any_age_crop_of, crop_age, crop_age_of, crop_base_for_seed, crop_for_seed, crop_stage_id,
     plant_at, CropKind, CropSpec, CROPS,
 };
-pub use drops::{Drop, block_for_item, drops_for_block};
+pub use drops::{block_for_item, drops_for_block, Drop};
 pub use fluid::{
     is_water, swim_state, water_level, water_source_id, water_state_id, FlowRule, SwimState,
 };
-pub use survival::{SurvivalState, food_for_item};
-pub use items::{ItemEntities, ItemEntity};
 pub use inventory::PlayerInventory;
-pub use xp::{XpOrb, XpOrbEntities};
+pub use inventory_components::StackWithComponents;
+pub use items::{ItemEntities, ItemEntity};
 pub use mutable::{
-    MutableWorld, DEFAULT_PLACE_BLOCK_ID, EYE_HEIGHT, MAX_REACH, PLACEABLE_BLOCK_IDS,
-    WORLD_TOP_Y, chunk_of_block, is_placeable, is_replaceable, with_journal_actor,
+    chunk_of_block, is_placeable, is_replaceable, with_journal_actor, MutableWorld,
+    DEFAULT_PLACE_BLOCK_ID, EYE_HEIGHT, MAX_REACH, PLACEABLE_BLOCK_IDS, WORLD_TOP_Y,
 };
+pub use survival::{food_for_item, SurvivalState};
 pub use worldgen::{
     GeneratedChunk, GeneratorVersion, WorldGen, DEFAULT_SEED, MAX_SURFACE_Y, MIN_SURFACE_Y,
     SEA_LEVEL,
 };
+pub use xp::{XpOrb, XpOrbEntities};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionKind {
@@ -60,7 +62,10 @@ pub struct Chunk {
 
 impl Chunk {
     pub fn empty_flat(pos: mc_core::ChunkPos) -> Self {
-        Self { pos, sections: vec![SectionKind::Uniform(0); 24] }
+        Self {
+            pos,
+            sections: vec![SectionKind::Uniform(0); 24],
+        }
     }
 }
 
@@ -138,7 +143,8 @@ pub const AIR_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:air") 
 pub const STONE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:stone") as u16;
 /// `data/777/blocks.json` 的 `cobblestone.default_state_id=14`（P18 遗漏映射，
 /// 管理页默认发放即圆石，右键只 ack 造成客户端预测幽灵块；P28 补上）。
-pub const COBBLESTONE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:cobblestone") as u16;
+pub const COBBLESTONE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:cobblestone") as u16;
 pub const GRASS_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:grass_block") as u16;
 pub const DIRT_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:dirt") as u16;
 /// `Blocks.WATER.defaultBlockState()`（source，level=0）。
@@ -146,14 +152,17 @@ pub const WATER_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:wate
 pub const SAND_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:sand") as u16;
 /// `Blocks.OAK_LOG.defaultBlockState()`（axis=y）。
 pub const OAK_LOG_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:oak_log") as u16;
-pub const OAK_LEAVES_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:oak_leaves") as u16;
+pub const OAK_LEAVES_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:oak_leaves") as u16;
 /// `Blocks.OAK_SAPLING.defaultBlockState()`（stage=0）：`data/777/blocks.json` 的
 /// `oak_sapling.default_state_id=30`（P23 种植用；长成树/骨粉留后续）。
-pub const OAK_SAPLING_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:oak_sapling") as u16;
+pub const OAK_SAPLING_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:oak_sapling") as u16;
 /// P63 木板放置：`data/777/blocks.json` 的 `oak_planks.default_state_id=15`。
 /// 缺了它右键只 ack（P28 圆石同款幽灵块）：客户端预测放置连扣 4 个，
 /// 服务端没消费，等下次背包同步又全恢复——“用一个消失一个，最后又回来”。
-pub const OAK_PLANKS_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:oak_planks") as u16;
+pub const OAK_PLANKS_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:oak_planks") as u16;
 pub const COAL_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:coal_ore") as u16;
 pub const IRON_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:iron_ore") as u16;
 /// `Blocks.FARMLAND.defaultBlockState()`（干燥 moisture=0）：`data/777/blocks.json` 的
@@ -166,53 +175,73 @@ pub const FARMLAND_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:f
 /// 地表过渡材质。
 pub const GRAVEL_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:gravel") as u16;
 pub const SANDSTONE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:sandstone") as u16;
-pub const COARSE_DIRT_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:coarse_dirt") as u16;
+pub const COARSE_DIRT_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:coarse_dirt") as u16;
 pub const PODZOL_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:podzol") as u16;
 pub const CLAY_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:clay") as u16;
 pub const SNOW_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:snow_block") as u16;
 pub const ICE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:ice") as u16;
 /// 新矿种（y 高度带见 `worldgen::ores`）。
-pub const COPPER_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:copper_ore") as u16;
+pub const COPPER_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:copper_ore") as u16;
 pub const GOLD_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:gold_ore") as u16;
-pub const REDSTONE_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:redstone_ore") as u16;
-pub const DIAMOND_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:diamond_ore") as u16;
-pub const EMERALD_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:emerald_ore") as u16;
+pub const REDSTONE_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:redstone_ore") as u16;
+pub const DIAMOND_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:diamond_ore") as u16;
+pub const EMERALD_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:emerald_ore") as u16;
 pub const LAPIS_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:lapis_ore") as u16;
 // P45 v2：深层板岩与深板岩矿，同样按 `data/777/blocks.json` 查表（不写死数字）。
 pub const DEEPSLATE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate") as u16;
-pub const DEEPSLATE_COAL_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate_coal_ore") as u16;
-pub const DEEPSLATE_IRON_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate_iron_ore") as u16;
-pub const DEEPSLATE_COPPER_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate_copper_ore") as u16;
-pub const DEEPSLATE_GOLD_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate_gold_ore") as u16;
-pub const DEEPSLATE_REDSTONE_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate_redstone_ore") as u16;
-pub const DEEPSLATE_LAPIS_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate_lapis_ore") as u16;
-pub const DEEPSLATE_DIAMOND_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate_diamond_ore") as u16;
-pub const DEEPSLATE_EMERALD_ORE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:deepslate_emerald_ore") as u16;
+pub const DEEPSLATE_COAL_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:deepslate_coal_ore") as u16;
+pub const DEEPSLATE_IRON_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:deepslate_iron_ore") as u16;
+pub const DEEPSLATE_COPPER_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:deepslate_copper_ore") as u16;
+pub const DEEPSLATE_GOLD_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:deepslate_gold_ore") as u16;
+pub const DEEPSLATE_REDSTONE_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:deepslate_redstone_ore") as u16;
+pub const DEEPSLATE_LAPIS_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:deepslate_lapis_ore") as u16;
+pub const DEEPSLATE_DIAMOND_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:deepslate_diamond_ore") as u16;
+pub const DEEPSLATE_EMERALD_ORE_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:deepslate_emerald_ore") as u16;
 /// 草花 / 水下植被（均为非地形、非 MOTION_BLOCKING 装饰方块）。
-pub const SHORT_GRASS_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:short_grass") as u16;
-pub const TALL_GRASS_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:tall_grass") as u16;
+pub const SHORT_GRASS_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:short_grass") as u16;
+pub const TALL_GRASS_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:tall_grass") as u16;
 pub const FERN_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:fern") as u16;
 pub const DEAD_BUSH_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:dead_bush") as u16;
 pub const BUSH_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:bush") as u16;
 pub const DANDELION_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:dandelion") as u16;
 pub const POPPY_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:poppy") as u16;
-pub const CORNFLOWER_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:cornflower") as u16;
+pub const CORNFLOWER_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:cornflower") as u16;
 pub const SEAGRASS_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:seagrass") as u16;
-pub const TALL_SEAGRASS_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:tall_seagrass") as u16;
+pub const TALL_SEAGRASS_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:tall_seagrass") as u16;
 pub const KELP_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:kelp") as u16;
 pub const LILY_PAD_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:lily_pad") as u16;
 // ---------------------------------------------------------------------------
 // P46 v2：单 chunk 小遗迹与 block light 光源。全部编译期查真实 26.3 ID，
 // v1 基底不引用这些常量。
 // ---------------------------------------------------------------------------
-pub const STONE_BRICKS_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:stone_bricks") as u16;
+pub const STONE_BRICKS_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:stone_bricks") as u16;
 pub const CHISELED_STONE_BRICKS_BLOCK_ID: u16 =
     registry_id(mc_registry::BLOCKS, "minecraft:chiseled_stone_bricks") as u16;
 /// 亮度查表值来自 `data/777/full/blocks.json` 各 state 的 `luminance`。
 pub const TORCH_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:torch") as u16;
-pub const SOUL_TORCH_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:soul_torch") as u16;
+pub const SOUL_TORCH_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:soul_torch") as u16;
 pub const LANTERN_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:lantern") as u16;
-pub const SEA_LANTERN_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:sea_lantern") as u16;
+pub const SEA_LANTERN_BLOCK_ID: u16 =
+    registry_id(mc_registry::BLOCKS, "minecraft:sea_lantern") as u16;
 pub const GLOWSTONE_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:glowstone") as u16;
 pub const LAVA_BLOCK_ID: u16 = registry_id(mc_registry::BLOCKS, "minecraft:lava") as u16;
 /// P27 树叶 decay 判定半径（Chebyshev）：3 格内无橡木原木即失支撑。
@@ -347,7 +376,11 @@ pub fn chunk_network_bytes(chunk: &Chunk) -> Vec<u8> {
             SectionKind::Uniform(id) => {
                 // 均匀非空节：单值palette记该blockstate ID，fluid=0，非空气数4096。
                 mc_protocol::packets::encode_uniform_section_single(
-                    id as i32, mc_protocol::packets::PLAINS_BIOME_ID_777, 4096, 0, &mut out,
+                    id as i32,
+                    mc_protocol::packets::PLAINS_BIOME_ID_777,
+                    4096,
+                    0,
+                    &mut out,
                 );
             }
             SectionKind::Paletted | SectionKind::Direct => {
@@ -358,7 +391,9 @@ pub fn chunk_network_bytes(chunk: &Chunk) -> Vec<u8> {
                     states[dy as usize * 256..(dy as usize + 1) * 256].fill(id);
                 }
                 mc_protocol::packets::encode_block_section(
-                    &states, mc_protocol::packets::PLAINS_BIOME_ID_777, &mut out,
+                    &states,
+                    mc_protocol::packets::PLAINS_BIOME_ID_777,
+                    &mut out,
                 );
             }
         }
@@ -422,15 +457,25 @@ mod tests {
         assert_eq!(wheat_age(6866), None);
         assert_eq!(wheat_age(6875), None);
         assert_eq!(wheat_age(STONE_BLOCK_ID), None);
-        assert_eq!(wheat_stage_id(99), wheat_stage_id(WHEAT_MAX_AGE), "over-age clamps");
+        assert_eq!(
+            wheat_stage_id(99),
+            wheat_stage_id(WHEAT_MAX_AGE),
+            "over-age clamps"
+        );
     }
 
     #[test]
     fn p27_farmland_and_decay_consts_come_from_registry() {
         // P27 新增 ID 必须来自 codegen 查表（`data/777/*.json`），不许手写数字。
         assert_eq!(FARMLAND_BLOCK_ID, 6875, "farmland default_state_id (dry)");
-        assert_eq!(Some(FARMLAND_BLOCK_ID as u32), mc_registry::block_id("minecraft:farmland"));
-        assert_eq!(Some(FARMLAND_BLOCK_ID as u32), mc_registry::block_id("farmland"));
+        assert_eq!(
+            Some(FARMLAND_BLOCK_ID as u32),
+            mc_registry::block_id("minecraft:farmland")
+        );
+        assert_eq!(
+            Some(FARMLAND_BLOCK_ID as u32),
+            mc_registry::block_id("farmland")
+        );
         // 土壤集合：草/泥土（P22）+ 耕地（P27）。
         assert!(is_crop_soil(GRASS_BLOCK_ID));
         assert!(is_crop_soil(DIRT_BLOCK_ID));
@@ -440,7 +485,10 @@ mod tests {
         assert!(!is_crop_soil(WHEAT_CROP_BASE_ID));
         // decay 参数 sanity：半径取小（3 格，原版 distance 传播 7 格的简化，见 HANDOFF）。
         assert_eq!(LEAF_DECAY_RADIUS, 3);
-        assert!(LEAF_DECAY_TICKS >= 1, "decay delay must be a positive tick count");
+        assert!(
+            LEAF_DECAY_TICKS >= 1,
+            "decay delay must be a positive tick count"
+        );
     }
 
     /// P44：v2 新方块 ID 必须随 `data/777` codegen 漂移，禁止手写数字。
@@ -474,7 +522,11 @@ mod tests {
             ("minecraft:lily_pad", 10654, LILY_PAD_BLOCK_ID),
         ] {
             assert_eq!(id as u32, expected, "wrong blockstate ID for {name}");
-            assert_eq!(Some(id as u32), mc_registry::block_id(name), "registry drift for {name}");
+            assert_eq!(
+                Some(id as u32),
+                mc_registry::block_id(name),
+                "registry drift for {name}"
+            );
         }
     }
 
@@ -495,7 +547,11 @@ mod tests {
         let c = chunk_for(mc_core::ChunkPos(0, 0));
         assert_eq!(c.sections.len(), SECTION_COUNT);
         for (i, s) in c.sections.iter().enumerate().take(7) {
-            assert_eq!(*s, SectionKind::Uniform(STONE_BLOCK_ID), "section {i} stone");
+            assert_eq!(
+                *s,
+                SectionKind::Uniform(STONE_BLOCK_ID),
+                "section {i} stone"
+            );
         }
         assert_eq!(c.sections[7], SectionKind::Paletted, "48..63 stone+dirt");
         assert_eq!(c.sections[8], SectionKind::Paletted, "64..79 grass+air");
@@ -549,7 +605,10 @@ mod tests {
         assert_eq!(&s8[6..8], &[9, 0], "palette=[grass_block,air]");
         // 空气节（idx>=9）写 plains=41 的 biome palette，其余字节为0
         let air = &bytes[7 * 8 + 2 * 2058..];
-        assert!(air.chunks(8).all(|s| s == [0, 0, 0, 0, 0, 0, 0, 41]), "air sections keep plains biome id");
+        assert!(
+            air.chunks(8).all(|s| s == [0, 0, 0, 0, 0, 0, 0, 41]),
+            "air sections keep plains biome id"
+        );
     }
 
     #[test]
@@ -585,7 +644,10 @@ mod tests {
         for _ in 0..16 {
             assert_eq!(&l[off..off + 2], &[0x80, 0x10], "array length 2048");
             off += 2;
-            assert!(l[off..off + 2048].iter().all(|&b| b == 0xFF), "sky level 15");
+            assert!(
+                l[off..off + 2048].iter().all(|&b| b == 0xFF),
+                "sky level 15"
+            );
             off += 2048;
         }
         assert_eq!(off, l.len() - 1, "only block array count remains");
@@ -615,7 +677,10 @@ mod tests {
 
     #[test]
     fn view_chunks_edge_radii() {
-        assert_eq!(view_chunks(mc_core::ChunkPos(1, 2), 0), vec![mc_core::ChunkPos(1, 2)]);
+        assert_eq!(
+            view_chunks(mc_core::ChunkPos(1, 2), 0),
+            vec![mc_core::ChunkPos(1, 2)]
+        );
         assert!(view_chunks(mc_core::ChunkPos(0, 0), -1).is_empty());
         assert_eq!(view_chunks(mc_core::ChunkPos(0, 0), 1).len(), 9);
     }
@@ -629,7 +694,11 @@ mod tests {
         let c = sapling_oak_blocks(10, 70, -5);
         assert_eq!(a.len(), c.len());
         for (i, (((x, y, z), _), ((cx, cy, cz), _))) in a.iter().zip(c.iter()).enumerate() {
-            assert_eq!((cx - x, cy - y, cz - z), (10, 0, -5), "shape must translate rigidly {i}");
+            assert_eq!(
+                (cx - x, cy - y, cz - z),
+                (10, 0, -5),
+                "shape must translate rigidly {i}"
+            );
         }
         // trunk 4（sy..sy+3）+ leaves 53 = 57 格；trunk 在前。
         assert_eq!(a.len(), 57, "4 trunk + 53 leaves, see HANDOFF P26");
@@ -641,16 +710,23 @@ mod tests {
         }
         // 冠形贴 worldgen：top-2/top-1 去角 5x5（各 21），top 3x3（9），top+1 十字（5），
         // 减去与树干柱重叠的 3 格 = 53。
-        let leaves: Vec<_> = a.iter().filter(|(_, id)| *id == OAK_LEAVES_BLOCK_ID).collect();
+        let leaves: Vec<_> = a
+            .iter()
+            .filter(|(_, id)| *id == OAK_LEAVES_BLOCK_ID)
+            .collect();
         assert_eq!(leaves.len(), 53);
         // 去角层不含四角。
         for (dx, dz) in [(2, 2), (2, -2), (-2, 2), (-2, -2)] {
             assert!(
-                !leaves.iter().any(|((x, y, z), _)| (*x, *y, *z) == (dx, 71, dz)),
+                !leaves
+                    .iter()
+                    .any(|((x, y, z), _)| (*x, *y, *z) == (dx, 71, dz)),
                 "top-2 must drop corners"
             );
             assert!(
-                !leaves.iter().any(|((x, y, z), _)| (*x, *y, *z) == (dx, 72, dz)),
+                !leaves
+                    .iter()
+                    .any(|((x, y, z), _)| (*x, *y, *z) == (dx, 72, dz)),
                 "top-1 must drop corners"
             );
         }

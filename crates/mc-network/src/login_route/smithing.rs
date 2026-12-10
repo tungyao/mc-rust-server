@@ -37,23 +37,39 @@ fn current_result(
 /// 组锻造台全量同步包（0x12）：槽 0/1/2 三输入、槽 3 当前产物、4..=39 背包镜像。
 pub fn build_smithing_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
     let session = ds.smith_session(conn)?;
-    let (slots, carried, state) =
-        ds.with_inventory(conn, |inv| (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state()))?;
+    let (slots, carried, state) = ds.with_inventory(conn, |inv| {
+        (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state())
+    })?;
     let mut window_slots = vec![packets::Slot::empty(); 40];
-    for (i, opt) in [session.template, session.base, session.addition].into_iter().enumerate() {
+    for (i, opt) in [session.template, session.base, session.addition]
+        .into_iter()
+        .enumerate()
+    {
         window_slots[i] = match opt {
-            Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+            Some((id, count)) => packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: id,
+                count,
+                potion: None,
+            },
             None => packets::Slot::empty(),
         };
     }
     window_slots[smithing::RESULT_SLOT as usize] =
         match current_result(session.template, session.base, session.addition) {
-            Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+            Some((id, count)) => packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: id,
+                count,
+                potion: None,
+            },
             None => packets::Slot::empty(),
         };
     for w in smithing::INV_BEGIN..=smithing::INV_END {
         if let Some(p) = inv_slot(w) {
-            window_slots[w as usize] = slots[p as usize];
+            window_slots[w as usize] = slots[p as usize].clone();
         }
     }
     let mut body = Vec::new();
@@ -94,8 +110,14 @@ pub fn open_smithing_gui(
     ds.open_smith(conn, x, y, z);
     let content = build_smithing_content_body(ds, conn)?;
     Some([
-        QueuedPacket { id: packets::PLAY_OPEN_SCREEN_S2C_ID, body: build_open_screen_body(menu_id) },
-        QueuedPacket { id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body: content },
+        QueuedPacket {
+            id: packets::PLAY_OPEN_SCREEN_S2C_ID,
+            body: build_open_screen_body(menu_id),
+        },
+        QueuedPacket {
+            id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+            body: content,
+        },
     ])
 }
 
@@ -118,7 +140,11 @@ fn pickup_slot(slot: &mut Option<(i32, i32)>, cursor: &mut Option<(i32, i32)>, b
     } else if let Some((iid, ic)) = *slot {
         let take = (ic + 1) / 2;
         *cursor = Some((iid, take));
-        *slot = if ic > take { Some((iid, ic - take)) } else { None };
+        *slot = if ic > take {
+            Some((iid, ic - take))
+        } else {
+            None
+        };
     }
 }
 
@@ -132,8 +158,7 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
         match click.click_type {
             packets::CLICK_PICKUP => {
                 let took = ds.with_smith(conn, |s| {
-                    let (out_id, out_count) =
-                        current_result(s.template, s.base, s.addition)?;
+                    let (out_id, out_count) = current_result(s.template, s.base, s.addition)?;
                     for slot in [&mut s.template, &mut s.base, &mut s.addition] {
                         match slot {
                             Some((_, c)) if *c > 1 => *c -= 1,
@@ -143,7 +168,9 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                     }
                     Some((out_id, out_count))
                 });
-                let Some(Some((out_id, out_count))) = took else { return true };
+                let Some(Some((out_id, out_count))) = took else {
+                    return true;
+                };
                 if click.button == 1 {
                     ds.with_inventory(conn, |inv| {
                         let one = (out_id, 1);
@@ -169,8 +196,7 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
             }
             packets::CLICK_QUICK_MOVE => {
                 let took = ds.with_smith(conn, |s| {
-                    let (out_id, out_count) =
-                        current_result(s.template, s.base, s.addition)?;
+                    let (out_id, out_count) = current_result(s.template, s.base, s.addition)?;
                     for slot in [&mut s.template, &mut s.base, &mut s.addition] {
                         match slot {
                             Some((_, c)) if *c > 1 => *c -= 1,
@@ -286,13 +312,24 @@ mod tests {
     use std::path::PathBuf;
 
     fn state() -> DropState {
-        DropState::new(PathBuf::from(std::env::temp_dir().join(format!("mc-smith-ut-{}", std::process::id()))), 777)
+        DropState::new(
+            PathBuf::from(std::env::temp_dir().join(format!("mc-smith-ut-{}", std::process::id()))),
+            777,
+        )
     }
 
     #[test]
     fn window_slot_mapping_matches_smithing_menu() {
         assert_eq!(smithing::WINDOW_ID, 8);
-        assert_eq!((smithing::TEMPLATE_SLOT, smithing::BASE_SLOT, smithing::ADDITION_SLOT, smithing::RESULT_SLOT), (0, 1, 2, 3));
+        assert_eq!(
+            (
+                smithing::TEMPLATE_SLOT,
+                smithing::BASE_SLOT,
+                smithing::ADDITION_SLOT,
+                smithing::RESULT_SLOT
+            ),
+            (0, 1, 2, 3)
+        );
         assert_eq!(inv_slot(4), Some(9));
         assert_eq!(inv_slot(39), Some(44));
         assert_eq!(inv_slot(3), None);
@@ -304,7 +341,8 @@ mod tests {
         let conn = 9u64;
         ds.load_inventory(conn, "SmithUT");
         assert!(open_smithing_gui(&ds, conn, 0, 64, 0, packets::SMITHING_MENU_TYPE_ID).is_some());
-        let tpl = mc_registry::item_id("minecraft:netherite_upgrade_smithing_template").unwrap() as i32;
+        let tpl =
+            mc_registry::item_id("minecraft:netherite_upgrade_smithing_template").unwrap() as i32;
         let axe = mc_registry::item_id("minecraft:diamond_axe").unwrap() as i32;
         let ingot = mc_registry::item_id("minecraft:netherite_ingot").unwrap() as i32;
         let naxe = mc_registry::item_id("minecraft:netherite_axe").unwrap() as i32;
@@ -314,12 +352,28 @@ mod tests {
             inv.set_slot(11, Some((ingot, 4)));
         });
         let click = |slot, button, ty| packets::ContainerClick {
-            container_id: smithing::WINDOW_ID, state_id: 0, slot, button, click_type: ty,
+            container_id: smithing::WINDOW_ID,
+            state_id: 0,
+            slot,
+            button,
+            click_type: ty,
         };
         // 背包 SHIFT 依次进 template/base/addition。
-        assert!(apply_click(&ds, conn, &click(4, 0, packets::CLICK_QUICK_MOVE)));
-        assert!(apply_click(&ds, conn, &click(5, 0, packets::CLICK_QUICK_MOVE)));
-        assert!(apply_click(&ds, conn, &click(6, 0, packets::CLICK_QUICK_MOVE)));
+        assert!(apply_click(
+            &ds,
+            conn,
+            &click(4, 0, packets::CLICK_QUICK_MOVE)
+        ));
+        assert!(apply_click(
+            &ds,
+            conn,
+            &click(5, 0, packets::CLICK_QUICK_MOVE)
+        ));
+        assert!(apply_click(
+            &ds,
+            conn,
+            &click(6, 0, packets::CLICK_QUICK_MOVE)
+        ));
         let s = ds.smith_session(conn).unwrap();
         assert_eq!(s.template, Some((tpl, 2)));
         assert_eq!(s.base, Some((axe, 3)));
@@ -327,7 +381,10 @@ mod tests {
         // 拿结果：三输入各扣 1，光标拿下界合金斧。
         assert!(apply_click(&ds, conn, &click(3, 0, packets::CLICK_PICKUP)));
         let s = ds.smith_session(conn).unwrap();
-        assert_eq!((s.template, s.base, s.addition), (Some((tpl, 1)), Some((axe, 2)), Some((ingot, 3))));
+        assert_eq!(
+            (s.template, s.base, s.addition),
+            (Some((tpl, 1)), Some((axe, 2)), Some((ingot, 3)))
+        );
         let cursor = ds.with_inventory(conn, |inv| inv.cursor()).flatten();
         assert_eq!(cursor, Some((naxe, 1)));
         let _ = std::fs::remove_dir_all(ds.save_dir());

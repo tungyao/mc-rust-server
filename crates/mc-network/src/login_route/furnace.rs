@@ -48,29 +48,53 @@ fn sync_total(s: &mut FurnaceSession, prev_input: Option<i32>) {
 pub fn build_furnace_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
     let session = ds.furnace_session(conn)?;
     let (window, _) = F::window_menu(session.kind);
-    let (slots, carried, state) =
-        ds.with_inventory(conn, |inv| (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state()))?;
+    let (slots, carried, state) = ds.with_inventory(conn, |inv| {
+        (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state())
+    })?;
     let mut window_slots = vec![packets::Slot::empty(); 39];
     window_slots[F::INPUT_SLOT as usize] = match session.input {
-        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+        Some((id, count)) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: id,
+            count,
+            potion: None,
+        },
         None => packets::Slot::empty(),
     };
     window_slots[F::FUEL_SLOT as usize] = match session.fuel {
-        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+        Some((id, count)) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: id,
+            count,
+            potion: None,
+        },
         None => packets::Slot::empty(),
     };
     window_slots[F::RESULT_SLOT as usize] = match session.result {
-        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+        Some((id, count)) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: id,
+            count,
+            potion: None,
+        },
         None => packets::Slot::empty(),
     };
     for w in F::INV_BEGIN..=F::INV_END {
         if let Some(p) = inv_slot(w) {
-            window_slots[w as usize] = slots[p as usize];
+            window_slots[w as usize] = slots[p as usize].clone();
         }
     }
     let mut body = Vec::new();
-    packets::SetContainerContent { window_id: window, state_id: state, slots: window_slots, carried }
-        .encode_body(&mut body);
+    packets::SetContainerContent {
+        window_id: window,
+        state_id: state,
+        slots: window_slots,
+        carried,
+    }
+    .encode_body(&mut body);
     Some(body)
 }
 
@@ -78,8 +102,12 @@ pub fn build_furnace_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> 
 pub fn build_open_screen_body(kind: F::FurnaceKind) -> Vec<u8> {
     let (window, menu) = F::window_menu(kind);
     let mut body = Vec::new();
-    packets::OpenScreen { window_id: window, menu_type: menu, title: gui_title(kind).into() }
-        .encode_body(&mut body);
+    packets::OpenScreen {
+        window_id: window,
+        menu_type: menu,
+        title: gui_title(kind).into(),
+    }
+    .encode_body(&mut body);
     body
 }
 
@@ -98,8 +126,14 @@ pub fn open_furnace_gui(
     ds.open_furnace(conn, x, y, z, kind);
     let content = build_furnace_content_body(ds, conn)?;
     Some([
-        QueuedPacket { id: packets::PLAY_OPEN_SCREEN_S2C_ID, body: build_open_screen_body(kind) },
-        QueuedPacket { id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body: content },
+        QueuedPacket {
+            id: packets::PLAY_OPEN_SCREEN_S2C_ID,
+            body: build_open_screen_body(kind),
+        },
+        QueuedPacket {
+            id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+            body: content,
+        },
     ])
 }
 
@@ -107,7 +141,9 @@ pub fn open_furnace_gui(
 /// 经验在取餐时按 `xp_due.floor()` 一次发放（0x69 由调用方直写，复用 P31 通道）。
 pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -> (bool, i32) {
     let session = ds.furnace_session(conn);
-    let Some(session) = session else { return (false, 0) };
+    let Some(session) = session else {
+        return (false, 0);
+    };
     let (window, _) = F::window_menu(session.kind);
     if click.container_id != window {
         return (false, 0);
@@ -123,7 +159,9 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                     s.xp_due -= xp as f32;
                     Some((oid, oc, xp))
                 });
-                let Some(Some((oid, oc, xp))) = took else { return (true, 0) };
+                let Some(Some((oid, oc, xp))) = took else {
+                    return (true, 0);
+                };
                 if xp > 0 {
                     ds.with_inventory(conn, |inv| {
                         inv.add_experience(xp);
@@ -200,7 +238,11 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                         } else if let Some((iid, ic)) = input {
                             let take = (ic + 1) / 2;
                             cursor = Some((iid, take));
-                            input = if ic > take { Some((iid, ic - take)) } else { None };
+                            input = if ic > take {
+                                Some((iid, ic - take))
+                            } else {
+                                None
+                            };
                         }
                         s.input = input;
                         inv.set_cursor(cursor);
@@ -272,7 +314,11 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                         } else if let Some((fid, fc)) = fuel {
                             let take = (fc + 1) / 2;
                             cursor = Some((fid, take));
-                            fuel = if fc > take { Some((fid, fc - take)) } else { None };
+                            fuel = if fc > take {
+                                Some((fid, fc - take))
+                            } else {
+                                None
+                            };
                         }
                         s.fuel = fuel;
                         inv.set_cursor(cursor);
@@ -375,7 +421,9 @@ fn restore_result(ds: &DropState, conn: u64, item: i32, leftover: i32) {
 /// 营火右键结果：放料 / 取餐 / 空取（无物可取，调用方发刷新）/ 无操作（走通用路径）。
 pub enum CampAction {
     Placed,
-    Took { xp: i32 },
+    Took {
+        xp: i32,
+    },
     /// P70：空手取但格里没东西（被别人先拿走 / 本来就空）：
     /// 调用方回窗口 0 全量做显式刷新，不再落通用放置路径。
     Empty,
@@ -471,7 +519,12 @@ mod tests {
     use std::path::PathBuf;
 
     fn state() -> DropState {
-        DropState::new(PathBuf::from(std::env::temp_dir().join(format!("mc-furnace-ut-{}", std::process::id()))), 777)
+        DropState::new(
+            PathBuf::from(
+                std::env::temp_dir().join(format!("mc-furnace-ut-{}", std::process::id())),
+            ),
+            777,
+        )
     }
 
     fn iron() -> (i32, i32, i32) {
@@ -484,11 +537,23 @@ mod tests {
 
     #[test]
     fn window_slot_mapping_matches_furnace_menu() {
-        assert_eq!((F::WINDOW_FURNACE, F::WINDOW_BLAST, F::WINDOW_SMOKER), (3, 4, 5));
+        assert_eq!(
+            (F::WINDOW_FURNACE, F::WINDOW_BLAST, F::WINDOW_SMOKER),
+            (3, 4, 5)
+        );
         assert_eq!((F::INPUT_SLOT, F::FUEL_SLOT, F::RESULT_SLOT), (0, 1, 2));
-        assert_eq!(F::window_menu(F::FurnaceKind::Furnace), (3, packets::FURNACE_MENU_TYPE_ID));
-        assert_eq!(F::window_menu(F::FurnaceKind::Blast), (4, packets::BLAST_FURNACE_MENU_TYPE_ID));
-        assert_eq!(F::window_menu(F::FurnaceKind::Smoker), (5, packets::SMOKER_MENU_TYPE_ID));
+        assert_eq!(
+            F::window_menu(F::FurnaceKind::Furnace),
+            (3, packets::FURNACE_MENU_TYPE_ID)
+        );
+        assert_eq!(
+            F::window_menu(F::FurnaceKind::Blast),
+            (4, packets::BLAST_FURNACE_MENU_TYPE_ID)
+        );
+        assert_eq!(
+            F::window_menu(F::FurnaceKind::Smoker),
+            (5, packets::SMOKER_MENU_TYPE_ID)
+        );
         assert_eq!(packets::FURNACE_MENU_TYPE_ID, 14);
         assert_eq!(packets::BLAST_FURNACE_MENU_TYPE_ID, 10);
         assert_eq!(packets::SMOKER_MENU_TYPE_ID, 22);
@@ -534,7 +599,10 @@ mod tests {
         let (handled, xp) = apply_click(&ds, conn, &click);
         assert!(handled);
         assert_eq!(xp, 1);
-        assert_eq!(ds.with_inventory(conn, |inv| inv.cursor()), Some(Some((ingot, 2))));
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.cursor()),
+            Some(Some((ingot, 2)))
+        );
         assert!((ds.furnace_session(conn).unwrap().xp_due - 0.4).abs() < 1e-6);
     }
 
@@ -559,7 +627,10 @@ mod tests {
         };
         assert!(apply_click(&ds, conn, &click).0);
         assert_eq!(ds.furnace_session(conn).unwrap().fuel, None);
-        assert_eq!(ds.with_inventory(conn, |inv| inv.cursor()), Some(Some((stone, 3))));
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.cursor()),
+            Some(Some((stone, 3)))
+        );
     }
 
     #[test]
@@ -572,8 +643,14 @@ mod tests {
         ds.with_inventory(conn, |inv| {
             inv.set_slot(inv.selected_slot_index(), Some((beef, 4)));
         });
-        assert!(matches!(interact_campfire(&ds, conn, 0, 64, 0), CampAction::Placed));
-        assert_eq!(ds.campfire_session(conn).unwrap().slots[0], Some((beef, 1, 0)));
+        assert!(matches!(
+            interact_campfire(&ds, conn, 0, 64, 0),
+            CampAction::Placed
+        ));
+        assert_eq!(
+            ds.campfire_session(conn).unwrap().slots[0],
+            Some((beef, 1, 0))
+        );
         // 600 tick 烤好。
         for _ in 0..600 {
             ds.tick_furnaces();
@@ -590,7 +667,10 @@ mod tests {
             CampAction::Took { xp: _ } => {}
             _ => panic!("want take"),
         }
-        assert_eq!(ds.with_inventory(conn, |inv| inv.cursor()), Some(Some((cooked, 1))));
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.cursor()),
+            Some(Some((cooked, 1)))
+        );
         assert_eq!(ds.campfire_session(conn).unwrap().slots[0], None);
     }
 }

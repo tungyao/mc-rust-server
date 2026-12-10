@@ -72,13 +72,10 @@ pub fn snapshot_entries(drops: &DropState, conn: u64) -> Vec<(EquipmentSlot, Slo
 }
 
 /// 单槽视距扇出（`except` = 操作者本人；无对外实体 id 时零包返回 false）。
-pub fn broadcast_single(
-    hub: &BroadcastHub,
-    actor: u64,
-    slot: EquipmentSlot,
-    item: Slot,
-) -> bool {
-    let Some(state) = hub.player_state(actor) else { return false };
+pub fn broadcast_single(hub: &BroadcastHub, actor: u64, slot: EquipmentSlot, item: Slot) -> bool {
+    let Some(state) = hub.player_state(actor) else {
+        return false;
+    };
     let mut body = Vec::new();
     SetEquipment::single(state.entity_id, slot, item).encode_body(&mut body);
     let chunk = chunk_of_pos(state.pos);
@@ -88,7 +85,9 @@ pub fn broadcast_single(
 
 /// 换主手联动：当前选中槽快照即发（含空手清零），视距扇出。
 pub fn broadcast_held_change(hub: &BroadcastHub, drops: &DropState, actor: u64) -> bool {
-    let Some((slot, item)) = held_entry(drops, actor) else { return false };
+    let Some((slot, item)) = held_entry(drops, actor) else {
+        return false;
+    };
     broadcast_single(hub, actor, slot, item)
 }
 
@@ -107,7 +106,9 @@ pub fn broadcast_inv_change(
     if is_held {
         return broadcast_held_change(hub, drops, actor);
     }
-    let Some(slot) = inv_slot_to_equipment(inv_idx) else { return false };
+    let Some(slot) = inv_slot_to_equipment(inv_idx) else {
+        return false;
+    };
     let Some(item) = drops.with_inventory(actor, |inv| inv.protocol_slot(inv_idx)) else {
         return false;
     };
@@ -119,8 +120,12 @@ pub fn broadcast_inv_change(
 /// 2. 新人当前装备打成一个多项包，视距扇出给旧人（全空零包）。
 /// 无 drops/hub/对外实体时零包，不阻断 Join。
 pub fn send_join_equipment(hub: &BroadcastHub, drops: &DropState, newcomer: u64) {
-    let Some(new_state) = hub.player_state(newcomer) else { return };
-    let Some((new_pos, new_radius)) = hub.conn_pos(newcomer) else { return };
+    let Some(new_state) = hub.player_state(newcomer) else {
+        return;
+    };
+    let Some((new_pos, new_radius)) = hub.conn_pos(newcomer) else {
+        return;
+    };
     let new_chunk = chunk_of_pos(new_pos);
     // 1. 旧人 → 新人（视距内才补；每人一个多项包；全空跳过）。
     for (conn, state) in hub.player_states() {
@@ -136,7 +141,11 @@ pub fn send_join_equipment(hub: &BroadcastHub, drops: &DropState, newcomer: u64)
             continue;
         }
         let mut body = Vec::new();
-        SetEquipment { entity_id: state.entity_id, entries }.encode_body(&mut body);
+        SetEquipment {
+            entity_id: state.entity_id,
+            entries,
+        }
+        .encode_body(&mut body);
         hub.unicast(newcomer, packets::PLAY_SET_EQUIPMENT_S2C_ID, body);
     }
     // 2. 新人 → 旧人（视距扇出；全空零包）。
@@ -145,8 +154,17 @@ pub fn send_join_equipment(hub: &BroadcastHub, drops: &DropState, newcomer: u64)
         return;
     }
     let mut body = Vec::new();
-    SetEquipment { entity_id: new_state.entity_id, entries: new_entries }.encode_body(&mut body);
-    hub.broadcast(newcomer, new_chunk, packets::PLAY_SET_EQUIPMENT_S2C_ID, &body);
+    SetEquipment {
+        entity_id: new_state.entity_id,
+        entries: new_entries,
+    }
+    .encode_body(&mut body);
+    hub.broadcast(
+        newcomer,
+        new_chunk,
+        packets::PLAY_SET_EQUIPMENT_S2C_ID,
+        &body,
+    );
 }
 
 #[cfg(test)]
@@ -155,16 +173,23 @@ mod tests {
     use crate::PlayerEntityState;
 
     fn enable(hub: &BroadcastHub, conn: u64, id: i32, pos: (f64, f64, f64)) {
-        hub.enable_player(conn, PlayerEntityState {
-            entity_id: id,
-            uuid: id as u128,
-            pos,
-            yaw: 0.0,
-            pitch: 0.0,
-        });
+        hub.enable_player(
+            conn,
+            PlayerEntityState {
+                entity_id: id,
+                uuid: id as u128,
+                pos,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
     }
 
-    fn hub_pair() -> (BroadcastHub, crossbeam_channel::Receiver<crate::QueuedPacket>, crossbeam_channel::Receiver<crate::QueuedPacket>) {
+    fn hub_pair() -> (
+        BroadcastHub,
+        crossbeam_channel::Receiver<crate::QueuedPacket>,
+        crossbeam_channel::Receiver<crate::QueuedPacket>,
+    ) {
         let hub = BroadcastHub::new();
         let (atx, arx) = crossbeam_channel::unbounded();
         let (btx, brx) = crossbeam_channel::unbounded();
@@ -207,10 +232,27 @@ mod tests {
         // 主手单槽扇出：视者收到 0x68，操作者/远端收不到。
         let (ctx, crx) = crossbeam_channel::unbounded();
         hub.register(3, ctx, 2, (900.0, 64.0, 900.0));
-        let item = Slot { count: 1, item_id: 55, potion: None };
-        assert!(broadcast_single(&hub, 1, EquipmentSlot::MainHand, item));
-        assert!(arx.try_recv().is_err(), "operator must not receive own equipment");
-        assert!(crx.try_recv().is_err(), "far conn must not receive view equipment");
+        let item = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 55,
+            potion: None,
+        };
+        assert!(broadcast_single(
+            &hub,
+            1,
+            EquipmentSlot::MainHand,
+            item.clone()
+        ));
+        assert!(
+            arx.try_recv().is_err(),
+            "operator must not receive own equipment"
+        );
+        assert!(
+            crx.try_recv().is_err(),
+            "far conn must not receive view equipment"
+        );
         let pkt = brx.try_recv().unwrap();
         assert_eq!(pkt.id, packets::PLAY_SET_EQUIPMENT_S2C_ID);
         assert_eq!(pkt.id, 0x68);
@@ -252,14 +294,46 @@ mod tests {
         assert_eq!(used, pkt.body.len());
         assert_eq!(v.entity_id, 1_000_000_011);
         assert_eq!(v.entries.len(), 2);
-        assert!(v.entries.contains(&(EquipmentSlot::Chestplate, Slot { count: 1, item_id: 100, potion: None })));
-        assert!(v.entries.contains(&(EquipmentSlot::OffHand, Slot { count: 1, item_id: 101, potion: None })));
+        assert!(v.entries.contains(&(
+            EquipmentSlot::Chestplate,
+            Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: 100,
+                potion: None
+            }
+        )));
+        assert!(v.entries.contains(&(
+            EquipmentSlot::OffHand,
+            Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: 101,
+                potion: None
+            }
+        )));
         // 旧人收到新人主手包（单项）。
-        let pkt = arx.try_recv().expect("old viewer must receive newcomer equipment");
+        let pkt = arx
+            .try_recv()
+            .expect("old viewer must receive newcomer equipment");
         let (v, used) = SetEquipment::decode_body(&pkt.body).unwrap();
         assert_eq!(used, pkt.body.len());
         assert_eq!(v.entity_id, 1_000_000_012);
-        assert_eq!(v.entries, vec![(EquipmentSlot::MainHand, Slot { count: 3, item_id: 1, potion: None })]);
+        assert_eq!(
+            v.entries,
+            vec![(
+                EquipmentSlot::MainHand,
+                Slot {
+                    components: Vec::new(),
+                    removed: Vec::new(),
+                    count: 3,
+                    item_id: 1,
+                    potion: None
+                }
+            )]
+        );
     }
 
     #[test]
@@ -285,6 +359,9 @@ mod tests {
             inv.set_slot(6, Some((100, 1)));
         });
         send_join_equipment(&hub, &ds, 2);
-        assert!(brx.try_recv().is_err(), "out-of-view old equipment must not reach newcomer");
+        assert!(
+            brx.try_recv().is_err(),
+            "out-of-view old equipment must not reach newcomer"
+        );
     }
 }

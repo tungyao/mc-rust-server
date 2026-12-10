@@ -39,6 +39,10 @@ pub struct ItemEntity {
     pub count: i32,
     /// P77 背包/掉落组分（vanilla holder id；普通槽恒 None，逐字节不变）。
     pub potion: Option<u32>,
+    /// P100 通用组件（有序 added，不含朴素 potion；Spawn/Data 与拾取收回全程保真）。
+    pub components: Vec<mc_protocol::packets::ComponentEntry>,
+    /// P100 removed 类型表。
+    pub removed: Vec<i32>,
     pub pos: (f64, f64, f64),
     pub vel: (f64, f64, f64),
     pub age: u32,
@@ -53,6 +57,19 @@ pub struct ItemEntity {
     pub moved: bool,
 }
 
+impl ItemEntity {
+    /// 协议 Slot 快照（掉落 Data / 装备类下发共用；含 potion 与通用组件）。
+    pub fn to_slot(&self) -> mc_protocol::packets::Slot {
+        mc_protocol::packets::Slot {
+            components: self.components.clone(),
+            removed: self.removed.clone(),
+            count: self.count,
+            item_id: self.item_id,
+            potion: self.potion,
+        }
+    }
+}
+
 /// 由 entity id 派生确定性 UUID（高位混合，避免与其它实体重 UUID）。
 pub fn uuid_for_entity(id: i32) -> u128 {
     let hi = (id as u64).wrapping_mul(0x9e3779b97f4a7c15);
@@ -61,7 +78,10 @@ pub fn uuid_for_entity(id: i32) -> u128 {
 }
 
 fn chunk_of_pos(x: f64, z: f64) -> ChunkPos {
-    ChunkPos((x.floor() as i32).div_euclid(16), (z.floor() as i32).div_euclid(16))
+    ChunkPos(
+        (x.floor() as i32).div_euclid(16),
+        (z.floor() as i32).div_euclid(16),
+    )
 }
 
 fn dist(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
@@ -139,7 +159,41 @@ impl ItemEntities {
             z,
             rest_y,
             (hx, 0.25, hz),
-            PICKUP_DELAY_TICKS
+            PICKUP_DELAY_TICKS,
+        )
+    }
+
+    /// P100：带通用组件的生成（默认初速/延迟同 `spawn_with_potion`；仅全等组件可合并）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_components(
+        &mut self,
+        id: i32,
+        item_id: i32,
+        count: i32,
+        potion: Option<u32>,
+        components: Vec<mc_protocol::packets::ComponentEntry>,
+        removed: Vec<i32>,
+        x: f64,
+        y: f64,
+        z: f64,
+        rest_y: f64,
+    ) -> Result<Vec<i32>, &'static str> {
+        let h = (id as u64).wrapping_mul(0x9e3779b97f4a7c15);
+        let hx = ((h >> 16) as f64 % 200.0) / 1000.0 - 0.1;
+        let hz = ((h >> 32) as f64 % 200.0) / 1000.0 - 0.1;
+        self.spawn_with_velocity_and_components(
+            id,
+            item_id,
+            count,
+            potion,
+            components,
+            removed,
+            x,
+            y,
+            z,
+            rest_y,
+            (hx, 0.25, hz),
+            PICKUP_DELAY_TICKS,
         )
     }
 
@@ -161,7 +215,16 @@ impl ItemEntities {
         pickup_delay: u32,
     ) -> Result<Vec<i32>, &'static str> {
         self.spawn_with_velocity_and_potion(
-            id, item_id, count, None, x, y, z, rest_y, vel, pickup_delay,
+            id,
+            item_id,
+            count,
+            None,
+            x,
+            y,
+            z,
+            rest_y,
+            vel,
+            pickup_delay,
         )
     }
 
@@ -170,8 +233,41 @@ impl ItemEntities {
         &mut self,
         id: i32,
         item_id: i32,
+        count: i32,
+        potion: Option<u32>,
+        x: f64,
+        y: f64,
+        z: f64,
+        rest_y: f64,
+        vel: (f64, f64, f64),
+        pickup_delay: u32,
+    ) -> Result<Vec<i32>, &'static str> {
+        self.spawn_with_velocity_and_components(
+            id,
+            item_id,
+            count,
+            potion,
+            Vec::new(),
+            Vec::new(),
+            x,
+            y,
+            z,
+            rest_y,
+            vel,
+            pickup_delay,
+        )
+    }
+
+    /// P100：带通用组件 + 初速的生成（仅同 id + 同 potion + 同组件表可合并）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_with_velocity_and_components(
+        &mut self,
+        id: i32,
+        item_id: i32,
         mut count: i32,
         potion: Option<u32>,
+        components: Vec<mc_protocol::packets::ComponentEntry>,
+        removed: Vec<i32>,
         x: f64,
         y: f64,
         z: f64,
@@ -191,6 +287,8 @@ impl ItemEntities {
         } else {
             None
         };
+        let (want_components, want_removed) =
+            crate::inventory_components::sanitize_stack_components(want, components, removed);
         let mut touched = Vec::new();
         let chunk = chunk_of_pos(x, z);
         // 合并：同物品 + 同 holder + 同 chunk 半径 1 格内，未满栈的按顺序填。
@@ -200,6 +298,8 @@ impl ItemEntities {
             }
             if e.item_id == item_id
                 && e.potion == want
+                && e.components == want_components
+                && e.removed == want_removed
                 && e.chunk == chunk
                 && dist(e.pos, (x, y, z)) <= MERGE_RADIUS
                 && e.count < MAX_STACK
@@ -220,6 +320,8 @@ impl ItemEntities {
                 None
             };
             self.entities.push(ItemEntity {
+                components: want_components,
+                removed: want_removed,
                 id,
                 uuid: uuid_for_entity(id),
                 item_id,
@@ -298,16 +400,18 @@ impl ItemEntities {
     /// 支撑被挖空：解除静止，改用新的静息高度继续下落。
     /// `new_rest_y` 由调用方用世界查询算出（`MutableWorld::drop_rest_y`）。
     pub fn resume_fall(&mut self, id: i32, new_rest_y: f64) -> bool {
-        let Some(e) = self.entities.iter_mut().find(|e| e.id == id) else { return false };
+        let Some(e) = self.entities.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
         e.rest_y = new_rest_y;
         e.on_ground = false;
         e.moved = true;
         let sy = new_rest_y as i32 - 1;
         e.support = if sy >= MIN_Y {
             // 保留原支撑列的 x/z：掉落物的水平漂移不能改变“下方是哪一列”。
-            let (sx, _, sz) = e.support.unwrap_or_else(|| {
-                (e.pos.0.floor() as i32, sy, e.pos.2.floor() as i32)
-            });
+            let (sx, _, sz) = e
+                .support
+                .unwrap_or_else(|| (e.pos.0.floor() as i32, sy, e.pos.2.floor() as i32));
             Some((sx, sy, sz))
         } else {
             None
@@ -317,7 +421,10 @@ impl ItemEntities {
 
     /// 移除指定实体（拾取/despawn 发包后调用），返回被删实体。
     pub fn remove(&mut self, id: i32) -> Option<ItemEntity> {
-        self.entities.iter().position(|e| e.id == id).map(|i| self.entities.remove(i))
+        self.entities
+            .iter()
+            .position(|e| e.id == id)
+            .map(|i| self.entities.remove(i))
     }
 
     /// 可拾取查询：delay 到期且与玩家脚位置距离 <1.5 的实体 id。
@@ -457,13 +564,26 @@ mod tests {
         // P28.1 回归：手扔 40 拍延迟——15 拍（已过挖掘的 10 拍）站在实体上仍不可捡；
         // 放满 40 拍后在实体当前位置可捡。对应真机"没落地就进背包"。
         let mut es = ItemEntities::new();
-        es.spawn_with_velocity(2001, 55, 1, 0.5, 71.6, 0.5, 70.0, (0.0, 0.25, 0.06), THROWN_PICKUP_DELAY_TICKS)
-            .unwrap();
+        es.spawn_with_velocity(
+            2001,
+            55,
+            1,
+            0.5,
+            71.6,
+            0.5,
+            70.0,
+            (0.0, 0.25, 0.06),
+            THROWN_PICKUP_DELAY_TICKS,
+        )
+        .unwrap();
         for _ in 0..15 {
             es.tick();
         }
         let p = es.get(2001).unwrap().pos;
-        assert!(es.pickable(p).is_empty(), "thrown item must not be pickable at tick 15");
+        assert!(
+            es.pickable(p).is_empty(),
+            "thrown item must not be pickable at tick 15"
+        );
         for _ in 0..25 {
             es.tick();
         }
@@ -493,7 +613,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(es.get(1001).unwrap().count, 64);
-        assert_eq!(es.get(1001).unwrap().vel, before, "merge must not touch existing velocity");
+        assert_eq!(
+            es.get(1001).unwrap().vel,
+            before,
+            "merge must not touch existing velocity"
+        );
         assert_eq!(es.get(1002).unwrap().count, 6);
         assert_eq!(es.get(1002).unwrap().vel, (0.0, 0.25, 0.06));
         assert!(touched.contains(&1001) && touched.contains(&1002));
@@ -535,14 +659,27 @@ mod tests {
         assert!(landed, "drop must land before its support is dug");
         let e = es.get(1001).unwrap();
         let drifted_col = (e.pos.0.floor() as i32, e.pos.2.floor() as i32);
-        assert_ne!(drifted_col, (0, 0), "horizontal velocity must cross into a neighbouring column");
-        assert_eq!(e.support, original_support, "resting support stays on the original column");
+        assert_ne!(
+            drifted_col,
+            (0, 0),
+            "horizontal velocity must cross into a neighbouring column"
+        );
+        assert_eq!(
+            e.support, original_support,
+            "resting support stays on the original column"
+        );
 
         // 原列支撑被挖空 → resume_fall 只更新 y，x/z 必须仍是原列。
-        assert!(es.find_unsupported(|_| false).contains(&(1001, original_support.unwrap())));
+        assert!(es
+            .find_unsupported(|_| false)
+            .contains(&(1001, original_support.unwrap())));
         assert!(es.resume_fall(1001, 67.0));
         let e = es.get(1001).unwrap();
-        assert_eq!(e.support, Some((0, 66, 0)), "x/z must not follow the drifted column");
+        assert_eq!(
+            e.support,
+            Some((0, 66, 0)),
+            "x/z must not follow the drifted column"
+        );
         assert_eq!(e.rest_y, 67.0, "rest_y must follow the new support height");
         assert!(!e.on_ground, "support loss must resume falling");
     }
@@ -554,29 +691,143 @@ mod tests {
         let potion = crate::drops::ITEM_POTION;
         let mut es = ItemEntities::new();
         // water holder=0 x60 落子。
-        es.spawn_with_potion(1001, potion, 60, Some(0), 0.5, 70.0, 0.5, 69.0).unwrap();
+        es.spawn_with_potion(1001, potion, 60, Some(0), 0.5, 70.0, 0.5, 69.0)
+            .unwrap();
         // 同 holder +10 合并（64 上限，余 6 落新实体）。
-        let touched = es.spawn_with_potion(1002, potion, 10, Some(0), 0.5, 70.0, 0.5, 69.0).unwrap();
+        let touched = es
+            .spawn_with_potion(1002, potion, 10, Some(0), 0.5, 70.0, 0.5, 69.0)
+            .unwrap();
         assert_eq!(es.get(1001).unwrap().count, 64);
         assert_eq!(es.get(1001).unwrap().potion, Some(0));
         assert_eq!(es.get(1002).unwrap().count, 6);
         assert!(touched.contains(&1001) && touched.contains(&1002));
         // 不同 holder 不合并（另起槽）。
-        es.spawn_with_potion(1003, potion, 1, Some(3), 0.5, 70.0, 0.5, 69.0).unwrap();
+        es.spawn_with_potion(1003, potion, 1, Some(3), 0.5, 70.0, 0.5, 69.0)
+            .unwrap();
         assert_eq!(es.len(), 3);
         assert_eq!(es.get(1003).unwrap().potion, Some(3));
         // 发包带组分 53，holder 随包；普通石头无组分逐字节不变。
         let mut body = Vec::new();
-        ItemEntityData { entity_id: 1003, slot: mc_protocol::packets::Slot { count: 1, item_id: potion, potion: Some(3) } }.encode_body(&mut body);
+        ItemEntityData {
+            entity_id: 1003,
+            slot: mc_protocol::packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: potion,
+                potion: Some(3),
+            },
+        }
+        .encode_body(&mut body);
         let (back, _) = ItemEntityData::decode_body(&body).unwrap();
         assert_eq!(back.slot.potion, Some(3));
         let mut plain = Vec::new();
-        ItemEntityData { entity_id: 1004, slot: mc_protocol::packets::Slot { count: 1, item_id: 1, potion: None } }.encode_body(&mut plain);
+        ItemEntityData {
+            entity_id: 1004,
+            slot: mc_protocol::packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: 1,
+                potion: None,
+            },
+        }
+        .encode_body(&mut plain);
         let (pb, _) = ItemEntityData::decode_body(&plain).unwrap();
         assert_eq!(pb.slot.potion, None);
         // 非载体消毒：玻璃瓶即使给 holder 也存 None。
         let glass = mc_registry::item_id("minecraft:glass_bottle").unwrap() as i32;
-        es.spawn_with_potion(1004, glass, 1, Some(0), 0.5, 70.0, 0.5, 69.0).unwrap();
+        es.spawn_with_potion(1004, glass, 1, Some(0), 0.5, 70.0, 0.5, 69.0)
+            .unwrap();
         assert_eq!(es.get(1004).unwrap().potion, None);
+    }
+
+    /// P100：掉落带通用组件（damage/enchantments）Spawn/Data 保真，异组件不合并，
+    /// 拾取收回背包后协议槽仍带组件。
+    #[test]
+    fn p100_drop_components_merge_packet_and_pickup() {
+        use mc_protocol::packets::{ComponentEntry, ItemEntityData};
+        let mut es = ItemEntities::new();
+        let damaged = vec![
+            ComponentEntry::damage(37),
+            ComponentEntry::enchantments(vec![(3, 2)]),
+        ];
+        es.spawn_with_components(
+            2001,
+            55,
+            60,
+            None,
+            damaged.clone(),
+            Vec::new(),
+            0.5,
+            70.0,
+            0.5,
+            69.0,
+        )
+        .unwrap();
+        // 同组件合并到 64，余 6 落新实体并带同组件。
+        es.spawn_with_components(
+            2002,
+            55,
+            10,
+            None,
+            damaged.clone(),
+            Vec::new(),
+            0.5,
+            70.0,
+            0.5,
+            69.0,
+        )
+        .unwrap();
+        assert_eq!(es.get(2001).unwrap().count, 64);
+        assert_eq!(es.get(2002).unwrap().count, 6);
+        assert_eq!(es.get(2002).unwrap().components, damaged);
+        // 异 damage 不合并。
+        es.spawn_with_components(
+            2003,
+            55,
+            1,
+            None,
+            vec![ComponentEntry::damage(1)],
+            Vec::new(),
+            0.5,
+            70.0,
+            0.5,
+            69.0,
+        )
+        .unwrap();
+        assert_eq!(es.len(), 3);
+        // Data 包保真：组帧解码后 damage/enchantments 仍在。
+        let e = es.get(2002).unwrap();
+        let mut body = Vec::new();
+        ItemEntityData {
+            entity_id: e.id,
+            slot: e.to_slot(),
+        }
+        .encode_body(&mut body);
+        let (back, _) = ItemEntityData::decode_body(&body).unwrap();
+        assert_eq!(back.slot.damage(), Some(37));
+        assert_eq!(back.slot.enchantments(), Some(vec![(3, 2)]));
+        assert_eq!(back.slot.components, damaged);
+        // 拾取收回：背包 add_item_with_components 保真且后续 protocol 槽带组件。
+        let picked = es.remove(2002).unwrap();
+        let mut inv = crate::PlayerInventory::new();
+        assert_eq!(
+            inv.add_item_with_components(
+                picked.item_id,
+                picked.count,
+                picked.potion,
+                &picked.components,
+                &picked.removed
+            ),
+            0
+        );
+        let slot = inv
+            .to_protocol_slots()
+            .into_iter()
+            .find(|s| s.item_id == 55)
+            .unwrap();
+        assert_eq!(slot.damage(), Some(37));
+        assert_eq!(slot.count, 6);
     }
 }

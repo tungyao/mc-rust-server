@@ -18,6 +18,7 @@ pub mod play_block;
 pub mod play_chat;
 pub mod play_chunk;
 pub mod play_commands;
+pub mod play_components;
 pub mod play_effects;
 pub mod play_entity;
 pub mod play_equipment;
@@ -94,6 +95,7 @@ pub use play_block::*;
 pub use play_chat::*;
 pub use play_chunk::*;
 pub use play_commands::*;
+pub use play_components::*;
 pub use play_effects::*;
 pub use play_entity::*;
 pub use play_equipment::*;
@@ -112,75 +114,311 @@ mod registry_id_tests {
     #[test]
     fn packet_id_constants_match_generated_table() {
         let cases: &[(i32, &str, &str)] = &[
-            (super::HANDSHAKE_PACKET_ID, "serverbound.handshake", "intention"),
+            (
+                super::HANDSHAKE_PACKET_ID,
+                "serverbound.handshake",
+                "intention",
+            ),
             (super::LOGIN_START_PACKET_ID, "serverbound.login", "hello"),
-            (super::LOGIN_SUCCESS_PACKET_ID, "clientbound.login", "login_finished"),
-            (super::LOGIN_ACKNOWLEDGED_PACKET_ID, "serverbound.login", "login_acknowledged"),
-            (super::SET_COMPRESSION_PACKET_ID, "clientbound.login", "login_compression"),
-            (super::ENCRYPTION_REQUEST_PACKET_ID, "clientbound.login", "hello"),
-            (super::ENCRYPTION_RESPONSE_PACKET_ID, "serverbound.login", "key"),
-            (super::STATUS_REQUEST_PACKET_ID, "serverbound.status", "status_request"),
-            (super::STATUS_RESPONSE_PACKET_ID, "clientbound.status", "status_response"),
+            (
+                super::LOGIN_SUCCESS_PACKET_ID,
+                "clientbound.login",
+                "login_finished",
+            ),
+            (
+                super::LOGIN_ACKNOWLEDGED_PACKET_ID,
+                "serverbound.login",
+                "login_acknowledged",
+            ),
+            (
+                super::SET_COMPRESSION_PACKET_ID,
+                "clientbound.login",
+                "login_compression",
+            ),
+            (
+                super::ENCRYPTION_REQUEST_PACKET_ID,
+                "clientbound.login",
+                "hello",
+            ),
+            (
+                super::ENCRYPTION_RESPONSE_PACKET_ID,
+                "serverbound.login",
+                "key",
+            ),
+            (
+                super::STATUS_REQUEST_PACKET_ID,
+                "serverbound.status",
+                "status_request",
+            ),
+            (
+                super::STATUS_RESPONSE_PACKET_ID,
+                "clientbound.status",
+                "status_response",
+            ),
             (super::PING_PACKET_ID, "serverbound.status", "ping_request"),
             (super::PONG_PACKET_ID, "clientbound.status", "pong_response"),
-            (super::CONFIG_FINISH_S2C_ID, "clientbound.config", "finish_configuration"),
-            (super::CONFIG_FINISH_ACK_C2S_ID, "serverbound.config", "finish_configuration"),
-            (super::CONFIG_REGISTRY_DATA_S2C_ID, "clientbound.config", "registry_data"),
-            (super::CONFIG_KNOWN_PACKS_S2C_ID, "clientbound.config", "select_known_packs"),
-            (super::CONFIG_KNOWN_PACKS_C2S_ID, "serverbound.config", "select_known_packs"),
-            (super::CONFIG_UPDATE_TAGS_S2C_ID, "clientbound.config", "update_tags"),
-            (super::PLAY_PLAYER_ACTION_C2S_ID, "serverbound.play", "player_action"),
-            (super::PLAY_USE_ITEM_ON_C2S_ID, "serverbound.play", "use_item_on"),
+            (
+                super::CONFIG_FINISH_S2C_ID,
+                "clientbound.config",
+                "finish_configuration",
+            ),
+            (
+                super::CONFIG_FINISH_ACK_C2S_ID,
+                "serverbound.config",
+                "finish_configuration",
+            ),
+            (
+                super::CONFIG_REGISTRY_DATA_S2C_ID,
+                "clientbound.config",
+                "registry_data",
+            ),
+            (
+                super::CONFIG_KNOWN_PACKS_S2C_ID,
+                "clientbound.config",
+                "select_known_packs",
+            ),
+            (
+                super::CONFIG_KNOWN_PACKS_C2S_ID,
+                "serverbound.config",
+                "select_known_packs",
+            ),
+            (
+                super::CONFIG_UPDATE_TAGS_S2C_ID,
+                "clientbound.config",
+                "update_tags",
+            ),
+            (
+                super::PLAY_PLAYER_ACTION_C2S_ID,
+                "serverbound.play",
+                "player_action",
+            ),
+            (
+                super::PLAY_USE_ITEM_ON_C2S_ID,
+                "serverbound.play",
+                "use_item_on",
+            ),
             (super::PLAY_USE_ITEM_C2S_ID, "serverbound.play", "use_item"),
             (super::PLAY_PUNCH_C2S_ID, "serverbound.play", "punch"),
-            (super::PLAY_CLICK_CONTAINER_C2S_ID, "serverbound.play", "container_click"),
-            (super::PLAY_SET_HELD_ITEM_C2S_ID, "serverbound.play", "set_carried_item"),
-            (super::PLAY_SET_CREATIVE_SLOT_C2S_ID, "serverbound.play", "set_creative_mode_slot"),
-            (super::PLAY_BLOCK_UPDATE_S2C_ID, "clientbound.play", "block_update"),
-            (super::PLAY_BLOCK_CHANGED_ACK_S2C_ID, "clientbound.play", "block_changed_ack"),
-            (super::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID, "clientbound.play", "section_blocks_update"),
-            (super::PLAY_SET_CENTER_CHUNK_ID, "clientbound.play", "set_chunk_cache_center"),
-            (super::PLAY_CHUNK_DATA_ID, "clientbound.play", "level_chunk_with_light"),
-            (super::PLAY_UNLOAD_CHUNK_ID, "clientbound.play", "forget_level_chunk"),
-            (super::PLAY_CHUNK_BATCH_START_ID, "clientbound.play", "chunk_batch_start"),
-            (super::PLAY_CHUNK_BATCH_FINISHED_ID, "clientbound.play", "chunk_batch_finished"),
+            (
+                super::PLAY_CLICK_CONTAINER_C2S_ID,
+                "serverbound.play",
+                "container_click",
+            ),
+            (
+                super::PLAY_SET_HELD_ITEM_C2S_ID,
+                "serverbound.play",
+                "set_carried_item",
+            ),
+            (
+                super::PLAY_SET_CREATIVE_SLOT_C2S_ID,
+                "serverbound.play",
+                "set_creative_mode_slot",
+            ),
+            (
+                super::PLAY_BLOCK_UPDATE_S2C_ID,
+                "clientbound.play",
+                "block_update",
+            ),
+            (
+                super::PLAY_BLOCK_CHANGED_ACK_S2C_ID,
+                "clientbound.play",
+                "block_changed_ack",
+            ),
+            (
+                super::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID,
+                "clientbound.play",
+                "section_blocks_update",
+            ),
+            (
+                super::PLAY_SET_CENTER_CHUNK_ID,
+                "clientbound.play",
+                "set_chunk_cache_center",
+            ),
+            (
+                super::PLAY_CHUNK_DATA_ID,
+                "clientbound.play",
+                "level_chunk_with_light",
+            ),
+            (
+                super::PLAY_UNLOAD_CHUNK_ID,
+                "clientbound.play",
+                "forget_level_chunk",
+            ),
+            (
+                super::PLAY_CHUNK_BATCH_START_ID,
+                "clientbound.play",
+                "chunk_batch_start",
+            ),
+            (
+                super::PLAY_CHUNK_BATCH_FINISHED_ID,
+                "clientbound.play",
+                "chunk_batch_finished",
+            ),
             (super::PLAY_GAME_EVENT_ID, "clientbound.play", "game_event"),
-            (super::PLAY_SPAWN_ENTITY_S2C_ID, "clientbound.play", "add_entity"),
-            (super::PLAY_SET_ENTITY_DATA_S2C_ID, "clientbound.play", "set_entity_data"),
-            (super::PLAY_REMOVE_ENTITIES_S2C_ID, "clientbound.play", "remove_entities"),
-            (super::PLAY_ENTITY_POSITION_SYNC_S2C_ID, "clientbound.play", "entity_position_sync"),
-            (super::PLAY_UPDATE_ENTITY_POS_S2C_ID, "clientbound.play", "move_entity_pos"),
-            (super::PLAY_PICKUP_ITEM_S2C_ID, "clientbound.play", "take_item_entity"),
-            (super::PLAY_SET_CONTAINER_CONTENT_S2C_ID, "clientbound.play", "container_set_content"),
-            (super::PLAY_SET_CONTAINER_SLOT_S2C_ID, "clientbound.play", "container_set_slot"),
-            (super::PLAY_SYSTEM_CHAT_S2C_ID, "clientbound.play", "system_chat"),
+            (
+                super::PLAY_SPAWN_ENTITY_S2C_ID,
+                "clientbound.play",
+                "add_entity",
+            ),
+            (
+                super::PLAY_SET_ENTITY_DATA_S2C_ID,
+                "clientbound.play",
+                "set_entity_data",
+            ),
+            (
+                super::PLAY_REMOVE_ENTITIES_S2C_ID,
+                "clientbound.play",
+                "remove_entities",
+            ),
+            (
+                super::PLAY_ENTITY_POSITION_SYNC_S2C_ID,
+                "clientbound.play",
+                "entity_position_sync",
+            ),
+            (
+                super::PLAY_UPDATE_ENTITY_POS_S2C_ID,
+                "clientbound.play",
+                "move_entity_pos",
+            ),
+            (
+                super::PLAY_PICKUP_ITEM_S2C_ID,
+                "clientbound.play",
+                "take_item_entity",
+            ),
+            (
+                super::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                "clientbound.play",
+                "container_set_content",
+            ),
+            (
+                super::PLAY_SET_CONTAINER_SLOT_S2C_ID,
+                "clientbound.play",
+                "container_set_slot",
+            ),
+            (
+                super::PLAY_SYSTEM_CHAT_S2C_ID,
+                "clientbound.play",
+                "system_chat",
+            ),
             (super::PLAY_TAB_LIST_S2C_ID, "clientbound.play", "tab_list"),
-            (super::PLAY_SET_PLAYER_TEAM_S2C_ID, "clientbound.play", "set_player_team"),
-            (super::PLAY_PLAYER_INFO_UPDATE_S2C_ID, "clientbound.play", "player_info_update"),
-            (super::PLAY_PLAYER_INFO_REMOVE_S2C_ID, "clientbound.play", "player_info_remove"),
-            (super::PLAY_PLAYER_ABILITIES_S2C_ID, "clientbound.play", "player_abilities"),
-            (super::PLAY_RECIPE_BOOK_ADD_S2C_ID, "clientbound.play", "recipe_book_add"),
-            (super::PLAY_RECIPE_BOOK_REMOVE_S2C_ID, "clientbound.play", "recipe_book_remove"),
-            (super::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, "clientbound.play", "recipe_book_settings"),
-            (super::PLAY_UPDATE_RECIPES_S2C_ID, "clientbound.play", "update_recipes"),
-            (super::PLAY_SET_OBJECTIVE_S2C_ID, "clientbound.play", "set_objective"),
-            (super::PLAY_SET_SCORE_S2C_ID, "clientbound.play", "set_score"),
-            (super::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID, "clientbound.play", "set_display_objective"),
-            (super::PLAY_AWARD_STATS_S2C_ID, "clientbound.play", "award_stats"),
+            (
+                super::PLAY_SET_PLAYER_TEAM_S2C_ID,
+                "clientbound.play",
+                "set_player_team",
+            ),
+            (
+                super::PLAY_PLAYER_INFO_UPDATE_S2C_ID,
+                "clientbound.play",
+                "player_info_update",
+            ),
+            (
+                super::PLAY_PLAYER_INFO_REMOVE_S2C_ID,
+                "clientbound.play",
+                "player_info_remove",
+            ),
+            (
+                super::PLAY_PLAYER_ABILITIES_S2C_ID,
+                "clientbound.play",
+                "player_abilities",
+            ),
+            (
+                super::PLAY_RECIPE_BOOK_ADD_S2C_ID,
+                "clientbound.play",
+                "recipe_book_add",
+            ),
+            (
+                super::PLAY_RECIPE_BOOK_REMOVE_S2C_ID,
+                "clientbound.play",
+                "recipe_book_remove",
+            ),
+            (
+                super::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID,
+                "clientbound.play",
+                "recipe_book_settings",
+            ),
+            (
+                super::PLAY_UPDATE_RECIPES_S2C_ID,
+                "clientbound.play",
+                "update_recipes",
+            ),
+            (
+                super::PLAY_SET_OBJECTIVE_S2C_ID,
+                "clientbound.play",
+                "set_objective",
+            ),
+            (
+                super::PLAY_SET_SCORE_S2C_ID,
+                "clientbound.play",
+                "set_score",
+            ),
+            (
+                super::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID,
+                "clientbound.play",
+                "set_display_objective",
+            ),
+            (
+                super::PLAY_AWARD_STATS_S2C_ID,
+                "clientbound.play",
+                "award_stats",
+            ),
             (super::PLAY_COMMANDS_S2C_ID, "clientbound.play", "commands"),
             (super::PLAY_SOUND_EFFECT_S2C_ID, "clientbound.play", "sound"),
-            (super::PLAY_LEVEL_EVENT_S2C_ID, "clientbound.play", "level_event"),
-            (super::PLAY_LEVEL_PARTICLES_S2C_ID, "clientbound.play", "level_particles"),
-            (super::PLAY_SET_EQUIPMENT_S2C_ID, "clientbound.play", "set_equipment"),
+            (
+                super::PLAY_LEVEL_EVENT_S2C_ID,
+                "clientbound.play",
+                "level_event",
+            ),
+            (
+                super::PLAY_LEVEL_PARTICLES_S2C_ID,
+                "clientbound.play",
+                "level_particles",
+            ),
+            (
+                super::PLAY_SET_EQUIPMENT_S2C_ID,
+                "clientbound.play",
+                "set_equipment",
+            ),
             (super::PLAY_LOGIN_PLAY_ID, "clientbound.play", "login"),
-            (super::PLAY_PLAYER_POSITION_SYNC_ID, "clientbound.play", "player_position"),
-            (super::PLAY_KEEPALIVE_S2C_ID, "clientbound.play", "keep_alive"),
-            (super::PLAY_KEEPALIVE_C2S_ID, "serverbound.play", "keep_alive"),
-            (super::PLAY_MOVE_POS_C2S_ID, "serverbound.play", "move_player_pos"),
-            (super::PLAY_MOVE_POSROT_C2S_ID, "serverbound.play", "move_player_pos_rot"),
-            (super::PLAY_MOVE_ROT_C2S_ID, "serverbound.play", "move_player_rot"),
-            (super::PLAY_MOVE_FLAGS_C2S_ID, "serverbound.play", "move_player_status_only"),
-            (super::PLAY_SET_HEALTH_S2C_ID, "clientbound.play", "set_health"),
+            (
+                super::PLAY_PLAYER_POSITION_SYNC_ID,
+                "clientbound.play",
+                "player_position",
+            ),
+            (
+                super::PLAY_KEEPALIVE_S2C_ID,
+                "clientbound.play",
+                "keep_alive",
+            ),
+            (
+                super::PLAY_KEEPALIVE_C2S_ID,
+                "serverbound.play",
+                "keep_alive",
+            ),
+            (
+                super::PLAY_MOVE_POS_C2S_ID,
+                "serverbound.play",
+                "move_player_pos",
+            ),
+            (
+                super::PLAY_MOVE_POSROT_C2S_ID,
+                "serverbound.play",
+                "move_player_pos_rot",
+            ),
+            (
+                super::PLAY_MOVE_ROT_C2S_ID,
+                "serverbound.play",
+                "move_player_rot",
+            ),
+            (
+                super::PLAY_MOVE_FLAGS_C2S_ID,
+                "serverbound.play",
+                "move_player_status_only",
+            ),
+            (
+                super::PLAY_SET_HEALTH_S2C_ID,
+                "clientbound.play",
+                "set_health",
+            ),
         ];
         for &(constant, state, name) in cases {
             assert_eq!(

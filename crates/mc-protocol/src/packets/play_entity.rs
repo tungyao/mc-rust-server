@@ -15,9 +15,7 @@
 //! P18 范围：掉落看得见（Spawn+Metadata）、下落同步（0x23 Teleport）、拾取动画（0x7F
 //! 可选但实现）、背包同步（Content/Slot）。窗口整理（ClickContainer 解析）留后续。
 
-use crate::packets::codec::{
-    encode_packet, read_bool, read_f32_be, read_f64_be, write_bool, write_f32_be, write_f64_be,
-};
+use crate::packets::codec::{encode_packet, read_bool, read_f32_be, read_f64_be, write_bool, write_f32_be, write_f64_be};
 use crate::{read_varint, write_varint, ProtocolError};
 
 // 以下包 ID 全部编译期从 `mc-registry` 由 data/777/packets.json 生成的 PACKETS 表派生。
@@ -137,117 +135,64 @@ fn write_uuid(v: u128, out: &mut Vec<u8>) {
 
 // ---------------------------------------------------------------------------
 // Slot（背包/实体元数据）：空，或无 component 的普通物品，或带
-// potion_contents 组分的药水瓶（B返工真值路线）。
-// 线格式（jar 26.3 `ItemStack$1` + `DataComponentPatch$3` + `PotionContents`
-// STREAM_CODEC 反编译真值，见 HANDOFF §5.62）：count VarInt；count<=0 时结束；
-// 否则 item_id VarInt + add数 VarInt + remove数 VarInt；add 条目逐个为
-// 组分类型 VarInt + 载荷（无长度前缀，组分 codec 自定界）。
-// potion_contents（`DataComponents` clinit 注册顺序第 53 个，网络 id 53）：
-// 载荷 = potion是否在位 u8 + 在位时 holder VarInt（`minecraft:potion` 注册表
-// `PotionIds` 顺序：water=0 … infested=45）+ customColor是否在位 u8（本服永 0）
+// potion_contents 组分的药水瓶（B返工真值路线）。P100 起扩展为有序组件 patch：
+// `potion` 朴素条目（53）+ `components` 其余 added 条目（保序）+ `removed` 移除表。
+// 通用 codec 与 122 条注册表在 `play_components`（双源见该文件头注）。
+// 线格式（jar 26.3 `ItemStack$1` + `DataComponentPatch` STREAM_CODEC）：count VarInt；
+// count<=0 时结束；否则 item_id VarInt + add数 VarInt + remove数 VarInt；
+// add 条目逐个为组分类型 VarInt + 载荷（无长度前缀，组分 codec 自定界）。
+// potion_contents（注册序第 53 个）：载荷 = potion是否在位 u8 + 在位时 holder VarInt
+// （`PotionIds` 顺序：water=0 … infested=45）+ customColor是否在位 u8（本服永 0）
 // + customEffects 个数 VarInt（本服永 0）+ customName是否在位 u8（本服永 0）。
-// 解码：(0,0) 为无组分旧包（兼容）；(1,0)+53+本服形状载荷为新包；其它非零组合
-// 仍报错（载荷非自定界，跳不过，报错不断流错位，沿用旧口径）。
-// `potion` 字段语义：`minecraft:potion` holder id（非本服 POTIONS 下标，
-// 映射见 `mc_world::brewing::{potion_holder_id,potion_index_from_holder}`）。
+// 可信解码：(0,0) 无组分、53 朴素形与双源确认组件接受，其余整包拒绝（无长度前缀
+// 跳不过，报错不断流错位，沿用旧口径）；P100 起 remove≠0 与多条 added 合法接受。
+// `potion` 字段语义不变：`minecraft:potion` holder id（非 POTIONS 下标，映射见
+// `mc_world::brewing::{potion_holder_id,potion_index_from_holder}`）。
+// 编码序：`components` 按序在前，朴素 potion 条目（若 `potion`=Some 且 components
+// 无 53 条目）在其后合成追加；纯 potion/纯无组分时与 P74 逐字节一致（金标准在单测）。
 // ---------------------------------------------------------------------------
 
-/// potion_contents 组分的线格式类型号（jar 真值：
-/// `DataComponents.<clinit>` 注册顺序 CUSTOM_DATA=0 … POTION_CONTENTS=53，
-/// `DataComponentType.STREAM_CODEC` 即该注册表 VarInt id，见 HANDOFF §5.62）。
-pub const POTION_CONTENTS_COMPONENT: i32 = 53;
+use super::play_components::ComponentEntry;
+pub use super::play_components::angle_byte;
+pub use super::play_components::POTION_CONTENTS_COMPONENT;
 
-/// 普通物品栈；药水瓶可带 `potion` 类型（`None` = 无组分）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 普通物品栈；药水瓶可带 `potion` 类型（`None` = 无组分），其余组件在 `components`（有序、不含朴素 53）。
+#[derive(Debug, Clone, PartialEq)]
 pub struct Slot {
     pub count: i32,
     pub item_id: i32,
-    /// `minecraft:potion` holder id（`Some` 时按 potion_contents 组分发包）。
+    /// `minecraft:potion` holder id（`Some` 时按 potion_contents 组分发包，朴素载荷）。
     pub potion: Option<u32>,
+    /// 其余 added 组件（保序；非朴素 53 载荷只能经 delimited 入口以 Raw(53) 在此出现）。
+    pub components: Vec<ComponentEntry>,
+    /// removed 组件类型号（patch 语义：删除该类型、回原型默认）。
+    pub removed: Vec<i32>,
 }
 
 impl Slot {
     pub fn empty() -> Self {
-        Self { count: 0, item_id: 0, potion: None }
+        Self {
+            count: 0,
+            item_id: 0,
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new(),
+        }
+    }
+
+    /// 无组分 plain 构造（旧调用方糖）：`potion=None`、组件空。
+    pub fn plain(count: i32, item_id: i32) -> Self {
+        Self {
+            count,
+            item_id,
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.count <= 0
-    }
-
-    pub fn encode_body(&self, out: &mut Vec<u8>) {
-        write_varint(self.count, out);
-        if self.count <= 0 {
-            return;
-        }
-        write_varint(self.item_id, out);
-        match self.potion {
-            None => {
-                write_varint(0, out);
-                write_varint(0, out);
-            }
-            Some(holder) => {
-                // add=1/remove=0 + 组分 53 + 载荷（本服只发朴素类型）。
-                write_varint(1, out);
-                write_varint(0, out);
-                write_varint(POTION_CONTENTS_COMPONENT, out);
-                out.push(1); // potion 在位
-                write_varint(holder as i32, out);
-                out.push(0); // 无 customColor
-                write_varint(0, out); // customEffects 空
-                out.push(0); // 无 customName
-            }
-        }
-    }
-
-    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
-        let mut off = 0;
-        let (count, n) = read_varint(&buf[off..])?;
-        off += n;
-        if count <= 0 {
-            return Ok((Self::empty(), off));
-        }
-        let (item_id, n) = read_varint(&buf[off..])?;
-        off += n;
-        let (add, n) = read_varint(&buf[off..])?;
-        off += n;
-        let (remove, n) = read_varint(&buf[off..])?;
-        off += n;
-        if add == 0 && remove == 0 {
-            return Ok((Self { count, item_id, potion: None }, off));
-        }
-        if add == 1 && remove == 0 {
-            let (comp, n) = read_varint(&buf[off..])?;
-            off += n;
-            if comp != POTION_CONTENTS_COMPONENT {
-                return Err(ProtocolError::UnexpectedEof);
-            }
-            // 只接受本服发送的朴素形状（见 encode_body），其它直接报错。
-            if buf.len() < off + 1 || buf[off] != 1 {
-                return Err(ProtocolError::UnexpectedEof);
-            }
-            off += 1;
-            let (holder, n) = read_varint(&buf[off..])?;
-            off += n;
-            if holder < 0 {
-                return Err(ProtocolError::UnexpectedEof);
-            }
-            if buf.len() < off + 1 || buf[off] != 0 {
-                return Err(ProtocolError::UnexpectedEof);
-            }
-            off += 1;
-            let (neff, n) = read_varint(&buf[off..])?;
-            off += n;
-            if neff != 0 {
-                return Err(ProtocolError::UnexpectedEof);
-            }
-            if buf.len() < off + 1 || buf[off] != 0 {
-                return Err(ProtocolError::UnexpectedEof);
-            }
-            off += 1;
-            return Ok((Self { count, item_id, potion: Some(holder as u32) }, off));
-        }
-        Err(ProtocolError::UnexpectedEof)
     }
 }
 
@@ -261,77 +206,6 @@ pub struct LpVec3 {
     pub x: f64,
     pub y: f64,
     pub z: f64,
-}
-
-impl LpVec3 {
-    pub fn zero() -> Self {
-        Self { x: 0.0, y: 0.0, z: 0.0 }
-    }
-
-    const MAX_Q: f64 = 32766.0;
-
-    fn pack(v: f64) -> u64 {
-        ((v * 0.5 + 0.5) * Self::MAX_Q).round() as u64
-    }
-
-    fn unpack(v: u64) -> f64 {
-        ((v & 32767) as f64).min(Self::MAX_Q) * 2.0 / Self::MAX_Q - 1.0
-    }
-
-    pub fn encode_body(&self, out: &mut Vec<u8>) {
-        let m = self.x.abs().max(self.y.abs()).max(self.z.abs());
-        if !m.is_finite() || m < 1.0 / Self::MAX_Q {
-            out.push(0);
-            return;
-        }
-        let scale = m.ceil() as u64;
-        let need_cont = (scale & 0x3) != scale;
-        let packed_scale = if need_cont { (scale & 0x3) | 0x04 } else { scale };
-        let px = Self::pack(self.x / scale as f64) << 3;
-        let py = Self::pack(self.y / scale as f64) << 18;
-        let pz = Self::pack(self.z / scale as f64) << 33;
-        let packed = pz | py | px | packed_scale;
-        out.push(packed as u8);
-        out.push((packed >> 8) as u8);
-        out.extend_from_slice(&((packed >> 16) as u32).to_be_bytes());
-        if need_cont {
-            write_varint((scale >> 2) as i32, out);
-        }
-    }
-
-    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
-        if buf.is_empty() {
-            return Err(ProtocolError::UnexpectedEof);
-        }
-        if buf[0] == 0 {
-            return Ok((Self::zero(), 1));
-        }
-        if buf.len() < 6 {
-            return Err(ProtocolError::UnexpectedEof);
-        }
-        let b1 = buf[0] as u64;
-        let b2 = buf[1] as u64;
-        let mut w = [0u8; 4];
-        w.copy_from_slice(&buf[2..6]);
-        let hi = u32::from_be_bytes(w) as u64;
-        let packed = (hi << 16) | (b2 << 8) | b1;
-        let mut scale = b1 & 0x03;
-        let mut off = 6;
-        if (b1 & 0x04) != 0 {
-            let (extra, n) = read_varint(&buf[off..])?;
-            off += n;
-            scale |= (extra as u64) << 2;
-        }
-        let s = scale as f64;
-        Ok((
-            Self {
-                x: Self::unpack(packed >> 3) * s,
-                y: Self::unpack(packed >> 18) * s,
-                z: Self::unpack(packed >> 33) * s,
-            },
-            off,
-        ))
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -396,7 +270,20 @@ impl SpawnItemEntity {
         if data != 0 {
             return Err(ProtocolError::UnexpectedEof);
         }
-        Ok((Self { entity_id, uuid, x, y, z, vel, pitch, yaw, head_yaw }, off))
+        Ok((
+            Self {
+                entity_id,
+                uuid,
+                x,
+                y,
+                z,
+                vel,
+                pitch,
+                yaw,
+                head_yaw,
+            },
+            off,
+        ))
     }
 }
 
@@ -470,7 +357,20 @@ impl SpawnExperienceOrb {
         if data != 0 {
             return Err(ProtocolError::UnexpectedEof);
         }
-        Ok((Self { entity_id, uuid, x, y, z, vel, pitch, yaw, head_yaw }, off))
+        Ok((
+            Self {
+                entity_id,
+                uuid,
+                x,
+                y,
+                z,
+                vel,
+                pitch,
+                yaw,
+                head_yaw,
+            },
+            off,
+        ))
     }
 }
 
@@ -547,7 +447,20 @@ impl SpawnPlayerEntity {
         if data != 0 {
             return Err(ProtocolError::UnexpectedEof);
         }
-        Ok((Self { entity_id, uuid, x, y, z, vel, pitch, yaw, head_yaw }, off))
+        Ok((
+            Self {
+                entity_id,
+                uuid,
+                x,
+                y,
+                z,
+                vel,
+                pitch,
+                yaw,
+                head_yaw,
+            },
+            off,
+        ))
     }
 }
 
@@ -557,20 +470,12 @@ pub fn encode_spawn_player_packet(v: &SpawnPlayerEntity, out: &mut Vec<u8>) {
     encode_packet(PLAY_SPAWN_ENTITY_S2C_ID, &body, out);
 }
 
-/// 角度（度）→ Angle（1/256 圈，单字节）。minecraft.wiki Data types#Angle。
-pub fn angle_byte(degrees: f32) -> u8 {
-    if !degrees.is_finite() {
-        return 0;
-    }
-    ((degrees.rem_euclid(360.0) / 360.0) * 256.0).round() as u8
-}
-
 // ---------------------------------------------------------------------------
 // Set Entity Data：entity_id + [index 8 u8, type 7 varint, Slot] + 0xFF。
 // ---------------------------------------------------------------------------
 
 /// 掉落物物品栈元数据（S2C 0x65，index 8 / type Slot(7)）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ItemEntityData {
     pub entity_id: i32,
     pub slot: Slot,
@@ -755,7 +660,18 @@ impl TeleportEntitySync {
         off += n;
         let (on_ground, n) = read_bool(&buf[off..])?;
         off += n;
-        Ok((Self { entity_id, x, y, z, yaw, pitch, on_ground }, off))
+        Ok((
+            Self {
+                entity_id,
+                x,
+                y,
+                z,
+                yaw,
+                pitch,
+                on_ground,
+            },
+            off,
+        ))
     }
 }
 
@@ -809,7 +725,16 @@ impl UpdateEntityPos {
         off += n;
         let (dz, n) = read_short_be(&buf[off..])?;
         off += n;
-        Ok((Self { entity_id, on_ground: props & 1 != 0, dx, dy, dz }, off))
+        Ok((
+            Self {
+                entity_id,
+                on_ground: props & 1 != 0,
+                dx,
+                dy,
+                dz,
+            },
+            off,
+        ))
     }
 }
 
@@ -872,7 +797,18 @@ impl UpdateEntityPosRot {
         }
         let (yaw, pitch) = (buf[off], buf[off + 1]);
         off += 2;
-        Ok((Self { entity_id, on_ground: props & 1 != 0, dx, dy, dz, yaw, pitch }, off))
+        Ok((
+            Self {
+                entity_id,
+                on_ground: props & 1 != 0,
+                dx,
+                dy,
+                dz,
+                yaw,
+                pitch,
+            },
+            off,
+        ))
     }
 }
 
@@ -1036,9 +972,7 @@ impl OpenScreen {
         }
         off += 1;
         match crate::packets::nbt::read_nbt_payload(crate::packets::nbt::TAG_STRING, &buf[off..]) {
-            Ok((crate::packets::nbt::NbtTag::String(title), n)) => {
-                Ok((Self { window_id, menu_type, title }, off + n))
-            }
+            Ok((crate::packets::nbt::NbtTag::String(title), n)) => Ok((Self { window_id, menu_type, title }, off + n)),
             _ => Err(ProtocolError::UnexpectedEof),
         }
     }
@@ -1055,7 +989,7 @@ pub fn encode_open_screen_packet(v: &OpenScreen, out: &mut Vec<u8>) {
 // ---------------------------------------------------------------------------
 
 /// 全量背包（S2C 0x12，window 0，46 槽 + 手持空）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SetContainerContent {
     pub window_id: i32,
     pub state_id: i32,
@@ -1104,7 +1038,7 @@ pub fn encode_set_container_content_packet(v: &SetContainerContent, out: &mut Ve
 }
 
 /// 单槽背包（S2C 0x14，window 0）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SetContainerSlot {
     pub window_id: i32,
     pub state_id: i32,
@@ -1321,7 +1255,16 @@ pub fn decode_container_click(buf: &[u8]) -> Result<(ContainerClick, usize), Pro
         skip_hashed_stack(buf, &mut off)?;
     }
     skip_hashed_stack(buf, &mut off)?;
-    Ok((ContainerClick { container_id, state_id, slot, button, click_type: click_type as u8 }, off))
+    Ok((
+        ContainerClick {
+            container_id,
+            state_id,
+            slot,
+            button,
+            click_type: click_type as u8,
+        },
+        off,
+    ))
 }
 
 #[cfg(test)]
@@ -1366,10 +1309,7 @@ mod tests {
         pkt.encode_body(&mut body);
         // 1 (window) + 12 (menu) + unnamed NBT String tag:
         //   0x08 (TAG_String) + 0x00 0x08 (len) + "Crafting"（无空根名）
-        assert_eq!(
-            body,
-            [0x01, 0x0c, 0x08, 0x00, 0x08, b'C', b'r', b'a', b'f', b't', b'i', b'n', b'g']
-        );
+        assert_eq!(body, [0x01, 0x0c, 0x08, 0x00, 0x08, b'C', b'r', b'a', b'f', b't', b'i', b'n', b'g']);
         let (decoded, used) = OpenScreen::decode_body(&body).unwrap();
         assert_eq!(decoded, pkt);
         assert_eq!(used, body.len(), "no extra NBT may follow the title");
@@ -1440,7 +1380,12 @@ mod tests {
         let (id, _) = decode_packet_id(&pkt[n..]).unwrap();
         assert_eq!(id, PLAY_UPDATE_ENTITY_POS_ROT_S2C_ID);
 
-        let r = UpdateEntityRot { entity_id: p.entity_id, on_ground: false, yaw: 192, pitch: 32 };
+        let r = UpdateEntityRot {
+            entity_id: p.entity_id,
+            on_ground: false,
+            yaw: 192,
+            pitch: 32,
+        };
         let mut body = Vec::new();
         r.encode_body(&mut body);
         let (got, used) = UpdateEntityRot::decode_body(&body).unwrap();
@@ -1525,7 +1470,13 @@ mod tests {
         assert_eq!(b, vec![0]);
         assert_eq!(Slot::decode_body(&b).unwrap().0, e);
 
-        let s = Slot { count: 3, item_id: 55, potion: None };
+        let s = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 3,
+            item_id: 55,
+            potion: None,
+        };
         let mut b = Vec::new();
         s.encode_body(&mut b);
         let (got, used) = Slot::decode_body(&b).unwrap();
@@ -1537,7 +1488,16 @@ mod tests {
         write_varint(55, &mut old);
         write_varint(0, &mut old);
         write_varint(0, &mut old);
-        assert_eq!(Slot::decode_body(&old).unwrap().0, Slot { count: 1, item_id: 55, potion: None });
+        assert_eq!(
+            Slot::decode_body(&old).unwrap().0,
+            Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: 55,
+                potion: None
+            }
+        );
         // 未知组分仍拒绝（避免错位流）。
         let mut bad = Vec::new();
         write_varint(1, &mut bad);
@@ -1554,7 +1514,13 @@ mod tests {
         // 载荷 = 01 holder 00 00 00；holder 为 `minecraft:potion` 注册表 id
         //（water=0/mundane=1/thick=2/awkward=3/strength=34）。
         // 水瓶（item 1271）：count 01 | item 1271 | add 01 rem 00 | comp 53 | 01 00 00 00 00。
-        let s = Slot { count: 1, item_id: 1271, potion: Some(0) };
+        let s = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 1271,
+            potion: Some(0),
+        };
         let mut b = Vec::new();
         s.encode_body(&mut b);
         assert_eq!(b, vec![1, 247, 9, 1, 0, 53, 1, 0, 0, 0, 0]);
@@ -1562,19 +1528,37 @@ mod tests {
         assert_eq!(used, b.len());
         assert_eq!(got, s);
         // 粗制药水（holder 3）：载荷 01 03 00 00 00。
-        let t = Slot { count: 1, item_id: 1271, potion: Some(3) };
+        let t = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 1271,
+            potion: Some(3),
+        };
         let mut tb = Vec::new();
         t.encode_body(&mut tb);
         assert_eq!(tb, vec![1, 247, 9, 1, 0, 53, 1, 3, 0, 0, 0]);
         assert_eq!(Slot::decode_body(&tb).unwrap().0, t);
         // 力量（holder 34，喷溅瓶 item 1442）：载荷 01 22 00 00 00。
-        let u = Slot { count: 1, item_id: 1442, potion: Some(34) };
+        let u = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 1442,
+            potion: Some(34),
+        };
         let mut ub = Vec::new();
         u.encode_body(&mut ub);
         assert_eq!(ub, vec![1, 162, 11, 1, 0, 53, 1, 34, 0, 0, 0]);
         assert_eq!(Slot::decode_body(&ub).unwrap().0, u);
         // 玻璃瓶（item 1270）无组分：旧形状逐字节不变。
-        let g = Slot { count: 1, item_id: 1270, potion: None };
+        let g = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 1270,
+            potion: None,
+        };
         let mut gb = Vec::new();
         g.encode_body(&mut gb);
         assert_eq!(gb, vec![1, 246, 9, 0, 0]);
@@ -1666,7 +1650,16 @@ mod tests {
 
     #[test]
     fn entity_data_metadata_roundtrip() {
-        let v = ItemEntityData { entity_id: 1001, slot: Slot { count: 1, item_id: 55, potion: None } };
+        let v = ItemEntityData {
+            entity_id: 1001,
+            slot: Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: 55,
+                potion: None,
+            },
+        };
         let mut body = Vec::new();
         v.encode_body(&mut body);
         let (got, used) = ItemEntityData::decode_body(&body).unwrap();
@@ -1701,8 +1694,15 @@ mod tests {
 
     #[test]
     fn teleport_entity_sync_roundtrip() {
-        let v =
-            TeleportEntitySync { entity_id: 1001, x: 1.5, y: 70.0, z: -3.25, yaw: 10.0, pitch: -5.0, on_ground: true };
+        let v = TeleportEntitySync {
+            entity_id: 1001,
+            x: 1.5,
+            y: 70.0,
+            z: -3.25,
+            yaw: 10.0,
+            pitch: -5.0,
+            on_ground: true,
+        };
         let mut body = Vec::new();
         v.encode_body(&mut body);
         let (got, used) = TeleportEntitySync::decode_body(&body).unwrap();
@@ -1729,13 +1729,25 @@ mod tests {
         assert_eq!(UpdateEntityPos::delta(0.0, 100.0), i16::MAX);
         assert_eq!(UpdateEntityPos::delta(0.0, -100.0), i16::MIN);
 
-        let v = UpdateEntityPos { entity_id: 7, on_ground: true, dx: 12, dy: -3, dz: 4096 };
+        let v = UpdateEntityPos {
+            entity_id: 7,
+            on_ground: true,
+            dx: 12,
+            dy: -3,
+            dz: 4096,
+        };
         let mut body = Vec::new();
         v.encode_body(&mut body);
         let (got, used) = UpdateEntityPos::decode_body(&body).unwrap();
         assert_eq!(used, body.len());
         assert_eq!(got, v);
-        let v2 = UpdateEntityPos { entity_id: 7, on_ground: false, dx: 0, dy: 0, dz: 0 };
+        let v2 = UpdateEntityPos {
+            entity_id: 7,
+            on_ground: false,
+            dx: 0,
+            dy: 0,
+            dz: 0,
+        };
         let mut b2 = Vec::new();
         v2.encode_body(&mut b2);
         assert_eq!(UpdateEntityPos::decode_body(&b2).unwrap().0, v2);
@@ -1747,7 +1759,11 @@ mod tests {
 
     #[test]
     fn take_item_roundtrip() {
-        let v = TakeItemEntity { collected_id: 1001, collector_id: 1, count: 3 };
+        let v = TakeItemEntity {
+            collected_id: 1001,
+            collector_id: 1,
+            count: 3,
+        };
         let mut body = Vec::new();
         v.encode_body(&mut body);
         let (got, used) = TakeItemEntity::decode_body(&body).unwrap();
@@ -1764,10 +1780,26 @@ mod tests {
     #[test]
     fn container_content_and_slot_roundtrip() {
         let mut slots = vec![Slot::empty(); PLAYER_INVENTORY_SLOT_COUNT];
-        slots[36] = Slot { count: 64, item_id: 1, potion: None };
-        slots[9] = Slot { count: 3, item_id: 55, potion: None };
-        let v =
-            SetContainerContent { window_id: 0, state_id: 5, slots: slots.clone(), carried: Slot::empty() };
+        slots[36] = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 64,
+            item_id: 1,
+            potion: None,
+        };
+        slots[9] = Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 3,
+            item_id: 55,
+            potion: None,
+        };
+        let v = SetContainerContent {
+            window_id: 0,
+            state_id: 5,
+            slots: slots.clone(),
+            carried: Slot::empty(),
+        };
         let mut body = Vec::new();
         v.encode_body(&mut body);
         let (got, used) = SetContainerContent::decode_body(&body).unwrap();
@@ -1780,7 +1812,18 @@ mod tests {
         let (id, _) = decode_packet_id(&pkt[n..]).unwrap();
         assert_eq!(id, PLAY_SET_CONTAINER_CONTENT_S2C_ID);
 
-        let s = SetContainerSlot { window_id: 0, state_id: 6, slot: 36, data: Slot { count: 63, item_id: 1, potion: None } };
+        let s = SetContainerSlot {
+            window_id: 0,
+            state_id: 6,
+            slot: 36,
+            data: Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 63,
+                item_id: 1,
+                potion: None,
+            },
+        };
         let mut b2 = Vec::new();
         s.encode_body(&mut b2);
         let (got2, used2) = SetContainerSlot::decode_body(&b2).unwrap();
@@ -1818,7 +1861,13 @@ mod tests {
         assert_eq!(used, b.len());
         assert_eq!(
             got,
-            ContainerClick { container_id: 0, state_id: 3, slot: 37, button: 0, click_type: CLICK_PICKUP }
+            ContainerClick {
+                container_id: 0,
+                state_id: 3,
+                slot: 37,
+                button: 0,
+                click_type: CLICK_PICKUP
+            }
         );
         // SWAP 头字段同样解析。
         let mut c = Vec::new();
@@ -1864,7 +1913,13 @@ mod tests {
         assert_eq!(used, b.len());
         assert_eq!(
             got,
-            ContainerClick { container_id: 0, state_id: 9, slot: 37, button: 1, click_type: CLICK_THROW }
+            ContainerClick {
+                container_id: 0,
+                state_id: 9,
+                slot: 37,
+                button: 1,
+                click_type: CLICK_THROW
+            }
         );
     }
 
