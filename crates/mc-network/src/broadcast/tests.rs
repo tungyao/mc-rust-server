@@ -448,3 +448,55 @@ fn dig_overlay_cancel_falls_back_to_entity_1_without_player_state() {
     assert_eq!(p.entity_id, crate::drop_state::PLAYER_ENTITY_ID);
     assert_eq!((p.x, p.y, p.z, p.stage), (369, 72, 381, 255));
 }
+
+/// P97：玩家聊天广播走 SystemChat（124）全服（含发送者本人，
+/// `<名字> 文本`），并入聊天日志；视距外也达。
+#[test]
+fn broadcast_player_chat_reaches_all_and_logs() {
+    let hub = BroadcastHub::new();
+    let (atx, arx) = crossbeam_channel::unbounded();
+    let (btx, brx) = crossbeam_channel::unbounded();
+    hub.register_with_name(1, atx, 2, (0.0, 64.0, 0.0), "Alice".into(), "a".into());
+    hub.register_with_name(2, btx, 2, (600.0, 64.0, 700.0), "Bob".into(), "b".into());
+    super::broadcast_player_chat(&hub, "Alice", "hello all");
+    for rx in [&arx, &brx] {
+        let got = rx.try_recv().expect("player chat must fan out to every conn");
+        assert_eq!(got.id, mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID);
+        assert_eq!(got.id, 124);
+        let (chat, used) = mc_protocol::packets::SystemChat::decode_body(&got.body).unwrap();
+        assert_eq!(used, got.body.len());
+        assert_eq!((chat.text.as_str(), chat.overlay), ("<Alice> hello all", false));
+    }
+    let log = hub.chatlog_snapshot();
+    assert_eq!(log.len(), 1);
+    assert_eq!((log[0].sender.as_str(), log[0].text.as_str(), log[0].source.as_str()), ("Alice", "hello all", "player"));
+    assert!(log[0].ts_ms > 0);
+}
+
+/// P97：聊天日志是环形缓冲（超容量丢最旧、顺序老→新）。
+#[test]
+fn chatlog_ring_drops_oldest_past_capacity() {
+    let hub = BroadcastHub::new();
+    let cap = super::DEFAULT_CHAT_LOG_CAPACITY;
+    for i in 0..(cap + 5) {
+        hub.record_chat_log("S", &format!("m{i}"), "say");
+    }
+    let log = hub.chatlog_snapshot();
+    assert_eq!(log.len(), cap);
+    assert_eq!(log[0].text, "m5", "oldest five dropped");
+    assert_eq!(log[cap - 1].text, format!("m{}", cap + 4));
+}
+
+/// P97：玩家聊天文本校验口径（256 字符/非空/无非法字符/非命令）。
+#[test]
+fn player_chat_text_validity_rules() {
+    assert!(super::player_chat_text_valid("hello"));
+    assert!(super::player_chat_text_valid(&"x".repeat(256)));
+    assert!(!super::player_chat_text_valid(&"x".repeat(257)));
+    assert!(!super::player_chat_text_valid(""));
+    assert!(!super::player_chat_text_valid("   "));
+    assert!(!super::player_chat_text_valid("/say hi"), "commands go via chat_command, not chat");
+    assert!(!super::player_chat_text_valid("bad §color"));
+    assert!(!super::player_chat_text_valid("bad\nline"));
+    assert!(!super::player_chat_text_valid("bad\x7fchar"));
+}

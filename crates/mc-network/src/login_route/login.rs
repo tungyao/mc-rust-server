@@ -52,6 +52,9 @@ pub struct PlayOptions {
     /// P78 聊天广播（SystemChat join/quit 公告）开关：默认关闭保持既有 e2e 包流，
     /// 生产 server.toml 入口显式打开；`/api/say` 走 hub 直发，不受此开关影响。
     pub chat_broadcast: bool,
+    /// P97 玩家聊天闭环（C2S `chat` → SystemChat 全服广播）开关：默认关闭，
+    /// 生产入口显式打开；关闭时 C2S chat 安全忽略（旧行为）。
+    pub player_chat: bool,
     /// P81 玩家列表 Tab（0x47 全服 + 0x46 移除）开关：默认关闭保持既有 e2e 包流，
     /// 生产入口显式打开；与 P43 实体互见独立（只用 hub 快照，不依赖对外实体 id）。
     pub player_info: bool,
@@ -118,6 +121,7 @@ impl PlayOptions {
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
+            player_chat: false,
             tool_rules: false,
             xp_merge: false,
             hunger_detail: false,
@@ -195,6 +199,12 @@ impl PlayOptions {
     /// P78：打开聊天广播（join/quit SystemChat 公告，需同时带 `hub`）；默认关闭。
     pub fn with_chat_broadcast(mut self, enabled: bool) -> Self {
         self.chat_broadcast = enabled;
+        self
+    }
+
+    /// P97：打开玩家聊天闭环（C2S `chat` → SystemChat 全服广播，需带 `hub`）；默认关闭。
+    pub fn with_player_chat(mut self, enabled: bool) -> Self {
+        self.player_chat = enabled;
         self
     }
 

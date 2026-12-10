@@ -32,6 +32,8 @@ pub struct BroadcastHub {
     pub(super) chat_last_ms: AtomicU64,
     /// P78：两次成功聊天广播的最短间隔（毫秒，默认 1000，可调；0 = 不限）。
     pub(super) chat_min_interval_ms: AtomicU64,
+    /// P97：聊天日志环形缓冲（最近 `DEFAULT_CHAT_LOG_CAPACITY` 条）。
+    pub(super) chat_log: RwLock<std::collections::VecDeque<super::types::ChatLogEntry>>,
     /// P43：`viewer_conn_id → 已发给该视者的玩家实体 id`（独立的 known 集，
     /// 绝不复用 `DropState::known`，后者只跟踪 item/orb，差集兜底会误删玩家）。
     pub(super) player_known: RwLock<HashMap<u64, HashSet<i32>>>,
@@ -65,6 +67,7 @@ impl BroadcastHub {
             scoreboards: crate::scoreboard::ScoreboardState::default(),
             chat_last_ms: AtomicU64::new(0),
             chat_min_interval_ms: AtomicU64::new(super::types::DEFAULT_CHAT_MIN_INTERVAL_MS),
+            chat_log: RwLock::new(std::collections::VecDeque::new()),
         }
     }
 

@@ -125,6 +125,30 @@ impl BroadcastHub {
     pub fn chat_min_interval_ms(&self) -> u64 {
         self.chat_min_interval_ms.load(Ordering::Relaxed)
     }
+
+    /// P97：记一条聊天日志（环形缓冲，超出容量丢最旧；只碰内存短锁）。
+    pub fn record_chat_log(&self, sender: &str, text: &str, source: &str) {
+        let mut log = self.chat_log.write().unwrap_or_else(|p| p.into_inner());
+        log.push_back(super::types::ChatLogEntry {
+            ts_ms: unix_millis(),
+            sender: sender.to_string(),
+            text: text.to_string(),
+            source: source.to_string(),
+        });
+        while log.len() > super::types::DEFAULT_CHAT_LOG_CAPACITY {
+            log.pop_front();
+        }
+    }
+
+    /// P97：聊天日志快照（老→新顺序；admin `/api/chatlog` 用）。
+    pub fn chatlog_snapshot(&self) -> Vec<super::types::ChatLogEntry> {
+        self.chat_log
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
     // --- P54 A3：广播限流（默认关；纯服务端参数） ---
 
     pub fn throttle_enabled(&self) -> bool {

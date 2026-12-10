@@ -120,3 +120,19 @@ pub struct PlayerEntityState {
 /// P78 聊天广播节流默认：两次成功广播的最短间隔（毫秒，防刷屏）。
 /// 只约束服务端入口（`/api/say`、管理后台群发）；join/quit 公告是服务端事件，不限。
 pub const DEFAULT_CHAT_MIN_INTERVAL_MS: u64 = 1000;
+
+/// P97 聊天日志环形缓冲容量（内存保留最近 N 条玩家聊天 + 后台 say）。
+pub const DEFAULT_CHAT_LOG_CAPACITY: usize = 200;
+
+/// P97 聊天日志条目（admin `GET /api/chatlog` 直出；join/quit 公告不入日志）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatLogEntry {
+    /// unix 毫秒时间戳（记录时刻）。
+    pub ts_ms: u64,
+    /// 发送者名：玩家聊天是用户名；后台 say 是 `"server"`。
+    pub sender: String,
+    /// 原始聊天文本（不含 `<名字>` 装饰前缀）。
+    pub text: String,
+    /// 来源：`"player"`（C2S chat）或 `"say"`（`/api/say`、`/api/broadcast`）。
+    pub source: String,
+}

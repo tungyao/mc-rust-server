@@ -16,6 +16,9 @@
 //!   （包 ID 124 + 无名 NBT component + overlay，Pumpkin 源码 + 数据表 + wiki 三方确认；
 //!   刻意不用 PlayerChatMessage，见该文件头注释）。`/api/broadcast` 与 `/api/say` 同 handler
 //!   真发包；进服/退服公告由 net 侧 `chat_broadcast` 开关控制（生产开）。
+//! - P97 玩家聊天已落地（路径 B）：C2S `chat` 经 SystemChat 全服广播
+//!   （见 `mc-protocol/src/packets/play_player_chat.rs` 文件头）；玩家聊天
+//!   与 `/api/say` 同入 hub 的内存环形日志，`GET /api/chatlog` 直出。
 //! - P79 天气已落地：`game_event` 0x27 S2C 见 `mc-protocol/src/packets/play_chunk.rs`
 //!   （`GameEvent`：u8 reason + f32 BE，reason 1/2/7/8，Pumpkin 源码确认）。
 //!   `/api/weather` 设置状态后真发包（全服 `broadcast_all` 口径，不按视距过滤）；
@@ -735,10 +738,24 @@ fn handle_say(state: &AdminState, body: &[u8]) -> AdminResponse {
     mc_protocol::packets::SystemChat { text: text.to_string(), overlay: req.overlay }
         .encode_body(&mut pkt);
     state.hub.broadcast_all(None, mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, &pkt);
+    // P97：say/broadcast 同入聊天日志（sender="server"，source="say"）；
+    // 节流/坏请求已在上面返回，不进日志。
+    state.hub.record_chat_log("server", text, "say");
     AdminResponse::json(
         200,
         serde_json::json!({"ok": true, "sent": state.hub.len(), "text": text, "overlay": req.overlay}),
     )
+}
+
+/// P97 `GET /api/chatlog`：hub 内存环形日志快照（老→新，空服也 200）。
+fn handle_chatlog(state: &AdminState) -> AdminResponse {
+    let messages: Vec<serde_json::Value> = state
+        .hub
+        .chatlog_snapshot()
+        .iter()
+        .map(|e| serde_json::json!({"ts_ms": e.ts_ms, "sender": e.sender, "text": e.text, "source": e.source}))
+        .collect();
+    AdminResponse::json(200, serde_json::json!({"ok": true, "messages": messages}))
 }
 
 fn handle_save(state: &AdminState) -> AdminResponse {
@@ -1209,6 +1226,7 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("GET", "/api/teams") => crate::admin_tab::handle_teams_get(state),
         ("POST", "/api/teams") => crate::admin_tab::handle_teams_post(state, &req.body),
         ("POST", "/api/teams/members") => crate::admin_tab::handle_team_members_post(state, &req.body),
+        ("GET", "/api/chatlog") => handle_chatlog(state),
         ("GET", "/api/scoreboard") => crate::admin_scoreboard::handle_scoreboard_get(state),
         ("POST", "/api/effects/sound") => crate::admin_effects::handle_effects_sound_post(state, &req.body),
         ("POST", "/api/effects/particles") => {
@@ -1443,6 +1461,29 @@ mod tests {
             assert_eq!((chat.text.as_str(), chat.overlay), ("up", true));
             assert_eq!(*pkt.body.last().unwrap(), 0x01);
         }
+        // P97：两次成功 say 入聊天日志（server/say）；429 与坏请求不入。
+        let r = route(&get("/api/chatlog"), &st);
+        assert_eq!(r.status, 200);
+        let v = body_json(&r);
+        assert_eq!(v["ok"], true);
+        let messages = v["messages"].as_array().expect("chatlog messages array");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["sender"], "server");
+        assert_eq!(messages[0]["text"], "hello");
+        assert_eq!(messages[0]["source"], "say");
+        assert!(messages[0]["ts_ms"].as_u64().expect("ts_ms number") > 0);
+        assert_eq!(messages[1]["text"], "up");
+    }
+
+    /// P97：空服 chatlog 也 200 且为空数组（hub 新建、无任何记录）。
+    #[test]
+    fn chatlog_empty_is_ok() {
+        let st = test_state();
+        let r = route(&get("/api/chatlog"), &st);
+        assert_eq!(r.status, 200);
+        let v = body_json(&r);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["messages"].as_array().expect("messages").len(), 0);
     }
 
     /// P79：`/api/weather` 400 口径不变（坏 json / 未知天气 / duration 越界），

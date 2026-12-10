@@ -165,6 +165,8 @@ fn main() {
         .with_player_visibility(true)
         // P78：生产入口开启聊天广播（join/quit SystemChat 公告；旧 e2e 默认关闭）。
         .with_chat_broadcast(true)
+        // P97：生产入口开启玩家聊天闭环（C2S chat → SystemChat 全服；旧 e2e 默认关闭）。
+        .with_player_chat(true)
         // P81：生产入口开启玩家列表 Tab（0x47/0x46；旧 e2e 默认关闭，包流不变）。
         .with_player_info(true)
         // P85：生产入口开启 Tab 头尾文案（0x7D）与玩家队伍（0x6F；旧 e2e 默认关闭）。

@@ -72,6 +72,28 @@ pub fn broadcast_weather(hub: &BroadcastHub, weather: mc_world::world_time::Weat
     delivered
 }
 
+/// P97 玩家聊天文本校验（与 Pumpkin `validate_chat_message` 的非安全
+/// 检查同口径）：非空（去空白后）、≤256 字符、无 `§`/控制字符/DEL；
+/// 以 `/` 开头的是命令通道（`chat_command`），不是普通聊天，直接拒。
+pub fn player_chat_text_valid(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= 256
+        && !text.starts_with('/')
+        && !text.chars().any(|c| c == '§' || c < ' ' || c == '\x7f')
+}
+
+/// P97 玩家聊天广播（路径 B，SystemChat 回退）：C2S `chat` 文本以
+/// `"<名字> 文本"` 的 SystemChat 全服扇出（含发送者本人，与 vanilla
+/// 「含发送者」口径一致），并记聊天日志。调用方已做文本校验与节流。
+/// 不走真 PlayerChat 的原因见 `play_player_chat.rs` 文件头（离线无
+/// session 密钥/签名链，且每接收者 GlobalIndex 无法在此环境真机验证）。
+pub fn broadcast_player_chat(hub: &BroadcastHub, username: &str, text: &str) {
+    let mut body = Vec::new();
+    mc_protocol::packets::SystemChat::chat(format!("<{username}> {text}")).encode_body(&mut body);
+    hub.broadcast_all(None, mc_protocol::packets::PLAY_SYSTEM_CHAT_S2C_ID, &body);
+    hub.record_chat_log(username, text, "player");
+}
+
 /// P78 退服公告：`"<name> left the game"` SystemChat 全服扇出（逝者不收）。
 /// 调用方在 `hub.unregister` 之前调（退出路径唯一清理点，见 `enter_play_with_options`）。
 pub fn announce_quit(hub: &BroadcastHub, conn_id: u64, username: &str) {
