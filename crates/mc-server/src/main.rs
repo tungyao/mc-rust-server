@@ -3,6 +3,7 @@
 mod admin;
 mod admin_effects;
 mod admin_items;
+mod admin_mobs; // P102：/api/mobs、/api/mob-spawn、/api/mob-kill（只入队，ticker drain）
 mod admin_scoreboard;
 mod admin_tab;
 mod config;
@@ -185,6 +186,9 @@ fn main() {
         // P89：生产入口开启可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 互补；
         // 旧 e2e 默认关闭）。
         .with_equipment(true)
+        // P102：生产入口开启生物同步与攻击结算（库默认关，旧 e2e 包流不变；
+        // 关时无生物同步、攻击包安全忽略）。
+        .with_mobs(true)
         // P47：生产入口开启挖掘进度 0x05 广播（旧 e2e 默认关闭，包流不变）。
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。

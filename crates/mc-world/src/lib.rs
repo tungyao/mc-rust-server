@@ -17,6 +17,7 @@ pub mod save;
 pub mod store; // P36：redb 自有世界存储原型（不接入生产路径，不做 Anvil）
 pub mod worldgen;
 pub mod items;
+pub mod mob; // P102：生物实体池纯逻辑（被动生物 MVP；p107/p108/p109 在此扩展）
 pub mod inventory;
 pub mod inventory_potion; // P77：背包组分扩展（与 inventory 同体的组分 helpers，拆分避预算）
 pub mod tools;
@@ -34,6 +35,10 @@ pub use fluid::{
 };
 pub use survival::{SurvivalState, food_for_item};
 pub use items::{ItemEntities, ItemEntity};
+pub use mob::{
+    spec_by_name, spec_by_type_id, MobCategory, MobCommand, MobDamageOutcome, MobEntities,
+    MobEntity, MobRecord, MobSpec, MOB_BAREHAND_DAMAGE,
+};
 pub use inventory::PlayerInventory;
 pub use xp::{XpOrb, XpOrbEntities};
 pub use mutable::{

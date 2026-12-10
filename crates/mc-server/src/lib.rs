@@ -3,5 +3,6 @@
 pub mod admin;
 pub mod admin_effects;
 pub mod admin_items;
+pub mod admin_mobs; // P102：与 main.rs 同步声明（两边各自编译一份 admin）
 pub mod admin_scoreboard;
 pub mod admin_tab;

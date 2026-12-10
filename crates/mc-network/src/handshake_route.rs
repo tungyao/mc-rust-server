@@ -68,6 +68,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 commands: config.commands,
                 sound_particles: config.sound_particles,
                 equipment: config.equipment,
+                with_mobs: config.with_mobs,
             };
             handle_login_with_options(stream, addr, &tx, opts).await?;
         }

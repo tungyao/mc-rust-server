@@ -21,6 +21,7 @@
 
 mod gameplay;
 mod growth;
+mod mob; // P102：生物池接入（开关/队列/known/已同步位置/落盘恢复，sync 发包在 crate::mob_sync）
 mod inventory;
 mod session_persist;
 mod sessions;
@@ -32,6 +33,7 @@ mod tick;
 mod timer_io;
 
 pub use gameplay::{enchant_code, gamemode_code, stat_name};
+pub use mob::MobSyncedState;
 pub use sessions::{
     BrewSession, CampfireSession, Craft9Session, DragState, FurnaceSession, SmithSession,
     StoneSession,

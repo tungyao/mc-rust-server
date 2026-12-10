@@ -1210,6 +1210,9 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("POST", "/api/teams") => crate::admin_tab::handle_teams_post(state, &req.body),
         ("POST", "/api/teams/members") => crate::admin_tab::handle_team_members_post(state, &req.body),
         ("GET", "/api/scoreboard") => crate::admin_scoreboard::handle_scoreboard_get(state),
+        ("GET", "/api/mobs") => crate::admin_mobs::handle_mobs_get(state),
+        ("POST", "/api/mob-spawn") => crate::admin_mobs::handle_mob_spawn_post(state, &req.body),
+        ("POST", "/api/mob-kill") => crate::admin_mobs::handle_mob_kill_post(state, &req.body),
         ("POST", "/api/effects/sound") => crate::admin_effects::handle_effects_sound_post(state, &req.body),
         ("POST", "/api/effects/particles") => {
             crate::admin_effects::handle_effects_particles_post(state, &req.body)

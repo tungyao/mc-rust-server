@@ -83,6 +83,8 @@ pub struct PlayOptions {
     /// P89 可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 新老人互补）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub equipment: bool,
+    /// P102 生物同步开关（默认关闭，旧包流不变；关闭时攻击/交互包安全忽略）。
+    pub with_mobs: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P53 A1/A2/A4/A7：四项独立开关（库默认关，生产 server.toml 默认开）。
@@ -128,6 +130,7 @@ impl PlayOptions {
             commands: false,
             sound_particles: false,
             equipment: false,
+            with_mobs: false,
         }
     }
 
@@ -247,6 +250,12 @@ impl PlayOptions {
     /// P89：打开可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 互补；默认关闭）。
     pub fn with_equipment(mut self, enabled: bool) -> Self {
         self.equipment = enabled;
+        self
+    }
+
+    /// P102：打开生物同步与攻击结算（需同时带 drops/mutable_world/hub；默认关闭）。
+    pub fn with_mobs(mut self, enabled: bool) -> Self {
+        self.with_mobs = enabled;
         self
     }
 
