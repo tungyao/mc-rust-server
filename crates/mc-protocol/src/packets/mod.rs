@@ -163,6 +163,8 @@ mod registry_id_tests {
             (super::PLAY_RECIPE_BOOK_REMOVE_S2C_ID, "clientbound.play", "recipe_book_remove"),
             (super::PLAY_RECIPE_BOOK_SETTINGS_S2C_ID, "clientbound.play", "recipe_book_settings"),
             (super::PLAY_UPDATE_RECIPES_S2C_ID, "clientbound.play", "update_recipes"),
+            (super::PLAY_PLACE_RECIPE_C2S_ID, "serverbound.play", "place_recipe"),
+            (super::PLAY_PLACE_GHOST_RECIPE_S2C_ID, "clientbound.play", "place_ghost_recipe"),
             (super::PLAY_SET_OBJECTIVE_S2C_ID, "clientbound.play", "set_objective"),
             (super::PLAY_SET_SCORE_S2C_ID, "clientbound.play", "set_score"),
             (super::PLAY_SET_DISPLAY_OBJECTIVE_S2C_ID, "clientbound.play", "set_display_objective"),

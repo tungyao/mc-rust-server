@@ -15,6 +15,7 @@ pub mod drop_sync;
 pub mod login;
 pub mod survival_sync;
 pub mod view_sync;
+pub mod place_recipe;
 
 pub use self::block_edit::{
     decide_bonemeal, decide_dig, decide_dig_with_tool, decide_place, decide_plant, decide_till,
@@ -1990,6 +1991,92 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                     }
                     Err(e) => debug!("play uuid={} bad container click: {e}", profile.uuid),
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_PLACE_RECIPE_C2S_ID => {
+                // P98 place_recipe（C2S 0x27）：点配方书条目 → 服务端权威真填
+                // （窗口 0 的 2×2 / 窗口 1 工作台会话 3×3），料不足回幽灵包
+                // 0x40 再同步；开关跟随 recipe_book（关时 Join 不发 Add，忽略）。
+                match packets::PlaceRecipe::decode_body(&payload) {
+                    Ok((packet, _used)) => {
+                        if !opts.recipe_book {
+                            debug!("play uuid={} place_recipe ignored (recipe_book off)", profile.uuid);
+                        } else if let Some(ds) = &opts.drops {
+                            let outcome =
+                                place_recipe::apply_place_recipe(ds, opts.conn_id, &packet);
+                            match outcome {
+                                place_recipe::PlaceRecipeOutcome::Ignored => {
+                                    debug!(
+                                        "play uuid={} place_recipe ignored win={} recipe={} max={}",
+                                        profile.uuid,
+                                        packet.container_id,
+                                        packet.recipe_display_id,
+                                        packet.use_max_items
+                                    );
+                                }
+                                place_recipe::PlaceRecipeOutcome::Filled
+                                | place_recipe::PlaceRecipeOutcome::Ghost => {
+                                    if outcome == place_recipe::PlaceRecipeOutcome::Ghost {
+                                        if let Some(display) =
+                                            crate::recipe_book::recipe_display_for_id(
+                                                packet.recipe_display_id,
+                                            )
+                                        {
+                                            let mut body = Vec::new();
+                                            packets::PlaceGhostRecipe {
+                                                container_id: packet.container_id,
+                                                display,
+                                            }
+                                            .encode_body(&mut body);
+                                            if let Err(e) = write_packet_any(
+                                                stream,
+                                                packets::PLAY_PLACE_GHOST_RECIPE_S2C_ID,
+                                                &body,
+                                                threshold,
+                                            )
+                                            .await
+                                            {
+                                                debug!("play uuid={} place ghost sync failed ({e}), closing", profile.uuid);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    let sync = if packet.container_id
+                                        == mc_world::crafting::CRAFT9_WINDOW_ID
+                                    {
+                                        match craft9::build_craft9_content_body(ds, opts.conn_id) {
+                                            Some(body) => {
+                                                if let Err(e) = write_packet_any(
+                                                    stream,
+                                                    packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                                    &body,
+                                                    threshold,
+                                                )
+                                                .await
+                                                {
+                                                    debug!("play uuid={} place_recipe craft9 sync failed ({e}), closing", profile.uuid);
+                                                    break;
+                                                }
+                                                true
+                                            }
+                                            None => false,
+                                        }
+                                    } else if let Err(e) =
+                                        send_full_inventory(stream, opts, ds).await
+                                    {
+                                        debug!("play uuid={} place_recipe inventory sync failed ({e}), closing", profile.uuid);
+                                        break;
+                                    } else {
+                                        true
+                                    };
+                                    if sync {
+                                        ds.save_inventory(opts.conn_id, &conn_user);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => debug!("play uuid={} bad place_recipe: {e}", profile.uuid),
                 }
             }
             Ok((id, payload)) if id == packets::PLAY_CONTAINER_BUTTON_CLICK_C2S_ID => {
