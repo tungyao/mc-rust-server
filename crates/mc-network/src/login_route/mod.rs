@@ -5,6 +5,7 @@
 //! 区块包体优先走共享 `ChunkCache`；连接结束在所有退出路径恰好投递一次 Disconnect。
 use tokio::io::{AsyncRead, AsyncWrite};
 pub mod block_edit;
+pub mod chest;
 pub mod command_exec;
 pub mod brewing;
 pub mod craft9;
@@ -153,6 +154,32 @@ async fn open_furnace_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     kind: mc_world::furnace::FurnaceKind,
 ) -> io::Result<bool> {
     let Some(packets_to_send) = furnace::open_furnace_gui(ds, opts.conn_id, x, y, z, kind) else {
+        return Ok(false);
+    };
+    for pkt in packets_to_send {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(true)
+}
+
+/// P96：右键箱子（chest 家族） -> 打开窗口 6（menu=generic_9x3=2），同序 0x3c + 0x12。
+/// 开关 `opts.chest_container` 关闭时完全不发（回退现状只 Ack）。
+async fn open_chest_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> io::Result<bool> {
+    let Some(packets_to_send) = chest::open_chest_gui(
+        ds,
+        opts.conn_id,
+        x,
+        y,
+        z,
+        mc_protocol::packets::GENERIC_9X3_MENU_TYPE_ID,
+    ) else {
         return Ok(false);
     };
     for pkt in packets_to_send {
@@ -850,6 +877,24 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     mc_world::with_journal_actor(opts.conn_id, || {
                                         crops::apply_dig_effects(world, ds, &mut outcome)
                                     });
+                                    // P96：箱子被挖 -> 27 槽内容转物品实体（复用同一条
+                                    // 挖掘掉落 spawn 路径）；箱身仍走 drops_for_block 现规则，
+                                    // 共享格/观看关系/redb 快照一并清除（掉落后不再恢复）。
+                                    for c in &outcome.changes {
+                                        if c.new_id == mc_world::AIR_BLOCK_ID
+                                            && mc_world::drops::is_chest_block(c.old_id)
+                                        {
+                                            for (item_id, count) in
+                                                ds.take_chest_contents((c.x, c.y, c.z))
+                                            {
+                                                if count > 0 {
+                                                    outcome
+                                                        .drops
+                                                        .push(mc_world::Drop { item_id, count });
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 if let Err(e) = apply_block_outcome(
                                     stream, addr, profile, opts, cache, &outcome,
@@ -1082,6 +1127,29 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 Err(e) => {
                                     debug!("play uuid={} lever use failed ({e}), closing", profile.uuid);
                                     break;
+                                }
+                            }
+                        }
+                        // P96：右键箱子家族方块 -> 窗口 6（generic_9x3=2，27 槽）。
+                        // 开关关闭时什么都不做，落到下面的现状路径（空手只 ack）；
+                        // 打开时不改世界、不额外 Ack，只发 0x3c + 0x12（同 furnace/stone 范式）。
+                        if opts.chest_container {
+                            if let (Some(ds), Some(world)) = (&opts.drops, mutable) {
+                                let in_reach_c = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&act.y)
+                                    && block_edit::in_view(view.center(), view.radius(), act.x, act.z)
+                                    && block_edit::eye_block_dist(eye_of(last_pos), act.x, act.y, act.z)
+                                        <= mc_world::MAX_REACH;
+                                if in_reach_c
+                                    && mc_world::drops::is_chest_block(world.get(act.x, act.y, act.z))
+                                {
+                                    match open_chest_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} chest gui open failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2084,6 +2152,42 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             continue;
                         }
+                        // P96：箱子窗口 6 走按 pos 共享的 27 槽；被扔栈交回现有掉落路径。
+                        if click.container_id == chest::WINDOW_ID {
+                            if let Some(ds) = &opts.drops {
+                                let (handled, thrown) = chest::apply_click(ds, opts.conn_id, &click);
+                                if handled {
+                                    if let Some((item_id, count, potion)) = thrown {
+                                        if let Some(world) = mutable {
+                                            if let Err(e) = spawn_thrown_items_with_components(
+                                                stream, opts, ds, world, last_pos, last_look,
+                                                item_id, count, potion, &[], &[],
+                                            )
+                                            .await
+                                            {
+                                                debug!("play uuid={} chest throw spawn failed ({e}), closing", profile.uuid);
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if let Some(body) = chest::build_chest_content_body(ds, opts.conn_id) {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} chest sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    ds.save_inventory(opts.conn_id, &conn_user);
+                                }
+                            }
+                            continue;
+                        }
                         // P68：炉子窗口 3/4/5 走独立会话（取餐经验经 0x69 发放）。
                         if matches!(
                             click.container_id,
@@ -2521,6 +2625,17 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                     }
                     Err(e) => debug!("play uuid={} bad button click: {e}", profile.uuid),
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_CLOSE_CONTAINER_C2S_ID => {
+                // P96：C2S 关闭容器（19，包体仅 VarInt window_id）。只清观看关系，
+                // 27 槽内容按坐标留存（重开仍见）；未知/截断包只忽略，不断线。
+                if let Ok((window_id, _)) = packets::decode_close_container(&payload) {
+                    if window_id == chest::WINDOW_ID {
+                        if let Some(ds) = &opts.drops {
+                            ds.close_chest(opts.conn_id);
+                        }
+                    }
                 }
             }
             Ok((id, payload)) if id == packets::PLAY_CLIENT_COMMAND_C2S_ID => {

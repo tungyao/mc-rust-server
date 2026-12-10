@@ -62,6 +62,17 @@ pub struct CampfireSession {
     pub xp_due: f32,
 }
 
+/// P96 箱子共享格：右键箱子后按方块 pos 全服唯一登记（抄营火共享口径，
+/// 不抄炉子 per-owner）：多人同开同一坐标看同一份 27 槽。
+/// 每格只存 `(物品 id, 数量)`（组分不在本任务范围，见 `login_route::chest` 头注）。
+#[derive(Debug, Clone)]
+pub struct ChestSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub slots: [Option<(i32, i32)>; 27],
+}
+
 /// P69 锻造会话：右键锻造台后按连接登记；槽 template/base/addition。
 /// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）。
 #[derive(Debug, Clone)]

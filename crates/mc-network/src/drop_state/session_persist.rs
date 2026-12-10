@@ -13,7 +13,10 @@
 //! 锁序沿用 P68/P69：会话锁 → inventory → hub 克隆；redb IO 永远在放掉全部
 //! 内存锁之后做（P38 锁纪律）。ticker 只推进内存态，完成/变更时直写 redb。
 
-use super::{BrewSession, CampfireSession, Craft9Session, DragState, DropState, FurnaceSession, SmithSession, StoneSession};
+use super::{
+    BrewSession, CampfireSession, ChestSession, Craft9Session, DragState, DropState, FurnaceSession,
+    SmithSession, StoneSession,
+};
 use mc_world::store::{self as S, CraftSnapshot, craft_container_key};
 use tracing::{debug, warn};
 
@@ -356,6 +359,33 @@ fn decode_campfire(b: &[u8]) -> Option<CampfireSession> {
     Some(CampfireSession { x, y, z, slots, xp_due })
 }
 
+/// P96：箱格快照 = 版本 + last_saved + pos + 27 槽（每槽仅 id/count，组分不在本任务范围）。
+fn encode_chest(s: &ChestSession, last_saved: u64) -> Vec<u8> {
+    let mut out = vec![VER];
+    w_u64(&mut out, last_saved);
+    w_i32(&mut out, s.x);
+    w_i32(&mut out, s.y);
+    w_i32(&mut out, s.z);
+    for slot in s.slots {
+        w_slot(&mut out, slot);
+    }
+    out
+}
+
+fn decode_chest(b: &[u8]) -> Option<ChestSession> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    let _saved = r.u64()?;
+    let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+    let mut slots = [None; 27];
+    for slot in slots.iter_mut() {
+        *slot = r.slot()?;
+    }
+    Some(ChestSession { x, y, z, slots })
+}
+
 // ---------------------------------------------------------------------------
 // DropState 方法：落盘 / 恢复 / 营火共享
 // ---------------------------------------------------------------------------
@@ -643,6 +673,107 @@ impl DropState {
             self.persist_campfire_pos(*pos);
         }
     }
+
+    // --- P96 箱子共享格（全服唯一，按 pos；观看关系在 unload/close 时清） ---
+
+    /// 共享格直写（点击/关窗/断线/破坏时调；锁外 IO）。空箱删快照避免僵尸恢复。
+    pub fn persist_chest_pos(&self, pos: (i32, i32, i32)) {
+        if !self.store_or_skip("chest") {
+            return;
+        }
+        let shared = self.chest.lock().unwrap_or_else(|p| p.into_inner()).get(&pos).cloned();
+        let Some(store) = &self.store else { return };
+        let key = S::chest_state_key(pos);
+        match shared {
+            Some(s) if s.slots.iter().any(|sl| sl.is_some()) => {
+                let val = encode_chest(&s, now_unix());
+                if let Err(e) = store.save_raw_block_entity(&key, &val) {
+                    warn!("chest persist failed ({e})");
+                }
+            }
+            _ => {
+                if let Err(e) = store.delete_raw_block_entity(&key) {
+                    warn!("chest persist delete failed ({e})");
+                }
+            }
+        }
+    }
+
+    /// 内存缺失时从 redb 认领共享格（open 时调；已有非空条目不覆盖）。
+    fn load_chest_pos(&self, pos: (i32, i32, i32)) {
+        if !self.craft_session_persist() {
+            return;
+        }
+        let Some(store) = &self.store else { return };
+        let key = S::chest_state_key(pos);
+        let raw: Option<Vec<u8>> = store.load_raw_block_entity(&key).unwrap_or_default();
+        let Some(raw) = raw else { return };
+        let Some(shared) = decode_chest(&raw) else {
+            warn!("chest snapshot undecodable pos={pos:?}, ignoring");
+            return;
+        };
+        let mut map = self.chest.lock().unwrap_or_else(|p| p.into_inner());
+        match map.get(&pos) {
+            Some(cur) if cur.slots.iter().any(|sl| sl.is_some()) => {}
+            _ => {
+                map.insert(pos, shared);
+            }
+        }
+    }
+
+    /// 右键箱子：登记观看关系，共享格按 pos 全服唯一（无 owner）。
+    /// 新建条目才从 redb 认领（重启/重进恢复）；同格重复开保留 27 槽。
+    pub fn open_chest(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let pos = (x, y, z);
+        let created = {
+            let mut watch = self.chest_watch.lock().unwrap_or_else(|p| p.into_inner());
+            watch.insert(conn_id, pos);
+            let mut shared = self.chest.lock().unwrap_or_else(|p| p.into_inner());
+            if shared.contains_key(&pos) {
+                false
+            } else {
+                shared.insert(pos, ChestSession { x, y, z, slots: [None; 27] });
+                true
+            }
+        };
+        if created {
+            self.load_chest_pos(pos);
+        }
+    }
+
+    /// 箱子共享格快照（按观看关系定位；未登记返回 None）。
+    pub fn chest_session(&self, conn_id: u64) -> Option<ChestSession> {
+        let pos = self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()?;
+        self.chest.lock().unwrap_or_else(|p| p.into_inner()).get(&pos).cloned()
+    }
+
+    /// 在箱子共享格锁内执行闭包（锁顺序：先 chest_watch、再 chest，最后 inventory）。
+    /// 同一格同时只能被一个闭包改动（多人同开是同一份，不串料）。
+    pub fn with_chest<R>(&self, conn_id: u64, f: impl FnOnce(&mut ChestSession) -> R) -> Option<R> {
+        let pos = self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()?;
+        self.chest.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&pos).map(f)
+    }
+
+    /// 关窗/断线：只清观看关系；内容按 pos 留在共享格与 redb 里（下次重开仍见）。
+    pub fn close_chest(&self, conn_id: u64) {
+        let watched = self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        if let Some(pos) = watched {
+            self.persist_chest_pos(pos);
+        }
+    }
+
+    /// 箱子方块被挖：取出共享格里所有非空 `(id, count)` 交给挖掘者生成物品实体，
+    /// 清除该 pos 的共享格/观看关系并删除落盘快照（箱身掉落仍走普通掉落表）。
+    pub fn take_chest_contents(&self, pos: (i32, i32, i32)) -> Vec<(i32, i32)> {
+        let taken = self.chest.lock().unwrap_or_else(|p| p.into_inner()).remove(&pos);
+        self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).retain(|_, p| *p != pos);
+        let Some(s) = taken else { return Vec::new() };
+        let stacks: Vec<(i32, i32)> = s.slots.iter().flatten().copied().collect();
+        // 空壳已移除：persist_chest_pos 找不到条目会删快照（不再恢复已破坏的箱）。
+        self.persist_chest_pos(pos);
+        stacks
+    }
+
     // --- A批：从 drop_state.rs 纯搬过来的会话 open/with + P54 craft 落盘（行为不变） ---
 
     /// P47：放置工作台后开一个 3×3 会话（同格重复开保留已放原料；跨格重开清空）。
@@ -1207,6 +1338,31 @@ mod tests {
         ds.campfire.lock().unwrap_or_else(|p| p.into_inner()).clear();
         ds.load_campfire_pos((0, 64, 0));
         assert_eq!(ds.campfire.lock().unwrap_or_else(|p| p.into_inner()).get(&(0, 64, 0)).unwrap().slots[1], Some((51, 1, 0)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chest_shared_by_pos_survives_close_and_redb_reload() {
+        let (ds, dir) = redb();
+        let pos = (3, 64, 9);
+        ds.open_chest(1, pos.0, pos.1, pos.2);
+        ds.open_chest(2, pos.0, pos.1, pos.2);
+        ds.with_chest(1, |s| s.slots[0] = Some((50, 5)));
+        assert_eq!(ds.chest_session(2).unwrap().slots[0], Some((50, 5)));
+        ds.persist_chest_pos(pos);
+        // 关窗只清观看关系；内容按 pos 留存，另一观看者不受影响。
+        ds.close_chest(1);
+        assert!(ds.chest_session(1).is_none());
+        assert_eq!(ds.chest_session(2).unwrap().slots[0], Some((50, 5)));
+        // 模拟重启：内存清空后按 pos 重开，从 redb 认领。
+        ds.chest.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        ds.open_chest(3, pos.0, pos.1, pos.2);
+        assert_eq!(ds.chest_session(3).unwrap().slots[0], Some((50, 5)));
+        // 破坏取出内容后快照删除：再开是空箱。
+        assert_eq!(ds.take_chest_contents(pos), vec![(50, 5)]);
+        ds.chest.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        ds.open_chest(4, pos.0, pos.1, pos.2);
+        assert_eq!(ds.chest_session(4).unwrap().slots[0], None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

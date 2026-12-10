@@ -91,6 +91,52 @@ pub const ITEM_BREWING_STAND: i32 =
     crate::registry_id(mc_registry::ITEMS, "minecraft:brewing_stand") as i32;
 pub const BREWING_STAND_BLOCK_ID: u16 =
     crate::registry_id(mc_registry::BLOCKS, "minecraft:brewing_stand") as u16;
+/// P96 箱子全家：物品/方块 ID 均来自生成表（chest 方块 default_state 5544 / item 404；
+/// trapped 12975/852；铜箱 8 变体同族）。普通箱子与陷阱箱、铜箱右键开同一种
+/// 27 槽 generic_9x3 容器（见 mc-network `login_route::chest`）；末影箱的 per-player
+/// 内置背包语义本任务不做，明确不含在内（见 `is_chest_block`）。
+pub const ITEM_CHEST: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:chest") as i32;
+pub const CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:chest") as u16;
+pub const ITEM_TRAPPED_CHEST: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:trapped_chest") as i32;
+pub const TRAPPED_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:trapped_chest") as u16;
+pub const COPPER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:copper_chest") as u16;
+pub const EXPOSED_COPPER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:exposed_copper_chest") as u16;
+pub const WEATHERED_COPPER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:weathered_copper_chest") as u16;
+pub const OXIDIZED_COPPER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:oxidized_copper_chest") as u16;
+pub const WAXED_COPPER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:waxed_copper_chest") as u16;
+pub const WAXED_EXPOSED_COPPER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:waxed_exposed_copper_chest") as u16;
+pub const WAXED_WEATHERED_COPPER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:waxed_weathered_copper_chest") as u16;
+pub const WAXED_OXIDIZED_COPPER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:waxed_oxidized_copper_chest") as u16;
+
+/// P96：该 blockstate（服务端放置的 default_state）是否为可开 27 槽容器的箱子。
+/// 末影箱不在内：其内容是 per-player 的，打开/破坏语义与按坐标共享的
+/// 普通箱子不同，本任务明确不做（残留，见 login_route::chest 头注）。
+pub fn is_chest_block(block_id: u16) -> bool {
+    matches!(
+        block_id,
+        CHEST_BLOCK_ID
+            | TRAPPED_CHEST_BLOCK_ID
+            | COPPER_CHEST_BLOCK_ID
+            | EXPOSED_COPPER_CHEST_BLOCK_ID
+            | WEATHERED_COPPER_CHEST_BLOCK_ID
+            | OXIDIZED_COPPER_CHEST_BLOCK_ID
+            | WAXED_COPPER_CHEST_BLOCK_ID
+            | WAXED_EXPOSED_COPPER_CHEST_BLOCK_ID
+            | WAXED_WEATHERED_COPPER_CHEST_BLOCK_ID
+            | WAXED_OXIDIZED_COPPER_CHEST_BLOCK_ID
+    )
+}
 /// P69 酿造相关物品（bot 投喂 + 会话燃料/试剂判定，ID 随 codegen 漂移）。
 pub const ITEM_POTION: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:potion") as i32;
 pub const ITEM_SPLASH_POTION: i32 =
@@ -566,6 +612,35 @@ mod tests {
         assert!(!is_hoe_item(ITEM_STICK));
         assert_eq!(block_for_item(ITEM_BONE_MEAL), None);
         assert_eq!(block_for_item(ITEM_APPLE), None);
+    }
+
+    #[test]
+    fn p96_chest_block_ids_come_from_registry() {
+        // 生成表真值锁定（P96）：chest 方块 default_state 5544/物品 404；trapped 12975/852。
+        assert_eq!(CHEST_BLOCK_ID, 5544);
+        assert_eq!(ITEM_CHEST, 404);
+        assert_eq!(TRAPPED_CHEST_BLOCK_ID, 12975);
+        assert_eq!(ITEM_TRAPPED_CHEST, 852);
+        for b in [
+            CHEST_BLOCK_ID,
+            TRAPPED_CHEST_BLOCK_ID,
+            COPPER_CHEST_BLOCK_ID,
+            EXPOSED_COPPER_CHEST_BLOCK_ID,
+            WEATHERED_COPPER_CHEST_BLOCK_ID,
+            OXIDIZED_COPPER_CHEST_BLOCK_ID,
+            WAXED_COPPER_CHEST_BLOCK_ID,
+            WAXED_EXPOSED_COPPER_CHEST_BLOCK_ID,
+            WAXED_WEATHERED_COPPER_CHEST_BLOCK_ID,
+            WAXED_OXIDIZED_COPPER_CHEST_BLOCK_ID,
+        ] {
+            assert!(is_chest_block(b), "chest-family block {b} must open a container");
+            // 同名口径：可放回、可掉回同名物品（破坏箱子掉落链的前提）。
+            assert!(crate::blockitems::item_for_block_state(b).is_some());
+        }
+        let ender = crate::registry_id(mc_registry::BLOCKS, "minecraft:ender_chest") as u16;
+        assert!(!is_chest_block(ender), "ender chest is per-player: intentionally excluded");
+        assert!(!is_chest_block(crate::AIR_BLOCK_ID));
+        assert!(!is_chest_block(FURNACE_BLOCK_ID));
     }
 
     #[test]
