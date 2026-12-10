@@ -100,6 +100,9 @@ pub struct NetConfig {
     /// P102 生物（被动生物 MVP：生成/游走/同步/攻击击杀）开关；
     /// 默认 false 保持既有 e2e 包流（无生物同步、攻击包安全忽略），生产入口显式打开。
     pub with_mobs: bool,
+    /// P108 村民交易（窗口 9：右键村民开 offers / C2S select_trade 结算）开关；
+    /// 库默认 false 保持既有 e2e 包流（Interact 仍只安全忽略），生产入口显式打开。
+    pub with_trading: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P101 红石信号 MVP 开关；库默认 false（红石方块仍可放挖、灯门无响应），生产入口显式打开。
@@ -170,6 +173,7 @@ impl Default for NetConfig {
             equipment: false,
             potion_effects: false,
             with_mobs: false,
+            with_trading: false,
             tool_rules: false,
             redstone: false,
             socket_mode: SocketMode::Net,
@@ -227,6 +231,7 @@ impl NetConfig {
             equipment: false,
             potion_effects: false,
             with_mobs: false,
+            with_trading: false,
             tool_rules: false,
             redstone: false,
             socket_mode: SocketMode::Net,
@@ -416,6 +421,13 @@ impl NetConfig {
         self
     }
 
+    /// P108：开启村民交易（需同时 `.with_mobs(true)` 才能生成/命中村民；
+    /// 关闭时 Interact 与 select_trade 都安全忽略，旧包流逐字节不变）。
+    pub fn with_trading(mut self, enabled: bool) -> Self {
+        self.with_trading = enabled;
+        self
+    }
+
     /// P47：开启工具等级/时运/精准采集判定；默认关闭保持旧掉落测试逐字节不变。
     pub fn with_tool_rules(mut self, enabled: bool) -> Self {
         self.tool_rules = enabled;
@@ -600,6 +612,10 @@ mod tests {
         assert!(cfg.with_mobs);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).with_mobs);
         assert!(!NetConfig::default().with_mobs, "P102 must be opt-in to preserve legacy packet streams");
+        assert!(!NetConfig::default().with_trading, "P108 trading must be opt-in");
+        let cfg = NetConfig::default().with_trading(true);
+        assert!(cfg.with_trading);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).with_trading);
     }
 
     #[test]

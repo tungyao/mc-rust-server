@@ -70,6 +70,9 @@ pub const SMOKER_MENU_TYPE_ID: i32 = 22;
 pub const BREWING_STAND_MENU_TYPE_ID: i32 = 11;
 pub const SMITHING_MENU_TYPE_ID: i32 = 21;
 pub const STONECUTTER_MENU_TYPE_ID: i32 = 24;
+/// P108 村民交易菜单 `merchant` = **19**：与上方 `MenuType.<clinit>` 注册序
+/// （crafting=12 / smithing=21 / stonecutter=24 已逐项校准）同一推导链，jar 头注已记。
+pub const MERCHANT_MENU_TYPE_ID: i32 = 19;
 /// P96 箱子菜单类型 ID = **2**（`generic_9x3`，单箱 27 槽）。双源确认（不猜字节）：
 /// 1. jar 源：上方 `MenuType.<clinit>` 注册顺序真值 `generic_9x1..9x6(0–5)`，
 ///    故 generic_9x3 为第 3 个 = 2（且与已校准的 crafting=12 同一推导链互证：

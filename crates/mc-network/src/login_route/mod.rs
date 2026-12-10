@@ -14,6 +14,7 @@ pub mod crops;
 pub mod drop_sync;
 pub mod furnace;
 pub mod login;
+pub mod merchant; // P108：村民交易窗口 9（右键开窗 + select_trade 结算）
 pub mod potion_drink;
 pub mod smithing;
 pub mod stone;
@@ -1860,13 +1861,23 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             }
             Ok((id, payload)) if id == packets::PLAY_INTERACT_C2S_ID => {
                 // P102 右键交互：双源布局见 play_mob（wiki §Interact + Pumpkin SInteract
-                // 26.1+：entity+hand+LpVec3+sneak）。本阶段只安全解析、确认目标存在后
-                // 忽略（喂食/交易/骑乘分别归 p108/p107 在此入口扩展）；开关关时零处理。
-                if opts.with_mobs {
+                // 26.1+：entity+hand+LpVec3+sneak）。P108：交易开关开且目标是村民时
+                // 走 merchant 开窗；其它情况（含开关关）仍只安全忽略，不断线。
+                if opts.with_trading || opts.with_mobs {
                     match packets::decode_interact_c2s(&payload) {
                         Ok((act, _)) => {
                             if let Some(ds) = &opts.drops {
-                                let _ = crate::mob_sync::handle_mob_interact(opts, ds, act.entity_id);
+                                if opts.with_trading {
+                                    if let Err(e) = merchant::handle_villager_interact(
+                                        stream, opts, ds, act.entity_id,
+                                    ).await {
+                                        debug!("play uuid={} trade open failed ({e}), closing", profile.uuid);
+                                        break;
+                                    }
+                                } else {
+                                    // P102 旧口径：确认目标存在后不产生玩法效果。
+                                    let _ = crate::mob_sync::handle_mob_interact(opts, ds, act.entity_id);
+                                }
                             }
                         }
                         Err(e) => debug!("play uuid={} bad interact packet: {e}", profile.uuid),
@@ -1886,6 +1897,22 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 {
                     debug!("play uuid={} creative slot sync failed ({e}), closing", profile.uuid);
                     break;
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_SELECT_TRADE_C2S_ID => {
+                // P108 C2S 选交易（0x34，仅序号 VarInt）；开关关时安全忽略。
+                if opts.with_trading {
+                    match packets::decode_select_trade_c2s(&payload) {
+                        Ok((slot, _)) => {
+                            if let Some(ds) = &opts.drops {
+                                if let Err(e) = merchant::handle_select_trade(stream, opts, ds, slot).await {
+                                    debug!("play uuid={} select trade failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                            }
+                        }
+                        Err(e) => debug!("play uuid={} bad select_trade packet: {e}", profile.uuid),
+                    }
                 }
             }
             Ok((id, _)) if id == packets::PLAY_PUNCH_C2S_ID => {
