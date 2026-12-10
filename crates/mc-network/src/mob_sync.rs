@@ -7,9 +7,10 @@
 //!   `RemoveEntities(0x4E)`；
 //! - 位置变化走 `entity_position_sync(0x23)` 绝对坐标（含 on-ground），
 //!   hp/名字变化补 `SetEntityData(0x65)`；
-//! - 攻击命中在本连接的 play_loop 内结算（伤害常量见
-//!   `mc_world::mob::MOB_BAREHAND_DAMAGE`，理想化非 vanilla），死亡走现有
-//!   掉落/经验球池落子并同步（本任务不做 HurtAnimation/DamageEvent，发包归 p109）。
+//! - 攻击命中在本连接的 play_loop 内结算：空手保留 P102 的 2.0 基线，手持剑/镐
+//!   按 `mc_world::tools::mob_attack_damage` 档位分档（P109，理想化非 vanilla）；
+//!   死亡走现有掉落/经验球池落子并同步；P109 还给被打的生物广播
+//!   HurtAnimation/DamageEvent（双源见 `play_combat` 文件头）并施加简化击退。
 //!
 //! 本文件是 sync 层（发包），池本体在 `mc-world::mob`、池接入在
 //! `drop_state::mob`，三层分文件避免单文件超限。
@@ -26,6 +27,10 @@ use std::collections::HashSet;
 use std::io;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::debug;
+
+/// P109：玩家近战冷却（tick，50ms/拍 → 0.5s，与 vanilla 攻击间隔同量级）。
+/// 只在敌对战斗开关打开时生效；关闭时保留 P102 的"每包都结算"口径。
+pub const PLAYER_ATTACK_COOLDOWN_TICKS: u64 = 10;
 
 /// 攻击距离上限（眼位到生物脚中心，格；MVP 简化，不做方块遮挡射线判定，
 /// vanilla 的可见性/遮挡精确判定留 p109）。
@@ -218,6 +223,31 @@ pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
 /// 攻击命中结算（play_loop 的 Attack 分支调用）。`eye` 为攻击者眼位、
 /// `world` 用于死亡掉落落点。死亡时：先给攻击者发 Remove（mob），再把
 /// 掉落/经验球落入现有池并同步给攻击者与视距内其它连接（与挖掘掉落同序）。
+fn broadcast_mob_hurt(opts: &PlayOptions, mob: &MobEntity, eye: (f64, f64, f64)) {
+    let Some(hub) = &opts.hub else { return };
+    let chunk = mc_world::chunk_of_block(mob.pos.0.floor() as i32, mob.pos.2.floor() as i32);
+    let mut hurt = Vec::new();
+    packets::HurtAnimation {
+        entity_id: mob.id,
+        yaw: mc_world::yaw_toward(mob.pos, (eye.0, eye.2)) as f32,
+    }
+    .encode_body(&mut hurt);
+    let mut damage = Vec::new();
+    packets::DamageEvent::from_entity(
+        mob.id,
+        packets::DAMAGE_TYPE_PLAYER_ATTACK,
+        Some(crate::drop_state::PLAYER_ENTITY_ID),
+        Some(crate::drop_state::PLAYER_ENTITY_ID),
+        Some(eye),
+    )
+    .encode_body(&mut damage);
+    // 攻击者本人 + 视距内其它连接（hub.broadcast 排除 except，故补一次 unicast）。
+    hub.unicast(opts.conn_id, packets::PLAY_HURT_ANIMATION_S2C_ID, hurt.clone());
+    hub.unicast(opts.conn_id, packets::PLAY_DAMAGE_EVENT_S2C_ID, damage.clone());
+    hub.broadcast(opts.conn_id, chunk, packets::PLAY_HURT_ANIMATION_S2C_ID, &hurt);
+    hub.broadcast(opts.conn_id, chunk, packets::PLAY_DAMAGE_EVENT_S2C_ID, &damage);
+}
+
 pub(crate) async fn handle_mob_attack<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
@@ -240,12 +270,31 @@ pub(crate) async fn handle_mob_attack<S: AsyncRead + AsyncWrite + Unpin>(
         debug!("mob attack ignored out of range target={target_id}");
         return Ok(MobAttackOutcome::Ignored);
     }
-    let Some(outcome) = drops.apply_mob_damage(target_id, MOB_BAREHAND_DAMAGE) else {
+    // 手持档位 → 伤害：关敌对开关时恒用 P102 的 2.0 空手基线（包流/数值逐字节不变）。
+    let damage = if opts.with_hostile_combat {
+        if !drops.try_player_attack(opts.conn_id, PLAYER_ATTACK_COOLDOWN_TICKS) {
+            debug!("player attack ignored cooldown conn={}", opts.conn_id);
+            return Ok(MobAttackOutcome::Ignored);
+        }
+        let held = drops
+            .with_inventory(opts.conn_id, |inv| inv.held().map(|(id, _)| id))
+            .flatten();
+        mc_world::tools::mob_attack_damage(held)
+    } else {
+        MOB_BAREHAND_DAMAGE
+    };
+    let Some(outcome) = drops.apply_mob_damage(target_id, damage) else {
         return Ok(MobAttackOutcome::Ignored);
     };
+    if opts.with_hostile_combat {
+        // P109：受伤反馈真包 + 击退速度分量（简化，不做 vanilla 抗性/碰撞）。
+        broadcast_mob_hurt(opts, &outcome.entity, eye);
+        {
+            let mut mobs = drops.mobs.lock().unwrap_or_else(|p| p.into_inner());
+            mobs.knockback(target_id, dx, dz);
+        }
+    }
     if !outcome.died {
-        // 受伤反馈（HurtAnimation/DamageEvent）归 p109；本阶段下个同步拍由
-        // hp 差集自动补发 SetEntityData（health 字段）。
         return Ok(MobAttackOutcome::Hit {
             hp_left: outcome.hp_left,
         });

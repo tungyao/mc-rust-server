@@ -83,6 +83,63 @@ pub fn pickaxe_tier(item_id: Option<i32>) -> u8 {
     PICKAXES.iter().find(|t| t.item_id == id).map(|t| t.tier).unwrap_or(TIER_HAND)
 }
 
+// --- P109 近战伤害档位（复用同一套 TIER_* 序号，不引入附魔/暴击/冷却复杂度） ---
+
+/// 剑表：与镐子同档位序号，物品 ID 同样编译期查生成表。
+#[derive(Debug, Clone, Copy)]
+pub struct SwordSpec {
+    pub item_id: i32,
+    pub tier: u8,
+    pub name: &'static str,
+}
+
+macro_rules! sword {
+    ($name:literal, $tier:expr) => {
+        SwordSpec {
+            item_id: registry_id(mc_registry::ITEMS, concat!("minecraft:", $name)) as i32,
+            tier: $tier,
+            name: $name,
+        }
+    };
+}
+
+pub const SWORDS: &[SwordSpec] = &[
+    sword!("wooden_sword", TIER_WOOD),
+    sword!("stone_sword", TIER_STONE),
+    sword!("copper_sword", TIER_COPPER),
+    sword!("iron_sword", TIER_IRON),
+    sword!("diamond_sword", TIER_DIAMOND),
+    sword!("netherite_sword", TIER_NETHERITE),
+];
+
+/// 手持物品 → 近战档位：剑优先，其次镐子（P109 简化：镐子也能打，但伤害低于同档剑），
+/// 其余（含空手）为 `TIER_HAND`。
+pub fn melee_tier(item_id: Option<i32>) -> u8 {
+    let Some(id) = item_id else { return TIER_HAND };
+    SWORDS
+        .iter()
+        .find(|t| t.item_id == id)
+        .map(|t| t.tier)
+        .or_else(|| PICKAXES.iter().find(|t| t.item_id == id).map(|t| t.tier))
+        .unwrap_or(TIER_HAND)
+}
+
+/// 手持档位 → 对生物伤害（**理想化简化表，非 vanilla 公式**）：
+/// hand=2.0 保留 P102 空手基线，wood=3、stone=4、copper=5、iron=6、
+/// diamond=8、netherite=10。剑与同档镐子同伤害（不引入 vanilla 的剑专属加成、
+/// 暴击、附魔、攻击冷却；报告注明偏差）。
+pub fn mob_attack_damage(item_id: Option<i32>) -> f32 {
+    match melee_tier(item_id) {
+        TIER_WOOD => 3.0,
+        TIER_STONE => 4.0,
+        TIER_COPPER => 5.0,
+        TIER_IRON => 6.0,
+        TIER_DIAMOND => 8.0,
+        TIER_NETHERITE => 10.0,
+        _ => crate::mob::MOB_BAREHAND_DAMAGE,
+    }
+}
+
 /// 一条挖矿规则：方块 → 最低档位 + 基础掉落物品 + 是否吃时运。
 #[derive(Debug, Clone, Copy)]
 pub struct MiningRule {
@@ -277,6 +334,32 @@ mod tests {
             crate::drops_for_block(stone, 0, 60, 0, 777),
             "non-ore must not be affected by fortune"
         );
+    }
+
+    #[test]
+    fn melee_tiers_and_mob_damage_keep_barehand_baseline() {
+        // P102 基线：空手/非工具 = 2.0，不能被新表改变。
+        assert_eq!(mob_attack_damage(None), crate::mob::MOB_BAREHAND_DAMAGE);
+        assert_eq!(mob_attack_damage(None), 2.0);
+        let stone = mc_registry::item_id("minecraft:stone").unwrap() as i32;
+        assert_eq!(mob_attack_damage(Some(stone)), 2.0);
+        // 档位来自生成表（剑/镐同档），伤害单调递增；剑与同档镐同伤害。
+        for (name, expected_damage) in [
+            ("minecraft:wooden_sword", 3.0),
+            ("minecraft:stone_sword", 4.0),
+            ("minecraft:copper_sword", 5.0),
+            ("minecraft:iron_sword", 6.0),
+            ("minecraft:diamond_sword", 8.0),
+            ("minecraft:netherite_sword", 10.0),
+        ] {
+            let id = mc_registry::item_id(name).unwrap() as i32;
+            assert_eq!(mob_attack_damage(Some(id)), expected_damage, "{name}");
+        }
+        let iron_sword = mc_registry::item_id("minecraft:iron_sword").unwrap() as i32;
+        let iron_pick = mc_registry::item_id("minecraft:iron_pickaxe").unwrap() as i32;
+        assert_eq!(melee_tier(Some(iron_sword)), TIER_IRON);
+        assert_eq!(melee_tier(Some(iron_pick)), TIER_IRON);
+        assert_eq!(mob_attack_damage(Some(iron_sword)), mob_attack_damage(Some(iron_pick)));
     }
 
     #[test]

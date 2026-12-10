@@ -1,9 +1,11 @@
 //! admin_mobs: P102 生物后台端点（只兼容 26.3/777）。
 //!
 //! 从 `admin.rs` 拆出（文件预算）：
-//! - `POST /api/mob-spawn` `{type, near?, baby?, custom_name?}`：只入队
+//! - `POST /api/mob-spawn` `{type, category?, near?, baby?, custom_name?}`：只入队
 //!   （`DropState::enqueue_mob_command`），落子由全服 ticker / 连接侧 mob tick
 //!   drain 执行并经差集同步发包——admin 线程绝不直写 socket、也不直接落子池。
+//!   P109：`category:"hostile"` 才能生成敌对（僵尸/骷髅/蜘蛛）；不传 category
+//!   仍按 P102 被动语义（传 `"type":"zombie"` 不指定类别依旧 400）。
 //! - `POST /api/mob-kill` `{id}` 或 `{all:true}`：同样只入队清除（不掉落）。
 //! - `GET /api/mobs`：当前池快照列表（类型/坐标/hp 等）。
 //!
@@ -19,6 +21,8 @@ use super::admin::{AdminResponse, AdminState};
 struct MobSpawnReq {
     #[serde(rename = "type")]
     mob_type: Option<String>,
+    /// P109：`"hostile"` 生成敌对；缺省/`"passive"` 保持 P102 被动语义。
+    category: Option<String>,
     near: Option<String>,
     #[serde(default)]
     baby: bool,
@@ -59,8 +63,21 @@ pub(crate) fn handle_mob_spawn_post(state: &AdminState, body: &[u8]) -> AdminRes
         Some(n) => n,
         None => return AdminResponse::err(400, "type required"),
     };
-    let Some(spec) = mc_world::spec_by_name(name) else {
-        return AdminResponse::err(400, format!("unsupported mob type: {name}"));
+    let category = req
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("passive")
+        .to_ascii_lowercase();
+    let spec = match category.as_str() {
+        "passive" => mc_world::spec_by_name(name)
+            .filter(|s| s.category == mc_world::MobCategory::Passive),
+        "hostile" => mc_world::hostile_spec_by_name(name),
+        _ => None,
+    };
+    let Some(spec) = spec else {
+        return AdminResponse::err(400, format!("unsupported mob type: {name} (category={category})"));
     };
     // 锚点：near 在线玩家脚边（+2 格东），缺省出生点脚边（同一偏移口径）。
     let anchor = match req.near.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -97,6 +114,7 @@ pub(crate) fn handle_mob_spawn_post(state: &AdminState, body: &[u8]) -> AdminRes
             "ok": true,
             "queued": true,
             "type": spec.name,
+            "category": spec.category.as_str(),
             "entity_type_id": spec.entity_type_id,
             "anchor": [anchor.0, anchor.1, anchor.2],
             "baby": req.baby,
@@ -146,6 +164,7 @@ pub(crate) fn handle_mobs_get(state: &AdminState) -> AdminResponse {
             serde_json::json!({
                 "id": m.id,
                 "type": m.type_name(),
+                "category": m.category().map(|c| c.as_str()),
                 "entity_type_id": m.entity_type_id,
                 "pos": [m.pos.0, m.pos.1, m.pos.2],
                 "anchor": [m.anchor.0, m.anchor.1, m.anchor.2],
@@ -333,6 +352,60 @@ mod tests {
         let list = body_json(&route(&get("/api/mobs"), &st));
         assert_eq!(list["enabled"], false);
         assert_eq!(list["count"], 0);
+        let _ = std::fs::remove_dir_all(st.drops.save_dir());
+    }
+
+    /// P109：category 缺省仍是 P102 被动语义；`category:"hostile"` 才能生成敌对，
+    /// GET 列表带 category 字段；未知类别 400。
+    #[test]
+    fn hostile_category_spawn_and_list() {
+        let st = test_state(true);
+        assert_eq!(
+            route(&post("/api/mob-spawn", r#"{"type":"zombie"}"#), &st).status,
+            400,
+            "old no-category request keeps P102 semantics"
+        );
+        assert_eq!(
+            route(
+                &post("/api/mob-spawn", r#"{"type":"zombie","category":"weird"}"#),
+                &st
+            )
+            .status,
+            400
+        );
+        let r = route(
+            &post(
+                "/api/mob-spawn",
+                r#"{"type":"zombie","category":"hostile"}"#,
+            ),
+            &st,
+        );
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let v = body_json(&r);
+        assert_eq!(v["category"], "hostile");
+        assert_eq!(
+            v["entity_type_id"],
+            mc_registry::entity_id("minecraft:zombie").unwrap()
+        );
+        let r = route(
+            &post(
+                "/api/mob-spawn",
+                r#"{"type":"minecraft:skeleton","category":"hostile"}"#,
+            ),
+            &st,
+        );
+        assert_eq!(r.status, 200);
+        assert_eq!(st.drops.mob_pending_len(), 2);
+        st.drops.drain_mob_commands(&st.mutable);
+        let list = body_json(&route(&get("/api/mobs"), &st));
+        assert_eq!(list["count"], 2);
+        let cats: Vec<&str> = list["mobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["category"].as_str().unwrap())
+            .collect();
+        assert_eq!(cats, vec!["hostile", "hostile"]);
         let _ = std::fs::remove_dir_all(st.drops.save_dir());
     }
 }

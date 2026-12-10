@@ -100,6 +100,9 @@ pub struct NetConfig {
     /// P102 生物（被动生物 MVP：生成/游走/同步/攻击击杀）开关；
     /// 默认 false 保持既有 e2e 包流（无生物同步、攻击包安全忽略），生产入口显式打开。
     pub with_mobs: bool,
+    /// P109 敌对生物 AI + 玩家战斗受伤开关（库默认 false，保持 P102 被动行为与旧包流；
+    /// 生产入口显式打开）。关闭时不追击/不攻击/不发 HurtAnimation/DamageEvent。
+    pub with_hostile_combat: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P101 红石信号 MVP 开关；库默认 false（红石方块仍可放挖、灯门无响应），生产入口显式打开。
@@ -167,6 +170,7 @@ impl Default for NetConfig {
             equipment: false,
             potion_effects: false,
             with_mobs: false,
+            with_hostile_combat: false,
             tool_rules: false,
             redstone: false,
             socket_mode: SocketMode::Net,
@@ -223,6 +227,7 @@ impl NetConfig {
             equipment: false,
             potion_effects: false,
             with_mobs: false,
+            with_hostile_combat: false,
             tool_rules: false,
             redstone: false,
             socket_mode: SocketMode::Net,
@@ -408,6 +413,13 @@ impl NetConfig {
     /// 默认关闭，无生物包、攻击/交互包只安全忽略。
     pub fn with_mobs(mut self, enabled: bool) -> Self {
         self.with_mobs = enabled;
+        self
+    }
+
+    /// P109：开启敌对 AI、接触攻击与 HurtAnimation/DamageEvent 反馈（需同时
+    /// `.with_mobs(true)`）；库默认关闭，关闭时 P102 被动行为逐字节不变。
+    pub fn with_hostile_combat(mut self, enabled: bool) -> Self {
+        self.with_hostile_combat = enabled;
         self
     }
 

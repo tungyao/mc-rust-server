@@ -16,6 +16,7 @@ pub mod nbt;
 pub mod play_abilities;
 pub mod play_advancements;
 pub mod play_block;
+pub mod play_combat; // P109：HurtAnimation 0x2B / DamageEvent 0x19（双源见文件头）
 pub mod play_chat;
 pub mod play_chunk;
 pub mod play_command_execute;
@@ -98,6 +99,7 @@ pub use nbt::*;
 pub use play_abilities::*;
 pub use play_advancements::*;
 pub use play_block::*;
+pub use play_combat::*;
 pub use play_chat::*;
 pub use play_chunk::*;
 pub use play_command_execute::*;
@@ -311,6 +313,8 @@ mod registry_id_tests {
             (super::PLAY_MOVE_ROT_C2S_ID, "serverbound.play", "move_player_rot"),
             (super::PLAY_MOVE_FLAGS_C2S_ID, "serverbound.play", "move_player_status_only"),
             (super::PLAY_SET_HEALTH_S2C_ID, "clientbound.play", "set_health"),
+            (super::PLAY_HURT_ANIMATION_S2C_ID, "clientbound.play", "hurt_animation"),
+            (super::PLAY_DAMAGE_EVENT_S2C_ID, "clientbound.play", "damage_event"),
             (super::PLAY_UPDATE_ADVANCEMENTS_S2C_ID, "clientbound.play", "update_advancements"),
         ];
         for &(constant, state, name) in cases {

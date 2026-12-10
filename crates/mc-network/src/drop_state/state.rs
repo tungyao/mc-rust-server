@@ -157,6 +157,12 @@ pub struct DropState {
     pub(super) potion_effects_enabled: AtomicBool,
     // --- P102 生物：开关 / 待执行队列 / 独立 known 与已同步位置 / 启动恢复暂存 ---
     pub(super) mobs_enabled: AtomicBool,
+    /// P109：敌对 AI/战斗开关（库默认关；由 `NetConfig.with_hostile_combat` 在
+    /// 启动唯一 ticker 前注入）。关时 ticker 只做 P102 被动游走，连接侧不换包流。
+    pub(super) hostile_combat_enabled: AtomicBool,
+    /// P109：玩家近战冷却（conn_id → 上次成功出手的全局 tick；只由连接侧在
+    /// 攻击包路径读写，关开关时完全不走）。
+    pub(super) player_attack_tick: Mutex<HashMap<u64, u64>>,
     pub(super) mob_pending: Mutex<Vec<mc_world::MobCommand>>,
     pub(super) mob_known: Mutex<HashMap<u64, HashSet<i32>>>,
     /// per-conn 上次已发给客户端的生物状态（位置差补 0x23、hp/名字差补 0x65）。
@@ -244,6 +250,8 @@ impl DropState {
             mob_effects: Mutex::new(HashMap::new()),
             potion_effects_enabled: AtomicBool::new(false),
             mobs_enabled: AtomicBool::new(false),
+            hostile_combat_enabled: AtomicBool::new(false),
+            player_attack_tick: Mutex::new(HashMap::new()),
             mob_pending: Mutex::new(Vec::new()),
             mob_known: Mutex::new(HashMap::new()),
             mob_synced: Mutex::new(HashMap::new()),

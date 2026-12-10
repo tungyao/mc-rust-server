@@ -286,6 +286,23 @@ const dashboardTemplate = `
       <template #footer><span class="muted">断线写 redb block_entities 表，重进 Join 恢复；不发 0x06，不改包流。快照含 persisted/owner/last_saved/screen_open。</span></template>
     </n-card>
 
+    <n-card size="small" title="生物（P102 / P109 敌对）">
+      <div class="row">
+        <span class="label">类型</span>
+        <n-select v-model:value="mobType" :options="mobTypeOptions" size="small" style="width: 150px" />
+        <span class="label">类别</span>
+        <n-select v-model:value="mobCategory" :options="mobCategoryOptions" size="small" style="width: 120px" />
+        <span class="label">靠近玩家</span>
+        <n-select v-model:value="mobNear" :options="userOptions" filterable clearable
+                  placeholder="缺省=出生点" size="small" style="width: 200px" />
+        <n-button size="small" type="primary" :loading="mobBusy" @click="spawnMob">生成</n-button>
+        <n-button size="tiny" @click="killAllMobs">清空生物</n-button>
+        <span class="muted">{{ mobMsg }}</span>
+      </div>
+      <pre class="kv">{{ mobText }}</pre>
+      <template #footer><span class="muted">敌对生物需 category=hostile；AI/攻击受 NetConfig 开关控制，库默认关、生产开。</span></template>
+    </n-card>
+
     <n-card size="small" title="广播">
       <n-alert type="warning" :show-icon="false">
         未实现：777 system_chat 包体无抓包真值，不猜字节（见计划 §6.4）。接口返回 501。
@@ -721,15 +738,70 @@ export const Dashboard = {
       }
     }
 
+    // P109 生物卡片：GET /api/mobs 轮询 + POST /api/mob-spawn（带 category）
+    const mobs = ref(null);
+    const mobText = computed(() => mobs.value === null
+      ? 'loading…'
+      : JSON.stringify(mobs.value, null, 2));
+    const mobType = ref('pig');
+    const mobCategory = ref('passive');
+    const mobNear = ref(null);
+    const mobMsg = ref('');
+    const mobBusy = ref(false);
+    const mobTypeOptions = [
+      { label: '猪 passive', value: 'pig' },
+      { label: '牛 passive', value: 'cow' },
+      { label: '羊 passive', value: 'sheep' },
+      { label: '鸡 passive', value: 'chicken' },
+      { label: '僵尸 hostile', value: 'zombie' },
+      { label: '骷髅 hostile', value: 'skeleton' },
+      { label: '蜘蛛 hostile', value: 'spider' },
+    ];
+    const mobCategoryOptions = [
+      { label: '被动', value: 'passive' },
+      { label: '敌对', value: 'hostile' },
+    ];
+    async function refreshMobs() {
+      try {
+        mobs.value = await jget('/api/mobs');
+      } catch (e) {
+        mobMsg.value = 'fetch failed: ' + e;
+      }
+    }
+    async function spawnMob() {
+      mobBusy.value = true;
+      try {
+        const body = { type: mobType.value, category: mobCategory.value };
+        if (mobNear.value) body.near = mobNear.value;
+        const r = await jpost('/api/mob-spawn', body);
+        mobMsg.value = r.status === 200 ? '已入队，等待 ticker 落子' : `HTTP ${r.status}`;
+        await refreshMobs();
+      } catch (e) {
+        mobMsg.value = 'fetch failed: ' + e;
+      } finally {
+        mobBusy.value = false;
+      }
+    }
+    async function killAllMobs() {
+      try {
+        const r = await jpost('/api/mob-kill', { all: true });
+        mobMsg.value = r.status === 200 ? '已入队清空' : `HTTP ${r.status}`;
+        await refreshMobs();
+      } catch (e) {
+        mobMsg.value = 'fetch failed: ' + e;
+      }
+    }
+
     const timers = [];
     onMounted(async () => {
       await Promise.all([
         loadItems(), refreshWorld(), refreshOnline(),
-        loadTools(), loadRecipes(), loadCraft9(),
+        loadTools(), loadRecipes(), loadCraft9(), refreshMobs(),
       ]);
       timers.push(setInterval(refreshWorld, 5000));
       timers.push(setInterval(refreshOnline, 2000));
       timers.push(setInterval(loadCraft9, 2000));
+      timers.push(setInterval(refreshMobs, 2000));
     });
     onBeforeUnmount(() => timers.forEach(clearInterval));
 
@@ -751,6 +823,8 @@ export const Dashboard = {
       xpUser, xpAmount, xpMsg, grantXp,
       foodUser, foodValue, satValue, foodMsg, setFood,
       statUser, statFrom, statTo, statRows, statMsg, loadStats,
+      mobs, mobText, mobType, mobTypeOptions, mobCategory, mobCategoryOptions,
+      mobNear, mobMsg, mobBusy, spawnMob, killAllMobs,
     };
   },
 };

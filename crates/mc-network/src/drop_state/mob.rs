@@ -58,6 +58,30 @@ impl DropState {
         self.mobs_enabled.load(Ordering::Relaxed)
     }
 
+    /// P109：由 `serve()` 从 `NetConfig.with_hostile_combat` 一次性注入（连接侧
+    /// 开关走 `PlayOptions`）。库默认关，关时 ticker 不追击、连接侧不改包流。
+    pub fn set_hostile_combat_enabled(&self, enabled: bool) {
+        self.hostile_combat_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn hostile_combat_enabled(&self) -> bool {
+        self.hostile_combat_enabled.load(Ordering::Relaxed)
+    }
+
+    /// P109：玩家近战冷却（只用全局 tick 计数，无墙钟）。返回 `true` 表示本次
+    /// 出手可以结算并占用冷却；`false` 表示冷却未走完（安全忽略，不断线）。
+    pub(crate) fn try_player_attack(&self, conn_id: u64, cooldown_ticks: u64) -> bool {
+        let now = self.tick_count.load(Ordering::Relaxed);
+        let mut map = self.player_attack_tick.lock().unwrap_or_else(|p| p.into_inner());
+        match map.get(&conn_id) {
+            Some(last) if now.saturating_sub(*last) < cooldown_ticks => false,
+            _ => {
+                map.insert(conn_id, now);
+                true
+            }
+        }
+    }
+
     /// 后台/测试入队一条生物命令（只入队，不落子、不发包）。
     pub fn enqueue_mob_command(&self, cmd: MobCommand) {
         self.mob_pending

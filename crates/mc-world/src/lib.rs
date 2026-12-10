@@ -39,8 +39,11 @@ pub use fluid::{
 pub use survival::{SurvivalState, food_for_item};
 pub use items::{ItemEntities, ItemEntity};
 pub use mob::{
-    spec_by_name, spec_by_type_id, MobCategory, MobCommand, MobDamageOutcome, MobEntities,
-    MobEntity, MobRecord, MobSpec, MOB_BAREHAND_DAMAGE,
+    hostile_in_aggro, hostile_spec_by_name, hostile_specs, passive_specs, spec_by_name,
+    spec_by_type_id, yaw_toward, HostileAttack, MobCategory, MobCommand, MobDamageOutcome,
+    MobEntities, MobEntity, MobRecord, MobSpec, HOSTILE_AGGRO_HEIGHT, HOSTILE_AGGRO_RADIUS,
+    HOSTILE_ATTACK_COOLDOWN_TICKS, HOSTILE_ATTACK_DAMAGE, HOSTILE_ATTACK_RANGE,
+    HOSTILE_CHASE_SPEED, KNOCKBACK_DAMPING, KNOCKBACK_EPS, MOB_BAREHAND_DAMAGE,
 };
 pub use inventory::PlayerInventory;
 pub use inventory_components::StackWithComponents;

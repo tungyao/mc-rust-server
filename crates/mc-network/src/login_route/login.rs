@@ -100,6 +100,8 @@ pub struct PlayOptions {
     pub potion_effects: bool,
     /// P102 生物同步开关（默认关闭，旧包流不变；关闭时攻击/交互包安全忽略）。
     pub with_mobs: bool,
+    /// P109 敌对 AI/战斗反馈开关（默认关闭；关时生物仍按 P102 被动游走）。
+    pub with_hostile_combat: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P101 红石信号 MVP 开关（默认关闭；开时编辑后同步重算、拉杆可右键翻转）。
@@ -157,6 +159,7 @@ impl PlayOptions {
             potion_effects: false,
             redstone: false,
             with_mobs: false,
+            with_hostile_combat: false,
         }
     }
 
@@ -312,6 +315,12 @@ impl PlayOptions {
     /// P102：打开生物同步与攻击结算（需同时带 drops/mutable_world/hub；默认关闭）。
     pub fn with_mobs(mut self, enabled: bool) -> Self {
         self.with_mobs = enabled;
+        self
+    }
+
+    /// P109：打开敌对战斗反馈（手持档位伤害、击退、生物受伤包；默认关闭）。
+    pub fn with_hostile_combat(mut self, enabled: bool) -> Self {
+        self.with_hostile_combat = enabled;
         self
     }
 

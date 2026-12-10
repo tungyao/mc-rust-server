@@ -141,6 +141,8 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
         drops.set_world_time(Arc::clone(&config.world_time));
         // P102：生物开关在启动 ticker 前注入，并按当前世界恢复存量活体生物（构造时已抬分配器）。
         drops.set_mobs_enabled(config.with_mobs);
+        // P109：敌对 AI 开关必须在唯一 ticker 启动前注入；关时 ticker 只跑 P102 被动游走。
+        drops.set_hostile_combat_enabled(config.with_hostile_combat && config.with_mobs);
         if config.with_mobs {
             let adopted = drops.adopt_persisted_mobs(world);
             if adopted > 0 {
