@@ -6,6 +6,7 @@ mod admin_redstone; // P101：/api/redstone 只读快照（独立小模块避 ad
 mod admin_items;
 mod admin_potion_effects;
 mod admin_mobs; // P102：/api/mobs、/api/mob-spawn、/api/mob-kill（只入队，ticker drain）
+mod admin_trades; // P108：/api/trades、/api/trade-open（只入队 hub/DropState，不直写 socket）
 mod admin_scoreboard;
 mod admin_tab;
 mod config;
@@ -202,6 +203,8 @@ fn main() {
         // P102：生产入口开启生物同步与攻击结算（库默认关，旧 e2e 包流不变；
         // 关时无生物同步、攻击包安全忽略）。
         .with_mobs(true)
+        // P108：生产入口开启村民交易（窗口 9/menu 19；库默认关保持旧 e2e 包流）。
+        .with_trading(true)
         // P96：生产入口开启箱子容器（窗口 6/generic_9x3，27 槽按坐标共享 +
         // redb 落盘；库默认关保持既有 e2e 包流）。
         .with_chest_container(true)

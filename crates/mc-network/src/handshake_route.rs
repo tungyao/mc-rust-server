@@ -76,6 +76,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 potion_effects: config.potion_effects,
                 redstone: config.redstone,
                 with_mobs: config.with_mobs,
+                with_trading: config.with_trading,
             };
             handle_login_with_options(stream, addr, &tx, opts).await?;
         }

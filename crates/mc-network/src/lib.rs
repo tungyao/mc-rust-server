@@ -49,6 +49,9 @@ pub use login_route::{
     enter_play, enter_play_with_events, enter_play_with_options, handle_login_with_options,
     notify_login_success, PlayOptions,
 };
+pub use login_route::merchant::{
+    build_merchant_offers_body, build_open_screen_body, queue_trade_open, MERCHANT_GUI_TITLE,
+};
 pub use play_events::PlayEvent;
 pub use player_abilities::{abilities_body, abilities_for_mode, apply_gamemode};
 pub use player_info::{announce_leave_info, gamemode_id, note_keepalive_sent, refresh_latency, send_join_player_info};
@@ -111,6 +114,10 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
     // P54 A3：启动期锁定广播限流开关（默认关，改包序风险待真机确认）。
     if let Some(hub) = &config.hub {
         hub.set_throttle(config.broadcast_throttle);
+    }
+    // P108：交易开关与会话/次数状态在 admin 与 net 线程间共享，启动期一次性注入。
+    if let Some(drops) = &config.drops {
+        drops.set_trading_enabled(config.with_trading);
     }
     // P54 A6：唯一物理 ticker 同时推进全局时间/天气；天气到期回晴走 0x27 真包
     //（P79 broadcast_weather 全服广播，hub 未注入时只记日志）。

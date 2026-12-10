@@ -23,6 +23,7 @@ pub mod stonecutting; // P67：切石机 351 配方（jar 直提，单物品输�
 pub mod store; // P36：redb 自有世界存储原型（不接入生产路径，不做 Anvil）
 pub mod mob; // P102：生物实体池纯逻辑（被动生物 MVP；p107/p108/p109 在此扩展）
 pub mod tools;
+pub mod trading; // P108：村民交易 MVP（简化价目表 + P100 组件保真背包事务）
 pub mod uuid_migration; // P51：玩家存档 username → 稳定 UUID 键迁移
 pub mod world_time; // P54 A6：全局时间/天气服务端状态
 pub mod worldgen;
@@ -40,10 +41,14 @@ pub use survival::{SurvivalState, food_for_item};
 pub use items::{ItemEntities, ItemEntity};
 pub use mob::{
     spec_by_name, spec_by_type_id, MobCategory, MobCommand, MobDamageOutcome, MobEntities,
-    MobEntity, MobRecord, MobSpec, MOB_BAREHAND_DAMAGE,
+    MobEntity, MobRecord, MobSpec, MOB_BAREHAND_DAMAGE, villager_spec,
 };
 pub use inventory::PlayerInventory;
 pub use inventory_components::StackWithComponents;
+pub use trading::{
+    is_villager, offer_for, apply_trade, villager_trade_specs, TradeError, TradeSpec, TradeUseState,
+    villager_entity_type_id,
+};
 pub use mutable::{
     chunk_of_block, is_placeable, is_replaceable, with_journal_actor, MutableWorld,
     DEFAULT_PLACE_BLOCK_ID, EYE_HEIGHT, MAX_REACH, PLACEABLE_BLOCK_IDS, WORLD_TOP_Y,

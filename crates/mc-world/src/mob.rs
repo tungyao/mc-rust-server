@@ -123,11 +123,29 @@ pub fn passive_specs() -> Vec<MobSpec> {
     ]
 }
 
+/// P108 村民规格（registry `minecraft:villager`，本项目只作为交易实体；
+/// 死亡掉落/经验取 0，血量取理想化 20，非 vanilla 精确值）。单独列出而不并入
+/// `passive_specs()`，保持 P102 四种被动生物表与既有单测逐项不变。
+pub fn villager_spec() -> MobSpec {
+    MobSpec {
+        name: "villager",
+        entity_type_id: crate::trading::villager_entity_type_id(),
+        max_hp: 20.0,
+        xp: 0,
+        drops: &[],
+        category: MobCategory::Villager,
+    }
+}
+
 /// 按实体类型 id 查规格（未支持类型返回 None，生成时拒绝）。
 pub fn spec_by_type_id(entity_type_id: i32) -> Option<MobSpec> {
     passive_specs()
         .into_iter()
         .find(|s| s.entity_type_id == entity_type_id)
+        .or_else(|| {
+            let v = villager_spec();
+            (v.entity_type_id == entity_type_id).then_some(v)
+        })
 }
 
 /// 按名查规格（接受短名与 `minecraft:` 全名；后台 `/api/mob-spawn` 用）。

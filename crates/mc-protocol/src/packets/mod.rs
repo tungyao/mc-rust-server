@@ -29,6 +29,7 @@ pub mod play_login;
 pub mod play_mob_effect;
 pub mod play_player_chat;
 pub mod play_mob; // P102：生物 Spawn/元数据 + C2S Attack/Interact（双源见文件头）
+pub mod play_merchant; // P108：Merchant Offers 0x35 / Select Trade 0x34（三源见文件头）
 pub mod play_recipe_book;
 pub mod play_scoreboard;
 pub mod play_sync;
@@ -109,6 +110,7 @@ pub use play_equipment::*;
 pub use play_info::*;
 pub use play_login::*;
 pub use play_mob_effect::*;
+pub use play_merchant::*;
 pub use play_player_chat::*;
 pub use play_mob::*;
 pub use play_recipe_book::*;
@@ -312,6 +314,8 @@ mod registry_id_tests {
             (super::PLAY_MOVE_FLAGS_C2S_ID, "serverbound.play", "move_player_status_only"),
             (super::PLAY_SET_HEALTH_S2C_ID, "clientbound.play", "set_health"),
             (super::PLAY_UPDATE_ADVANCEMENTS_S2C_ID, "clientbound.play", "update_advancements"),
+            (super::PLAY_MERCHANT_OFFERS_S2C_ID, "clientbound.play", "merchant_offers"),
+            (super::PLAY_SELECT_TRADE_C2S_ID, "serverbound.play", "select_trade"),
         ];
         for &(constant, state, name) in cases {
             assert_eq!(
