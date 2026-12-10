@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 pub mod block_edit;
 pub mod chest;
 pub mod command_exec;
+pub mod creative_slot; // P104：0x39 → 9 格创造栏 + S2C 单槽同步
 pub mod brewing;
 pub mod craft9;
 pub mod crops;
@@ -1872,11 +1873,23 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                 }
             }
-            Ok((id, _)) if id == packets::PLAY_PUNCH_C2S_ID
-                || id == packets::PLAY_SET_CREATIVE_SLOT_C2S_ID =>
-            {
-                // 挥拳/创造背包点选：P18 只忽略不断线（Slot 的 data component 需注册表驱动解码，
-                // 误解析会错位整条 TCP 流），只忽略不断线已由单测覆盖。
+            Ok((id, payload)) if id == packets::PLAY_SET_CREATIVE_SLOT_C2S_ID => {
+                // P104：Short + delimited Slot 双源确认布局（见 play_creative_slot 头）。
+                // 开关关时零解析零发包（安全忽略）；畸形包只丢包不断线；写后回读单槽同步。
+                if let Err(e) = creative_slot::handle_creative_slot_c2s(
+                    stream,
+                    opts,
+                    &profile.uuid,
+                    &payload,
+                )
+                .await
+                {
+                    debug!("play uuid={} creative slot sync failed ({e}), closing", profile.uuid);
+                    break;
+                }
+            }
+            Ok((id, _)) if id == packets::PLAY_PUNCH_C2S_ID => {
+                // 挥拳动画：只忽略不断线（无状态变化）。
                 debug!(
                     "play uuid={} c2s id={id:#04x} ignored (no state change)",
                     profile.uuid

@@ -49,6 +49,7 @@ pub use login_route::{
     enter_play, enter_play_with_events, enter_play_with_options, handle_login_with_options,
     notify_login_success, PlayOptions,
 };
+pub use login_route::creative_slot::{encode_creative_slot_sync, give_creative};
 pub use play_events::PlayEvent;
 pub use player_abilities::{abilities_body, abilities_for_mode, apply_gamemode};
 pub use player_info::{announce_leave_info, gamemode_id, note_keepalive_sent, refresh_latency, send_join_player_info};

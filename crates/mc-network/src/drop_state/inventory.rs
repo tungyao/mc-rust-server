@@ -201,6 +201,8 @@ impl DropState {
         // P96：箱子同样只清观看关系；27 槽内容按 pos 留在共享格/redb（重进同坐标仍见）。
         self.close_chest(conn_id);
         self.drag.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        // P104：创造快捷栏只存内存、断线清（选择不落盘，见 creative.rs 头）。
+        self.creative_clear_conn(conn_id);
         self.lock_tags().remove(&conn_id);
         self.survival.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         // P53：连接级玩法状态随断线清理；背包里的存档字段保留。

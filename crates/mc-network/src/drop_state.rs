@@ -20,6 +20,7 @@
 //! 玩法开关见 `gameplay`，会话落盘见 `session_persist`。
 
 mod advancements;
+pub mod creative; // P104：创造快捷栏 9 格 per-conn 状态
 mod gameplay;
 mod mob_effects;
 mod growth;
