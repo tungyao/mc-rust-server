@@ -14,8 +14,8 @@
 //! 内存锁之后做（P38 锁纪律）。ticker 只推进内存态，完成/变更时直写 redb。
 
 use super::{
-    BrewSession, CampfireSession, ChestSession, Craft9Session, DragState, DropState, FurnaceSession,
-    SmithSession, StoneSession,
+    BrewSession, CampfireSession, ChestSession, Craft9Session, DragState, DropState, EnchantSession,
+    FurnaceSession, SmithSession, StoneSession,
 };
 use mc_world::store::{self as S, CraftSnapshot, craft_container_key};
 use tracing::{debug, warn};
@@ -823,6 +823,40 @@ impl DropState {
     /// P67：在会话锁内执行闭包（锁顺序：先 stone、再 inventory）。
     pub fn with_stone<R>(&self, conn_id: u64, f: impl FnOnce(&mut StoneSession) -> R) -> Option<R> {
         self.stone.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P106：右键附魔台后开会话（同格重复开保留输入/青金石；跨格重开建新会话）。
+    /// 附魔台会话只存内存（不落盘），故不调用 `persist_*`。
+    pub fn open_enchant(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let same = self
+            .enchant
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z) == (x, y, z))
+            .unwrap_or(false);
+        if same {
+            return;
+        }
+        self.enchant.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            conn_id,
+            EnchantSession { x, y, z, input: None, lapis: None },
+        );
+    }
+
+    /// P106：关闭附魔台会话（输入/青金石由调用方先退回背包，此处只删会话）。
+    pub fn close_enchant(&self, conn_id: u64) {
+        self.enchant.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+    }
+
+    /// P106：附魔台会话快照。
+    pub fn enchant_session(&self, conn_id: u64) -> Option<EnchantSession> {
+        self.enchant.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P106：在附魔台会话锁内执行闭包（锁顺序：先 enchant、再 inventory）。
+    pub fn with_enchant<R>(&self, conn_id: u64, f: impl FnOnce(&mut EnchantSession) -> R) -> Option<R> {
+        self.enchant.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
     /// P68：右键炉子/高炉/烟熏炉后开会话（同格重复开保留进度；换格/换种先落旧盘）。

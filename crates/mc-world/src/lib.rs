@@ -5,6 +5,7 @@ pub mod brewing; // P69：酿造 279（含 potion_contents 组分，服务端按
 pub mod crafting;
 pub mod crops;
 pub mod drops;
+pub mod enchanting; // P106：附魔台纯逻辑（holder 常量 + 确定性选附魔 + 组件写入）
 pub mod fluid;
 pub mod furnace; // P68：炉子全家（smelting/blasting/smoking/campfire，tag 展开）
 pub mod inventory;

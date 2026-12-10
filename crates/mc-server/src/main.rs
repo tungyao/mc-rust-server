@@ -2,6 +2,7 @@
 //! 模块：config/resources/systems/net_thread/play/movement/persist/admin
 mod admin;
 mod admin_effects;
+mod admin_enchant; // P106：/api/enchant 真附魔组件写入
 mod admin_redstone; // P101：/api/redstone 只读快照（独立小模块避 admin.rs 预算）
 mod admin_items;
 mod admin_potion_effects;
@@ -205,6 +206,8 @@ fn main() {
         // P96：生产入口开启箱子容器（窗口 6/generic_9x3，27 槽按坐标共享 +
         // redb 落盘；库默认关保持既有 e2e 包流）。
         .with_chest_container(true)
+        // P106：生产入口开启附魔台（窗口 13/menu=13，真附魔写物品组件；库默认关）。
+        .with_enchant_table(true)
         // P47：生产入口开启挖掘进度 0x05 广播（旧 e2e 默认关闭，包流不变）。
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。

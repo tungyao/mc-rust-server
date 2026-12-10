@@ -841,3 +841,53 @@ async fn admin_effects_endpoints_deliver_to_live_client() {
     env.shutdown.store(true, Ordering::SeqCst);
     let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
 }
+
+/// P106：`POST /api/enchant` 给背包物品写真附魔组件，并给在线连接补发 window-0 全量。
+#[tokio::test]
+async fn admin_enchant_writes_components_and_syncs_inventory() {
+    let env = boot().await;
+    let mut s = join(env.game, "E2EEnchanter").await;
+    for _ in 0..50 {
+        let (_, b) = http(env.admin, "GET", "/api/online", "").await;
+        if j(&b)["count"] == 1 { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let pick = mc_registry::item_id("minecraft:iron_pickaxe").unwrap() as i64;
+    let (st, b) = http(
+        env.admin, "POST", "/api/give",
+        r#"{"username":"E2EEnchanter","item":"minecraft:iron_pickaxe","count":1}"#,
+    ).await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    // give 已补发一次全量：先排掉，再读本端点补发的那次。
+    let (_, b) = http(env.admin, "GET", "/api/inventory?username=E2EEnchanter", "").await;
+    let slots = j(&b)["slots"].as_array().unwrap().clone();
+    let slot = slots.iter()
+        .find(|e| e[1].as_i64() == Some(pick))
+        .expect("pickaxe in inventory")[0].as_i64().unwrap() as usize;
+    let (st, b) = http(
+        env.admin, "POST", "/api/enchant",
+        &format!(r#"{{"username":"E2EEnchanter","slot":{slot},"enchant":"fortune","level":2}}"#),
+    ).await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    let body = j(&b);
+    assert_eq!(body["holder"], mc_world::enchanting::FORTUNE_HOLDER);
+    assert_eq!(body["glint"], true);
+    assert_eq!(body["delivered"], true);
+    let mut saw_component = false;
+    for _ in 0..20 {
+        let (id, payload) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        if id == packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID {
+            let c = packets::SetContainerContent::decode_body(&payload).unwrap().0;
+            if c.window_id == 0 && c.slots.get(slot).map(|s| s.enchantments().is_some()).unwrap_or(false) {
+                assert_eq!(c.slots[slot].glint(), Some(true));
+                assert_eq!(c.slots[slot].enchantments(), Some(vec![(mc_world::enchanting::FORTUNE_HOLDER, 2)]));
+                saw_component = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_component, "admin enchant must push window-0 content with components");
+    env.drops.stop_global_tick();
+    env.shutdown.store(true, Ordering::SeqCst);
+    let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
+}

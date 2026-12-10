@@ -130,6 +130,9 @@ pub struct NetConfig {
     /// P96 箱子容器（窗口 6/generic_9x3）开关：库默认关保持旧 e2e 包流，
     /// 生产入口显式开；关闭时右键箱子回退现状（只 Ack、无 OpenScreen）。
     pub chest_container: bool,
+    /// P106 附魔台（窗口 13/menu=13）开关：库默认关保持旧 e2e 包流，
+    /// 生产入口显式开；关闭时不发 0x3c/0x12，窗口 13 的 click 原样忽略。
+    pub enchant_table: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -181,6 +184,7 @@ impl Default for NetConfig {
             world_time: Arc::new(WorldTimeState::default()),
             craft_session_persist: true,
             chest_container: false,
+            enchant_table: false,
         }
     }
 }
@@ -237,6 +241,7 @@ impl NetConfig {
             world_time: Arc::new(WorldTimeState::default()),
             craft_session_persist: true,
             chest_container: false,
+            enchant_table: false,
         }
     }
 
@@ -494,6 +499,13 @@ impl NetConfig {
         self.chest_container = enabled;
         self
     }
+
+    /// P106：开启附魔台（右键方块发 0x3c + 0x12，C2S 点击窗口 13 走组件会话）。
+    /// 默认关闭以保持既有包流；生产入口显式打开。
+    pub fn with_enchant_table(mut self, enabled: bool) -> Self {
+        self.enchant_table = enabled;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -523,6 +535,11 @@ mod tests {
         assert!(!cfg.command_execute, "P95 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.potion_effects, "P94 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.chest_container, "P96 chest GUI must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.enchant_table, "P106 enchant table must be opt-in to preserve legacy packet streams");
+        assert!(
+            NetConfig::default().with_enchant_table(true).enchant_table,
+            "P106 enchant table passthrough"
+        );
         assert_eq!(cfg.max_players, 42);
         assert!(
             NetConfig::default().with_chest_container(true).chest_container,

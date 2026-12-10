@@ -2,6 +2,7 @@
 //! 二进制入口见 `main.rs`（两边各自编译一份 `admin`，无共享状态）。
 pub mod admin;
 pub mod admin_effects;
+pub mod admin_enchant; // P106：/api/enchant 真附魔组件写入（与 main.rs 同步声明）
 pub mod admin_redstone; // P101：/api/redstone 只读快照（与 main.rs 同步声明）
 pub mod admin_items;
 pub mod admin_potion_effects;
