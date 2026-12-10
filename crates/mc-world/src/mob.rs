@@ -1234,7 +1234,7 @@ mod tests {
         );
         assert_eq!(boat.category, MobCategory::Vehicle);
         assert_eq!(cart.category, MobCategory::Vehicle);
-        assert!(spec_by_name("zombie").is_none());
+        assert_eq!(spec_by_name("zombie").unwrap().category, MobCategory::Hostile);
 
         let mut mobs = MobEntities::new();
         mobs.spawn(2000, boat.entity_type_id, (3.5, 65.0, 4.5), 65.0, false, None)
