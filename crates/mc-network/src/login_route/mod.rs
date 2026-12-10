@@ -5,6 +5,7 @@
 //! 区块包体优先走共享 `ChunkCache`；连接结束在所有退出路径恰好投递一次 Disconnect。
 use tokio::io::{AsyncRead, AsyncWrite};
 pub mod block_edit;
+pub mod command_exec;
 pub mod craft9;
 pub mod stone;
 pub mod furnace;
@@ -2189,6 +2190,59 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         debug!("play uuid={} client_command action={action} ignored", profile.uuid);
                     }
                     Err(e) => debug!("play uuid={} bad client_command: {e}", profile.uuid),
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_CHAT_COMMAND_C2S_ID => {
+                // P95 命令真执行（logic 任务调用权威路径；开关关时仍安全忽略，不断线）。
+                // 畸形整包拒绝：解码失败/尾巴字节只记日志，绝不 break 断线。
+                if opts.command_execute {
+                    match packets::ChatCommand::decode_body(&payload) {
+                        Ok((cmd, used)) if used == payload.len() => {
+                            if let Err(e) = command_exec::handle_chat_command(
+                                stream, opts, &conn_user, &cmd.command,
+                            )
+                            .await
+                            {
+                                debug!("play uuid={} chat_command exec failed ({e}), closing", profile.uuid);
+                                break;
+                            }
+                        }
+                        Ok((_, used)) => {
+                            debug!(
+                                "play uuid={} bad chat_command trailing bytes used={used} len={}",
+                                profile.uuid,
+                                payload.len()
+                            );
+                        }
+                        Err(e) => debug!("play uuid={} bad chat_command: {e}", profile.uuid),
+                    }
+                } else {
+                    debug!("play uuid={} c2s chat_command ignored (command_execute off)", profile.uuid);
+                }
+            }
+            Ok((id, payload)) if id == packets::PLAY_COMMAND_SUGGESTION_C2S_ID => {
+                // P95 补全响应（同上：开关关忽略，畸形整包拒绝不断线）。
+                if opts.command_execute {
+                    match packets::CommandSuggestionRequest::decode_body(&payload) {
+                        Ok((req, used)) if used == payload.len() => {
+                            if let Err(e) =
+                                command_exec::handle_suggestion_request(stream, opts, &req).await
+                            {
+                                debug!("play uuid={} command_suggestion failed ({e}), closing", profile.uuid);
+                                break;
+                            }
+                        }
+                        Ok((_, used)) => {
+                            debug!(
+                                "play uuid={} bad command_suggestion trailing bytes used={used} len={}",
+                                profile.uuid,
+                                payload.len()
+                            );
+                        }
+                        Err(e) => debug!("play uuid={} bad command_suggestion: {e}", profile.uuid),
+                    }
+                } else {
+                    debug!("play uuid={} c2s command_suggestion ignored (command_execute off)", profile.uuid);
                 }
             }
             Ok((id, payload)) => {

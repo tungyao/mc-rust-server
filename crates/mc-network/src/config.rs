@@ -77,6 +77,10 @@ pub struct NetConfig {
     /// P87 命令声明（Join 直补 Commands 0x10，15 节点；C2S 执行语义不动）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub commands: bool,
+    /// P95 命令真执行（C2S `chat_command` 0x07 执行 + `command_suggestion` 0x0F 补全响应；
+    /// logic 侧调用既有权威函数，反馈走 SystemChat 给执行者本人）开关；
+    /// 默认 false 时命令包仍被安全忽略（不断线），生产入口显式打开。
+    pub command_execute: bool,
     /// P88 音效/粒子反馈（破坏 LevelEvent 2001 + block 粒子视距扇出；
     /// 进服/重生 SoundEffect 一次；后台手动触发）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
@@ -139,6 +143,7 @@ impl Default for NetConfig {
             player_abilities: false,
             recipe_book: false,
             commands: false,
+            command_execute: false,
             sound_particles: false,
             equipment: false,
             tool_rules: false,
@@ -188,6 +193,7 @@ impl NetConfig {
             player_abilities: false,
             recipe_book: false,
             commands: false,
+            command_execute: false,
             sound_particles: false,
             equipment: false,
             tool_rules: false,
@@ -331,6 +337,13 @@ impl NetConfig {
         self
     }
 
+    /// P95：开启命令真执行（`chat_command` 0x07 + 补全响应 0x0F）；默认关闭，
+    /// 关闭时 C2S 命令包仍被安全忽略（不断线），旧包流逐字节不变。
+    pub fn with_command_execute(mut self, enabled: bool) -> Self {
+        self.command_execute = enabled;
+        self
+    }
+
     /// P88：开启音效/粒子反馈（破坏 2001 + 粒子扇出；进服/重生提示音）。
     pub fn with_sound_particles(mut self, enabled: bool) -> Self {
         self.sound_particles = enabled;
@@ -437,6 +450,7 @@ mod tests {
         assert!(!cfg.equipment, "P89 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.scoreboard && !cfg.award_stats, "P86 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.commands, "P87 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.command_execute, "P95 must be opt-in to preserve legacy packet streams");
         assert_eq!(cfg.max_players, 42);
     }
 
@@ -469,6 +483,10 @@ mod tests {
         let cfg = NetConfig::default().with_commands(true);
         assert!(cfg.commands);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).commands);
+        let cfg = NetConfig::default().with_command_execute(true);
+        assert!(cfg.command_execute);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).command_execute);
+        assert!(!NetConfig::default().command_execute, "P95 must be opt-in");
         assert!(!NetConfig::default().commands, "P87 must be opt-in to preserve legacy packet streams");
         let cfg = NetConfig::default().with_sound_particles(true);
         assert!(cfg.sound_particles);

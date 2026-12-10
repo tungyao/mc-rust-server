@@ -8,7 +8,8 @@
 //! socket 直写，不进 hub 合并队列（与 P82 0x41 / P83 配方书同形）。
 //!
 //! 开关 `commands` 默认关闭，旧包流逐字节不变；生产入口显式打开。
-//! C2S `chat_command`（0x07）执行语义本任务不动（play_loop 仍忽略）。
+//! P95 起 C2S `chat_command`（0x07）执行与补全响应归 `login_route::command_exec`
+//! （独立开关 `command_execute`，逻辑见该模块头）。
 
 use mc_protocol::packets::{
     ArgParser, CommandNode, Commands, StringArgType, COMMAND_SUGGESTION_ASK_SERVER,

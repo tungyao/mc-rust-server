@@ -66,6 +66,8 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 player_abilities: config.player_abilities,
                 recipe_book: config.recipe_book,
                 commands: config.commands,
+                command_execute: config.command_execute,
+                world_time: config.world_time.clone(),
                 sound_particles: config.sound_particles,
                 equipment: config.equipment,
             };

@@ -4,8 +4,17 @@
 //! 后台已落地命令（`/api/gamemode|weather|time|say` 等）在这里登记为
 //! 顶层 literal；`mc-network::commands` 按本表生成 15 节点声明树
 //! （root + 7 literal + 7 argument，gamerule 为两段链），协议编解码在
-//! `mc-protocol::packets::play_commands`。C2S `chat_command` 执行语义本任务不动。
+//! `mc-protocol::packets::play_commands`。
+//! P95：C2S `chat_command` 真执行 + 补全的解析/建议纯逻辑在 `parse` 子模块
+//! （仍以本表为真相源）；执行落点在 `mc-network` logic 侧。
 use std::collections::HashMap;
+
+pub mod parse;
+
+pub use parse::{
+    parse_command, suggest_command, usage_of, CommandParseError, CommandSuggestOutcome,
+    ParsedCommand, GAMERULE_BOOL_RULES,
+};
 
 #[derive(Debug, Default)]
 pub struct CommandGraph {
