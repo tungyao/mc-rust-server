@@ -228,10 +228,7 @@ impl MigrationReport {
             .players
             .iter()
             .map(|p| {
-                let safe: String = p
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-                    .collect();
+                let safe: String = p.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')).collect();
                 format!("\"{safe}\"")
             })
             .collect::<Vec<_>>()
@@ -244,10 +241,7 @@ impl MigrationReport {
 }
 
 fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -284,13 +278,7 @@ macro_rules! impl_redb_from {
     };
 }
 
-impl_redb_from!(
-    redb::DatabaseError,
-    redb::TableError,
-    redb::StorageError,
-    redb::TransactionError,
-    redb::CommitError,
-);
+impl_redb_from!(redb::DatabaseError, redb::TableError, redb::StorageError, redb::TransactionError, redb::CommitError,);
 
 // ---------------------------------------------------------------------------
 // 字节编码工具（定长、BE，避免引入 bincode/postcard 等额外依赖）
@@ -341,11 +329,7 @@ fn decode_journal(seq: u64, b: &[u8]) -> Result<JournalRecord, StoreError> {
         op: Op::from_code(b[0])?,
         tick: u64::from_be_bytes(take::<8>(b, 1)?),
         actor: u64::from_be_bytes(take::<8>(b, 9)?),
-        pos: (
-            i32::from_be_bytes(take::<4>(b, 17)?),
-            i32::from_be_bytes(take::<4>(b, 21)?),
-            i32::from_be_bytes(take::<4>(b, 25)?),
-        ),
+        pos: (i32::from_be_bytes(take::<4>(b, 17)?), i32::from_be_bytes(take::<4>(b, 21)?), i32::from_be_bytes(take::<4>(b, 25)?)),
         old: u16::from_be_bytes(take::<2>(b, 29)?),
         new: u16::from_be_bytes(take::<2>(b, 31)?),
     })
@@ -358,11 +342,13 @@ fn decode_journal(seq: u64, b: &[u8]) -> Result<JournalRecord, StoreError> {
 /// - v3（P53）：v2 + `exhaustion f32 | gamemode u8 | tool_enchant u8`（在 slot_count 前）。
 /// - v4（P77）：v3 + 每条目组分（`slot u8 | item i32 | count i32 | potion_flag u8 | holder u32?`；
 ///   仅载体有效，其它标志恒 0；旧记录缺组分回退 None）。
+/// - v5（P100）：v4 + 每条目通用组件块（同 legacy .dat v6 条目尾形）；
+///   DB `SCHEMA_VERSION` 不递增（先例 P77 record v4 同样不动 schema；旧记录全版本可读）。
 /// v1–v3 旧记录仍可读，生存/疲劳/设置/组分分别缺省满状态 / 0 / survival,none / None
 /// （与 `.dat` v1–v4 同口径）。
 fn encode_player(inv: &PlayerInventory) -> Vec<u8> {
     let mut b = Vec::with_capacity(29 + SLOT_COUNT * 14);
-    b.push(4);
+    b.push(5);
     b.push(inv.selected());
     b.extend_from_slice(&inv.state_id().to_be_bytes());
     b.extend_from_slice(&inv.total_xp().to_be_bytes());
@@ -373,11 +359,11 @@ fn encode_player(inv: &PlayerInventory) -> Vec<u8> {
     b.extend_from_slice(&inv.exhaustion().to_be_bytes());
     b.push(inv.persisted_gamemode());
     b.push(inv.persisted_tool_enchant());
-    let entries: Vec<(usize, i32, i32, Option<u32>)> = (0..SLOT_COUNT)
-        .filter_map(|i| inv.get_with_potion(i).map(|(id, c, p)| (i, id, c, p)))
+    let entries: Vec<(usize, i32, i32, Option<u32>, Vec<mc_protocol::packets::ComponentEntry>, Vec<i32>)> = (0..SLOT_COUNT)
+        .filter_map(|i| inv.get_with_components(i).map(|s| (i, s.item_id, s.count, s.potion, s.components, s.removed)))
         .collect();
     b.push(entries.len() as u8);
-    for (slot, id, count, pot) in entries {
+    for (slot, id, count, pot, comps, rm) in entries {
         b.push(slot as u8);
         b.extend_from_slice(&id.to_be_bytes());
         b.extend_from_slice(&count.to_be_bytes());
@@ -388,6 +374,8 @@ fn encode_player(inv: &PlayerInventory) -> Vec<u8> {
         } else {
             b.push(0);
         }
+        let (added, removed) = PlayerInventory::sanitized_stack_components(id, sanitized, comps, rm);
+        crate::inventory_components::encode_components_block(&mut b, &added, &removed);
     }
     b
 }
@@ -398,6 +386,7 @@ fn decode_player(b: &[u8]) -> Result<PlayerInventory, StoreError> {
         Some(2) => (2u8, 23usize),
         Some(3) => (3u8, 29usize),
         Some(4) => (4u8, 29usize),
+        Some(5) => (5u8, 29usize),
         _ => return Err(StoreError::BadRecord("bad player record header".into())),
     };
     if b.len() < header_len {
@@ -437,23 +426,38 @@ fn decode_player(b: &[u8]) -> Result<PlayerInventory, StoreError> {
         if slot >= SLOT_COUNT || id <= 0 || n <= 0 {
             return Err(StoreError::BadRecord(format!("invalid player slot {slot}/{id}/{n}")));
         }
-        if version == 4 {
+        if version == 4 || version == 5 {
             if off >= b.len() {
                 return Err(StoreError::BadRecord("truncated potion flag".into()));
             }
             let flag = b[off];
             off += 1;
+            let mut pot: Option<u32> = None;
             if flag == 1 {
                 if off + 4 > b.len() {
                     return Err(StoreError::BadRecord("truncated potion holder".into()));
                 }
-                let h = u32::from_be_bytes(take::<4>(b, off)?);
+                pot = Some(u32::from_be_bytes(take::<4>(b, off)?));
                 off += 4;
-                inv.set_slot_with_potion(slot, Some((id, n, Some(h))));
-            } else if flag == 0 {
-                inv.set_slot(slot, Some((id, n)));
-            } else {
+            } else if flag != 0 {
                 return Err(StoreError::BadRecord(format!("bad potion flag {flag}")));
+            }
+            if version == 5 {
+                let (added, removed) = crate::inventory_components::decode_components_block(b, &mut off).map_err(StoreError::BadRecord)?;
+                inv.set_slot_with_components(
+                    slot,
+                    Some(crate::inventory_components::StackWithComponents {
+                        item_id: id,
+                        count: n,
+                        potion: pot,
+                        components: added,
+                        removed,
+                    }),
+                );
+            } else if let Some(h) = pot {
+                inv.set_slot_with_potion(slot, Some((id, n, Some(h))));
+            } else {
+                inv.set_slot(slot, Some((id, n)));
             }
         } else {
             inv.set_slot(slot, Some((id, n)));
@@ -542,13 +546,9 @@ fn parse_generator(value: &str) -> Result<(u32, bool), StoreError> {
     let Some(suffix) = value.rsplit_once(GENERATOR_VERSION_MARK) else {
         return Ok((1, false));
     };
-    let n: u32 = suffix.1.trim().parse().map_err(|_| {
-        StoreError::BadRecord(format!("bad generator version in meta: {value:?}"))
-    })?;
+    let n: u32 = suffix.1.trim().parse().map_err(|_| StoreError::BadRecord(format!("bad generator version in meta: {value:?}")))?;
     if crate::worldgen::GeneratorVersion::from_number(n).is_none() {
-        return Err(StoreError::BadRecord(format!(
-            "unsupported generator version {n} in meta"
-        )));
+        return Err(StoreError::BadRecord(format!("unsupported generator version {n} in meta")));
     }
     Ok((n, true))
 }
@@ -738,10 +738,7 @@ impl WorldStore {
                 for path in &done {
                     let _ = std::fs::rename(backup_path(path), path);
                 }
-                return Err(StoreError::Io(std::io::Error::new(
-                    std::io::ErrorKind::Other,
-                    "renaming legacy saves to .bak failed",
-                )));
+                return Err(StoreError::Io(std::io::Error::new(std::io::ErrorKind::Other, "renaming legacy saves to .bak failed")));
             }
             report.renamed = done.len();
             // 报告写失败只影响诊断，不影响数据。
@@ -779,10 +776,7 @@ impl WorldStore {
     }
 
     /// 统一写入口：所有修改都在一个 redb 写事务内完成，日志序号同事务递增。
-    fn with_write<R>(
-        &self,
-        f: impl FnOnce(&WriteTransaction, &mut u64) -> Result<R, StoreError>,
-    ) -> Result<R, StoreError> {
+    fn with_write<R>(&self, f: impl FnOnce(&WriteTransaction, &mut u64) -> Result<R, StoreError>) -> Result<R, StoreError> {
         let tx = self.db.begin_write()?;
         let mut seq = meta_u64(&tx, META_SEQ)?.unwrap_or(0);
         let out = f(&tx, &mut seq)?;
@@ -793,23 +787,10 @@ impl WorldStore {
     }
 
     /// 在已有事务内写一条方块记录 + 一条日志（迁移/批量刷盘复用）。
-    fn put_block(
-        tx: &WriteTransaction,
-        seq: &mut u64,
-        x: i32,
-        y: i32,
-        z: i32,
-        id: u16,
-        op: Op,
-        tick: u64,
-        actor: u64,
-    ) -> Result<(), StoreError> {
+    fn put_block(tx: &WriteTransaction, seq: &mut u64, x: i32, y: i32, z: i32, id: u16, op: Op, tick: u64, actor: u64) -> Result<(), StoreError> {
         let key = block_key(x, y, z);
         let mut blocks = tx.open_table(BLOCKS)?;
-        let old = blocks
-            .get(key.as_slice())?
-            .map(|g| u16::from_be_bytes(g.value().try_into().unwrap()))
-            .unwrap_or(u16::MAX);
+        let old = blocks.get(key.as_slice())?.map(|g| u16::from_be_bytes(g.value().try_into().unwrap())).unwrap_or(u16::MAX);
         if op == Op::BlockClear {
             blocks.remove(key.as_slice())?;
         } else {
@@ -838,8 +819,7 @@ impl WorldStore {
         let tx = self.db.begin_read()?;
         let t = tx.open_table(BLOCKS)?;
         let key = block_key(x, y, z);
-        Ok(t.get(key.as_slice())?
-            .map(|g| u16::from_be_bytes(g.value().try_into().unwrap())))
+        Ok(t.get(key.as_slice())?.map(|g| u16::from_be_bytes(g.value().try_into().unwrap())))
     }
 
     /// 写一条方块编辑（`tick=0, actor=0` 的便捷入口）。
@@ -848,28 +828,16 @@ impl WorldStore {
     }
 
     /// 带 tick/actor 的写（生产接入时由 net 线程传 conn_id，ticker 传 0）。
-    pub fn set_block_with(
-        &self,
-        x: i32,
-        y: i32,
-        z: i32,
-        id: u16,
-        tick: u64,
-        actor: u64,
-    ) -> Result<(), StoreError> {
+    pub fn set_block_with(&self, x: i32, y: i32, z: i32, id: u16, tick: u64, actor: u64) -> Result<(), StoreError> {
         if !(MIN_Y..=WORLD_TOP_Y).contains(&y) {
             return Ok(());
         }
-        self.with_write(|tx, seq| {
-            Self::put_block(tx, seq, x, y, z, id, Op::BlockSet, tick, actor)
-        })
+        self.with_write(|tx, seq| Self::put_block(tx, seq, x, y, z, id, Op::BlockSet, tick, actor))
     }
 
     /// 删除 override 条目（设回基底值时调用，保持稀疏）。
     pub fn clear_block(&self, x: i32, y: i32, z: i32) -> Result<(), StoreError> {
-        self.with_write(|tx, seq| {
-            Self::put_block(tx, seq, x, y, z, 0, Op::BlockClear, 0, 0)
-        })
+        self.with_write(|tx, seq| Self::put_block(tx, seq, x, y, z, 0, Op::BlockClear, 0, 0))
     }
 
     /// 写玩家背包 + XP（一个事务内更新 `players` 与 `journal`）。
@@ -923,7 +891,9 @@ impl WorldStore {
         if old == new || self.load_player(new)?.is_some() {
             return Ok(false);
         }
-        let Some(inv) = self.load_player(old)? else { return Ok(false) };
+        let Some(inv) = self.load_player(old)? else {
+            return Ok(false);
+        };
         self.save_player(new, &inv)?;
         Ok(true)
     }
@@ -937,10 +907,7 @@ impl WorldStore {
 
     /// 当前 UTC 天数（面板时间范围筛选按天，避免引入时间戳列）。
     pub fn current_stat_day() -> u32 {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         (secs / 86_400) as u32
     }
 
@@ -960,23 +927,26 @@ impl WorldStore {
 
     /// 按身份与 [from_day, to_day]（含端点）读统计；缺表/越界都视为空。
     /// 返回 `(stat_id, day, count)`，按 stat_id/day 排序，面板可直接作表格。
-    pub fn stats_between(
-        &self,
-        identity: &str,
-        from_day: Option<u32>,
-        to_day: Option<u32>,
-    ) -> Result<Vec<(u32, u32, u64)>, StoreError> {
+    pub fn stats_between(&self, identity: &str, from_day: Option<u32>, to_day: Option<u32>) -> Result<Vec<(u32, u32, u64)>, StoreError> {
         let tx = self.db.begin_read()?;
-        let Ok(t) = tx.open_table(STATS) else { return Ok(Vec::new()) };
+        let Ok(t) = tx.open_table(STATS) else {
+            return Ok(Vec::new());
+        };
         let prefix = format!("{identity}|");
         let mut out = Vec::new();
         for entry in t.iter()? {
             let (k, v) = entry?;
             let key = k.value();
-            let Some(rest) = key.strip_prefix(&prefix) else { continue };
+            let Some(rest) = key.strip_prefix(&prefix) else {
+                continue;
+            };
             let mut parts = rest.split('|');
-            let (Some(stat), Some(day)) = (parts.next(), parts.next()) else { continue };
-            let (Ok(stat), Ok(day)) = (stat.parse::<u32>(), day.parse::<u32>()) else { continue };
+            let (Some(stat), Some(day)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let (Ok(stat), Ok(day)) = (stat.parse::<u32>(), day.parse::<u32>()) else {
+                continue;
+            };
             if from_day.is_some_and(|f| day < f) || to_day.is_some_and(|t| day > t) {
                 continue;
             }
@@ -987,14 +957,7 @@ impl WorldStore {
     }
 
     /// 写成长计时（作物/树苗/树叶观察），让 §5.18–20 的跨重启计时可恢复。
-    pub fn set_timer(
-        &self,
-        kind: TimerKind,
-        pos: (i32, i32, i32),
-        planted_tick: u64,
-        stage: u8,
-        spec: u8,
-    ) -> Result<(), StoreError> {
+    pub fn set_timer(&self, kind: TimerKind, pos: (i32, i32, i32), planted_tick: u64, stage: u8, spec: u8) -> Result<(), StoreError> {
         let key = timer_key(kind, pos);
         let value = encode_timer(&TimerRecord { kind, pos, planted_tick, stage, spec });
         self.with_write(|tx, seq| {
@@ -1105,11 +1068,7 @@ impl WorldStore {
             let (k, v) = item?;
             let kb = k.value();
             let kind = TimerKind::from_code(kb[0])?;
-            let pos = (
-                i32::from_be_bytes(take::<4>(kb, 1)?),
-                i32::from_be_bytes(take::<4>(kb, 5)?),
-                i32::from_be_bytes(take::<4>(kb, 9)?),
-            );
+            let pos = (i32::from_be_bytes(take::<4>(kb, 1)?), i32::from_be_bytes(take::<4>(kb, 5)?), i32::from_be_bytes(take::<4>(kb, 9)?));
             out.push(decode_timer(kind, pos, v.value())?);
         }
         Ok(out)
@@ -1158,11 +1117,7 @@ impl WorldStore {
         for item in t.iter()? {
             let (k, v) = item?;
             let kb = k.value();
-            let pos = (
-                i32::from_be_bytes(take::<4>(kb, 0)?),
-                i32::from_be_bytes(take::<4>(kb, 4)?),
-                i32::from_be_bytes(take::<4>(kb, 8)?),
-            );
+            let pos = (i32::from_be_bytes(take::<4>(kb, 0)?), i32::from_be_bytes(take::<4>(kb, 4)?), i32::from_be_bytes(take::<4>(kb, 8)?));
             out.push((pos, u16::from_be_bytes(v.value().try_into().unwrap())));
         }
         Ok(out)
@@ -1187,8 +1142,7 @@ impl WorldStore {
         if !path.exists() {
             return Ok(false);
         }
-        let (inv, is_new) = PlayerInventory::load_from_dir(dir, tag, seed)
-            .map_err(|e| StoreError::Legacy(format!("{}: {e}", path.display())))?;
+        let (inv, is_new) = PlayerInventory::load_from_dir(dir, tag, seed).map_err(|e| StoreError::Legacy(format!("{}: {e}", path.display())))?;
         if is_new {
             return Ok(false);
         }
@@ -1262,8 +1216,7 @@ fn legacy_files(dir: &Path, seed: i64) -> Vec<PathBuf> {
 fn parse_p17(path: &Path, seed: i64) -> Result<Vec<((i32, i32, i32), u16)>, StoreError> {
     let mut f = File::open(path)?;
     let mut head = [0u8; 17];
-    f.read_exact(&mut head)
-        .map_err(|e| StoreError::Legacy(format!("{}: header ({e})", path.display())))?;
+    f.read_exact(&mut head).map_err(|e| StoreError::Legacy(format!("{}: header ({e})", path.display())))?;
     if &head[0..4] != b"P17W" {
         return Err(StoreError::Legacy(format!("{}: bad magic", path.display())));
     }
@@ -1272,10 +1225,7 @@ fn parse_p17(path: &Path, seed: i64) -> Result<Vec<((i32, i32, i32), u16)>, Stor
     }
     let file_seed = i64::from_be_bytes(take::<8>(&head, 5)?);
     if file_seed != seed {
-        return Err(StoreError::Legacy(format!(
-            "{}: seed {file_seed} != target {seed}",
-            path.display()
-        )));
+        return Err(StoreError::Legacy(format!("{}: seed {file_seed} != target {seed}", path.display())));
     }
     let count = u32::from_be_bytes(take::<4>(&head, 13)?) as usize;
     if count > 16_000_000 {
@@ -1284,8 +1234,7 @@ fn parse_p17(path: &Path, seed: i64) -> Result<Vec<((i32, i32, i32), u16)>, Stor
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
         let mut e = [0u8; 14];
-        f.read_exact(&mut e)
-            .map_err(|err| StoreError::Legacy(format!("{}: entry truncated ({err})", path.display())))?;
+        f.read_exact(&mut e).map_err(|err| StoreError::Legacy(format!("{}: entry truncated ({err})", path.display())))?;
         let x = i32::from_be_bytes(take::<4>(&e, 0)?);
         let y = i32::from_be_bytes(take::<4>(&e, 4)?);
         let z = i32::from_be_bytes(take::<4>(&e, 8)?);
@@ -1425,8 +1374,20 @@ mod tests {
         let seed = 9;
         {
             let s = WorldStore::open(&dir, seed).unwrap();
-            let a = TimerRecord { kind: TimerKind::Crop, pos: (1, 71, 1), planted_tick: 10, stage: 2, spec: 0 };
-            let b = TimerRecord { kind: TimerKind::Sapling, pos: (2, 71, 2), planted_tick: 10, stage: 0, spec: 0 };
+            let a = TimerRecord {
+                kind: TimerKind::Crop,
+                pos: (1, 71, 1),
+                planted_tick: 10,
+                stage: 2,
+                spec: 0,
+            };
+            let b = TimerRecord {
+                kind: TimerKind::Sapling,
+                pos: (2, 71, 2),
+                planted_tick: 10,
+                stage: 0,
+                spec: 0,
+            };
             assert_eq!(s.set_timers(&[a, b], 1234).unwrap(), 2);
             assert_eq!(s.tick_offset().unwrap(), 1234);
             assert!(s.delete_timer(TimerKind::Crop, (1, 71, 1)).unwrap());
@@ -1511,10 +1472,7 @@ mod tests {
             meta_put(&tx, META_SCHEMA, v.as_slice()).unwrap();
             tx.commit().unwrap();
         }
-        assert!(matches!(
-            WorldStore::open_at(wrong_schema, 100),
-            Err(StoreError::Version(999, 1))
-        ));
+        assert!(matches!(WorldStore::open_at(wrong_schema, 100), Err(StoreError::Version(999, 1))));
         cleanup(&dir);
     }
 
@@ -1578,12 +1536,7 @@ mod tests {
         assert_eq!(back.selected(), 2);
         assert_eq!(back.get(36), Some((55, 3)));
         assert_eq!(back.total_xp(), 11);
-        let records: Vec<_> = reopened
-            .replay()
-            .unwrap()
-            .into_iter()
-            .filter(|r| r.op != Op::PlayerSave)
-            .collect();
+        let records: Vec<_> = reopened.replay().unwrap().into_iter().filter(|r| r.op != Op::PlayerSave).collect();
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].pos, (x, y, z));
         assert_eq!(records[0].old, u16::MAX, "no override before digging");
@@ -1646,7 +1599,11 @@ mod tests {
         let store = WorldStore::open(&dir, 70).unwrap();
         let mut inv = PlayerInventory::new();
         inv.add_item(55, 3);
-        inv.set_survival(crate::survival::SurvivalState { health: 9.5, food: 4, saturation: 1.0 });
+        inv.set_survival(crate::survival::SurvivalState {
+            health: 9.5,
+            food: 4,
+            saturation: 1.0,
+        });
         store.save_player("survivor", &inv).unwrap();
         let back = store.load_player("survivor").unwrap().unwrap();
         assert_eq!(back.survival(), inv.survival());
@@ -1700,20 +1657,13 @@ mod tests {
         // 显式切到 v2（只允许新库/新 seed）。
         s.set_generator_version(2).unwrap();
         assert_eq!(s.generator_version().unwrap(), 2);
-        assert!(matches!(
-            s.validate_generator_version(1),
-            Err(StoreError::GeneratorVersion(2, 1))
-        ));
+        assert!(matches!(s.validate_generator_version(1), Err(StoreError::GeneratorVersion(2, 1))));
         drop(s);
         let again = WorldStore::open(&dir, seed).unwrap();
         assert_eq!(again.generator_version().unwrap(), 2, "version survives reopen");
         again.ensure_generator_version(2).unwrap();
         assert!(matches!(
-            crate::MutableWorld::with_store_and_version(
-                seed,
-                Arc::new(again),
-                crate::GeneratorVersion::V1,
-            ),
+            crate::MutableWorld::with_store_and_version(seed, Arc::new(again), crate::GeneratorVersion::V1,),
             Err(StoreError::GeneratorVersion(2, 1))
         ));
         cleanup(&dir);
@@ -1761,7 +1711,7 @@ mod tests {
         cleanup(&dir);
     }
 
-    /// P77：players v4 组分 roundtrip；v3 旧记录缺组分回退 None。
+    /// P77：players 组分 roundtrip（P100 起当前编码 v5）；v3 旧记录缺组分回退 None。
     #[test]
     fn p77_player_v4_potion_roundtrip_and_v3_compat() {
         let dir = tmp("p77-player-v4");
@@ -1784,7 +1734,7 @@ mod tests {
         // v3 旧记录（无组分尾）回退 None，不断会话。
         let raw = s.db.begin_read().unwrap();
         let t = raw.open_table(PLAYERS).unwrap();
-        let mut v3 = t.get("uuid-p77").unwrap().unwrap().value().to_vec();
+        let v3 = t.get("uuid-p77").unwrap().unwrap().value().to_vec();
         drop(t);
         drop(raw);
         // v4->v3：版本号改 3，并逐条目去掉 flag/holder（本测仅 1 药水条目）。
@@ -1796,21 +1746,83 @@ mod tests {
         manual.extend_from_slice(&20i32.to_be_bytes());
         manual.extend_from_slice(&5.0f32.to_be_bytes());
         manual.extend_from_slice(&0.0f32.to_be_bytes());
-        manual.push(0); manual.push(0);
+        manual.push(0);
+        manual.push(0);
         manual.push(1);
-        manual.push(9); manual.extend_from_slice(&potion.to_be_bytes()); manual.extend_from_slice(&1i32.to_be_bytes());
-        assert_eq!(v3[0], 4, "current encode must be v4");
+        manual.push(9);
+        manual.extend_from_slice(&potion.to_be_bytes());
+        manual.extend_from_slice(&1i32.to_be_bytes());
+        assert_eq!(v3[0], 5, "current encode must be v5 (P100)");
         drop(s);
         {
             let db = Database::open(&WorldStore::store_path(&dir, seed)).unwrap();
             let tx = db.begin_write().unwrap();
-            { let mut t = tx.open_table(PLAYERS).unwrap(); t.insert("legacy-v3", manual.as_slice()).unwrap(); }
+            {
+                let mut t = tx.open_table(PLAYERS).unwrap();
+                t.insert("legacy-v3", manual.as_slice()).unwrap();
+            }
             tx.commit().unwrap();
         }
         let again = WorldStore::open(&dir, seed).unwrap();
         let old = again.load_player("legacy-v3").unwrap().unwrap();
         assert_eq!(old.get(9), Some((potion, 1)));
         assert_eq!(old.potion_at(9), None, "v3 legacy falls back to None");
+        cleanup(&dir);
+    }
+
+    /// P100：players 记录 v5 通用组件 roundtrip；手写 v4 记录（potion 标志、无组件块）兼容读。
+    #[test]
+    fn p100_player_v5_components_roundtrip_and_v4_compat() {
+        use mc_protocol::packets::ComponentEntry;
+        let dir = tmp("p100-player-v5");
+        let seed = 915;
+        let s = WorldStore::open(&dir, seed).unwrap();
+        let mut inv = PlayerInventory::new();
+        let stack = crate::inventory_components::StackWithComponents {
+            item_id: 55,
+            count: 1,
+            potion: None,
+            components: vec![ComponentEntry::damage(37), ComponentEntry::enchantments(vec![(3, 2)])],
+            removed: vec![19],
+        };
+        inv.set_slot_with_components(9, Some(stack.clone()));
+        s.save_player("uuid-p100", &inv).unwrap();
+        let back = s.load_player("uuid-p100").unwrap().unwrap();
+        assert_eq!(back.get_with_components(9), Some(stack), "v5 generic components must survive");
+        assert_eq!(back.protocol_slot(9).damage(), Some(37));
+        assert_eq!(back.protocol_slot(9).removed, vec![19]);
+        drop(s);
+        // 手写 v4 记录：header v3 形（29B）+ 1 条目（slot/id/count/potion_flag=1+holder）。
+        let potion = crate::drops::ITEM_POTION;
+        let holder = crate::brewing::potion_holder_id(crate::brewing::potion_index("minecraft:awkward").unwrap());
+        let mut v4 = vec![4u8, 0];
+        v4.extend_from_slice(&1i32.to_be_bytes());
+        v4.extend_from_slice(&0i32.to_be_bytes());
+        v4.extend_from_slice(&20.0f32.to_be_bytes());
+        v4.extend_from_slice(&20i32.to_be_bytes());
+        v4.extend_from_slice(&5.0f32.to_be_bytes());
+        v4.extend_from_slice(&0.0f32.to_be_bytes());
+        v4.push(0);
+        v4.push(0);
+        v4.push(1);
+        v4.push(9);
+        v4.extend_from_slice(&potion.to_be_bytes());
+        v4.extend_from_slice(&2i32.to_be_bytes());
+        v4.push(1);
+        v4.extend_from_slice(&holder.to_be_bytes());
+        {
+            let db = Database::open(&WorldStore::store_path(&dir, seed)).unwrap();
+            let tx = db.begin_write().unwrap();
+            {
+                let mut t = tx.open_table(PLAYERS).unwrap();
+                t.insert("legacy-v4", v4.as_slice()).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let again = WorldStore::open(&dir, seed).unwrap();
+        let old = again.load_player("legacy-v4").unwrap().unwrap();
+        assert_eq!(old.get_with_potion(9), Some((potion, 2, Some(holder))), "v4 potion preserved");
+        assert_eq!(old.components_at(9), (Vec::new(), Vec::new()), "v4 has no generic components");
         cleanup(&dir);
     }
 
@@ -1912,7 +1924,12 @@ mod tests {
         let mut grid = [None; 10];
         grid[1] = Some((42, 9));
         grid[9] = Some((7, -3));
-        let snap = CraftSnapshot { owner: owner.into(), pos, last_saved: 1_700_000_000, grid };
+        let snap = CraftSnapshot {
+            owner: owner.into(),
+            pos,
+            last_saved: 1_700_000_000,
+            grid,
+        };
         {
             let s = WorldStore::open(&dir, seed).unwrap();
             s.save_craft_snapshot(&snap).unwrap();

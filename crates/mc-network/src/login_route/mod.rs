@@ -6,15 +6,15 @@
 use tokio::io::{AsyncRead, AsyncWrite};
 pub mod block_edit;
 pub mod command_exec;
-pub mod craft9;
-pub mod stone;
-pub mod furnace;
-pub mod smithing;
 pub mod brewing;
+pub mod craft9;
 pub mod crops;
 pub mod drop_sync;
+pub mod furnace;
 pub mod login;
 pub mod potion_drink;
+pub mod smithing;
+pub mod stone;
 pub mod survival_sync;
 pub mod view_sync;
 pub mod place_recipe;
@@ -23,15 +23,19 @@ pub use self::block_edit::{
     decide_bonemeal, decide_dig, decide_dig_with_tool, decide_place, decide_plant, decide_till,
     BlockChange, BlockEditOutcome, BonemealAction,
 };
-pub use self::login::{config_finish, enter_play, enter_play_with_events, enter_play_with_options, handle_login, handle_login_configured, handle_login_with_options, handle_login_with_threshold, notify_login_success, PlayOptions};
+pub use self::login::{
+    config_finish, enter_play, enter_play_with_events, enter_play_with_options, handle_login,
+    handle_login_configured, handle_login_with_options, handle_login_with_threshold,
+    notify_login_success, PlayOptions,
+};
 
 use self::block_edit::{apply_block_outcome, eye_of};
 use self::drop_sync::{
-    handle_throw_action, send_ack_only, send_experience, send_full_inventory, send_held_slot, spawn_drops,
-    spawn_thrown_items, tick_drops,
+    handle_throw_action, send_ack_only, send_experience, send_full_inventory, send_held_slot,
+    spawn_drops, spawn_thrown_items_with_components, tick_drops,
 };
-use self::survival_sync::{apply_fall_and_sync, build_respawn_body, send_set_health};
 use self::login::{emit_play_event, read_packet_any, send_chunk_batch, user_tag, write_packet_any};
+use self::survival_sync::{apply_fall_and_sync, build_respawn_body, send_set_health};
 use self::view_sync::{maybe_flush_view, queue_view_move, PendingViewMove};
 use crate::broadcast::{QueuedPacket, ADMIN_KICK_PACKET_ID};
 use crate::chunk_cache::ChunkCache;
@@ -39,10 +43,10 @@ use crate::chunk_view::ChunkView;
 use crate::play_events::PlayEvent;
 use mc_protocol::packets;
 use mc_world::{MutableWorld, WorldGen};
+use std::io;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
-use std::io;
 
 /// P53 A2：单次移动包的水平位移超过 0.25 格才记为疾跑（步行约 0.216/50ms，
 /// 疾跑约 0.28/50ms）；协议本身无 sprint 位，这里只做保守推断，不猜新字节。
@@ -62,7 +66,10 @@ async fn drain_outbox<S: AsyncRead + AsyncWrite + Unpin>(
     if let (Some(hub), true) = (&opts.hub, outbox.is_some()) {
         for pkt in hub.drain_throttled(opts.conn_id) {
             if pkt.id == ADMIN_KICK_PACKET_ID {
-                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "kicked by admin"));
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "kicked by admin",
+                ));
             }
             write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
         }
@@ -73,7 +80,10 @@ async fn drain_outbox<S: AsyncRead + AsyncWrite + Unpin>(
         // （`unload`/`unregister`/`Disconnect`），客户端看到 TCP 关闭即回大厅。
         if pkt.id == ADMIN_KICK_PACKET_ID {
             debug!("play conn_id={} kicked by admin, closing", opts.conn_id);
-            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "kicked by admin"));
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "kicked by admin",
+            ));
         }
         write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
     }
@@ -91,9 +101,14 @@ async fn open_workbench_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     y: i32,
     z: i32,
 ) -> io::Result<bool> {
-    let Some(packets_to_send) =
-        craft9::open_workbench_gui(ds, opts.conn_id, x, y, z, mc_protocol::packets::CRAFTING_MENU_TYPE_ID)
-    else {
+    let Some(packets_to_send) = craft9::open_workbench_gui(
+        ds,
+        opts.conn_id,
+        x,
+        y,
+        z,
+        mc_protocol::packets::CRAFTING_MENU_TYPE_ID,
+    ) else {
         return Ok(false);
     };
     for pkt in packets_to_send {
@@ -111,9 +126,14 @@ async fn open_stone_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     y: i32,
     z: i32,
 ) -> io::Result<bool> {
-    let Some(packets_to_send) =
-        stone::open_stone_gui(ds, opts.conn_id, x, y, z, mc_protocol::packets::STONECUTTER_MENU_TYPE_ID)
-    else {
+    let Some(packets_to_send) = stone::open_stone_gui(
+        ds,
+        opts.conn_id,
+        x,
+        y,
+        z,
+        mc_protocol::packets::STONECUTTER_MENU_TYPE_ID,
+    ) else {
         return Ok(false);
     };
     for pkt in packets_to_send {
@@ -150,8 +170,14 @@ async fn open_smithing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     y: i32,
     z: i32,
 ) -> io::Result<bool> {
-    let Some(packets_to_send) = smithing::open_smithing_gui(ds, opts.conn_id, x, y, z, mc_protocol::packets::SMITHING_MENU_TYPE_ID)
-    else {
+    let Some(packets_to_send) = smithing::open_smithing_gui(
+        ds,
+        opts.conn_id,
+        x,
+        y,
+        z,
+        mc_protocol::packets::SMITHING_MENU_TYPE_ID,
+    ) else {
         return Ok(false);
     };
     for pkt in packets_to_send {
@@ -169,8 +195,14 @@ async fn open_brewing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     y: i32,
     z: i32,
 ) -> io::Result<bool> {
-    let Some(packets_to_send) = brewing::open_brewing_gui(ds, opts.conn_id, x, y, z, mc_protocol::packets::BREWING_STAND_MENU_TYPE_ID)
-    else {
+    let Some(packets_to_send) = brewing::open_brewing_gui(
+        ds,
+        opts.conn_id,
+        x,
+        y,
+        z,
+        mc_protocol::packets::BREWING_STAND_MENU_TYPE_ID,
+    ) else {
         return Ok(false);
     };
     for pkt in packets_to_send {
@@ -180,10 +212,22 @@ async fn open_brewing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
 }
 /// P70：营火状态脉冲——放/取成功后给视距内全体重发营火 BlockUpdate。
 /// 营火无 GUI，这是其它观看者能收到的唯一可见脉冲（状态一致性靠共享格保证）。
-fn broadcast_campfire_pulse(opts: &PlayOptions, world: &mc_world::MutableWorld, x: i32, y: i32, z: i32) {
+fn broadcast_campfire_pulse(
+    opts: &PlayOptions,
+    world: &mc_world::MutableWorld,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
     let Some(hub) = &opts.hub else { return };
     let mut body = Vec::new();
-    packets::BlockUpdate { x, y, z, block_id: world.get(x, y, z) as i32 }.encode_body(&mut body);
+    packets::BlockUpdate {
+        x,
+        y,
+        z,
+        block_id: world.get(x, y, z) as i32,
+    }
+    .encode_body(&mut body);
     hub.broadcast(
         u64::MAX,
         mc_world::chunk_of_block(x, z),
@@ -246,7 +290,14 @@ fn queue_destroy_stage(opts: &PlayOptions, x: i32, y: i32, z: i32, stage: u8) {
         .map(|s| s.entity_id)
         .unwrap_or(crate::drop_state::PLAYER_ENTITY_ID);
     let mut body = Vec::new();
-    packets::BlockDestruction { entity_id, x, y, z, stage }.encode_body(&mut body);
+    packets::BlockDestruction {
+        entity_id,
+        x,
+        y,
+        z,
+        stage,
+    }
+    .encode_body(&mut body);
     hub.broadcast(
         opts.conn_id,
         mc_world::chunk_of_block(x, z),
@@ -313,7 +364,11 @@ fn refresh_dig_overlay(opts: &PlayOptions, x: i32, y: i32, z: i32) {
 
 /// P60 drag paint on player window 0 (phase + 4*mode, jar-verified;
 /// landing goes through `PlayerInventory::apply_drag_end`).
-fn handle_drag_w0(ds: &crate::drop_state::DropState, conn_id: u64, click: &packets::ContainerClick) {
+fn handle_drag_w0(
+    ds: &crate::drop_state::DropState,
+    conn_id: u64,
+    click: &packets::ContainerClick,
+) {
     let header = click.button % 4; // 0 start / 1 add / 2 end
     let mode = click.button / 4; // 0 left / 1 right / 2 middle
     match header {
@@ -321,17 +376,16 @@ fn handle_drag_w0(ds: &crate::drop_state::DropState, conn_id: u64, click: &packe
             if mode == 2 {
                 return; // middle-drag is creative-only; survival ignores it.
             }
-            let has_cursor =
-                ds.with_inventory(conn_id, |inv| inv.cursor().is_some()).unwrap_or(false);
+            let has_cursor = ds
+                .with_inventory(conn_id, |inv| inv.cursor().is_some())
+                .unwrap_or(false);
             if !has_cursor {
                 return;
             }
             ds.drag_begin(conn_id, packets::PLAYER_INVENTORY_WINDOW_ID, mode == 0);
         }
         1 => {
-            if mode == 2
-                || !ds.drag_add(conn_id, packets::PLAYER_INVENTORY_WINDOW_ID, click.slot)
-            {
+            if mode == 2 || !ds.drag_add(conn_id, packets::PLAYER_INVENTORY_WINDOW_ID, click.slot) {
                 ds.drag_clear(conn_id);
             }
         }
@@ -342,11 +396,11 @@ fn handle_drag_w0(ds: &crate::drop_state::DropState, conn_id: u64, click: &packe
             if state.window != packets::PLAYER_INVENTORY_WINDOW_ID {
                 return;
             }
-            // P77：拖拽带组分（光标 holder 随落子保留，不同类型槽跳过）。
+            // P77/P100：拖拽带组分（光标 holder+通用组件随落子保留，不同表槽跳过）。
             ds.with_inventory(conn_id, |inv| {
-                let mut cursor = inv.cursor_with_potion();
-                if inv.apply_drag_end_with_potion(&mut cursor, state.left, &state.slots) {
-                    inv.set_cursor_with_potion(cursor);
+                let mut cursor = inv.cursor_with_components();
+                if inv.apply_drag_end_with_components(&mut cursor, state.left, &state.slots) {
+                    inv.set_cursor_with_components(cursor);
                 }
             });
         }
@@ -409,15 +463,27 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             Err(_) => {
                 // 读超时也是节流窗口的节拍：玩家停止移动后仍要 flush 最后一次跨区块更新。
                 if let Err(e) = maybe_flush_view(
-                    stream, profile, opts, &mut view, world, cache, mutable, &mut pending_view, false,
+                    stream,
+                    profile,
+                    opts,
+                    &mut view,
+                    world,
+                    cache,
+                    mutable,
+                    &mut pending_view,
+                    false,
                 )
                 .await
                 {
-                    debug!("play uuid={} view flush failed ({e}), closing", profile.uuid);
+                    debug!(
+                        "play uuid={} view flush failed ({e}), closing",
+                        profile.uuid
+                    );
                     break;
                 }
                 if let Some(ds) = &opts.drops {
-                    if let Err(e) = tick_drops(stream, opts, ds, &conn_user, last_pos, &view).await {
+                    if let Err(e) = tick_drops(stream, opts, ds, &conn_user, last_pos, &view).await
+                    {
                         debug!("play uuid={} drop sync failed ({e}), closing", profile.uuid);
                         break;
                     }
@@ -429,7 +495,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                     }
                 }
                 if let Err(e) = drain_outbox(stream, opts, &outbox).await {
-                    debug!("play uuid={} outbox drain failed ({e}), closing", profile.uuid);
+                    debug!(
+                        "play uuid={} outbox drain failed ({e}), closing",
+                        profile.uuid
+                    );
                     break;
                 }
                 last_drop_tick = Instant::now();
@@ -441,8 +510,13 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             seq += 1;
             let mut body = Vec::new();
             packets::KeepAliveS2C(seq).encode_body(&mut body);
-            if let Err(e) = write_packet_any(stream, packets::PLAY_KEEPALIVE_S2C_ID, &body, threshold).await {
-                debug!("play uuid={} keepalive send failed ({e}), closing", profile.uuid);
+            if let Err(e) =
+                write_packet_any(stream, packets::PLAY_KEEPALIVE_S2C_ID, &body, threshold).await
+            {
+                debug!(
+                    "play uuid={} keepalive send failed ({e}), closing",
+                    profile.uuid
+                );
                 break;
             }
             last_keepalive = Instant::now();
@@ -459,7 +533,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 match packets::decode_keepalive_c2s(&payload) {
                     Ok(echo) => {
                         last_seen = Instant::now();
-                        info!("play keepalive echo uuid={} name={} id={echo}", profile.uuid, profile.username);
+                        info!(
+                            "play keepalive echo uuid={} name={} id={echo}",
+                            profile.uuid, profile.username
+                        );
                         // ECS 用它刷新 PlayerKeepAlive.last_seen；在线数仍只在 ECS 删除点减。
                         emit_play_event(&opts.events, PlayEvent::KeepAlive { addr, conn_id: opts.conn_id });
                         // P81/P99：心跳刷新 Tab 延迟（真 RTT 平滑值；开关默认关）。
@@ -482,7 +559,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                     Ok(m) => {
                         info!(
                             "play move uuid={} name={} id={:#04x} m={:?} forwarded_to_ecs={}",
-                            profile.uuid, profile.username, id, m, opts.events.is_some()
+                            profile.uuid,
+                            profile.username,
+                            id,
+                            m,
+                            opts.events.is_some()
                         );
                         // 跨区块只记目标中心，真正发包交给节流窗口（窗口到期或次数上限）。
                         // 这样连续跨区块会合并成一次 SetCenterChunk/Unload/ChunkBatch，
@@ -551,8 +632,12 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         let mut in_water = false;
                         if let Some(w) = mutable {
                             if w.generator_version() == mc_world::GeneratorVersion::V2 {
-                                let swim =
-                                    mc_world::swim_state(|x, y, z| w.get(x, y, z), last_pos.0, last_pos.1, last_pos.2);
+                                let swim = mc_world::swim_state(
+                                    |x, y, z| w.get(x, y, z),
+                                    last_pos.0,
+                                    last_pos.1,
+                                    last_pos.2,
+                                );
                                 if swim.in_water {
                                     in_water = true;
                                     if last_pos.1 < swim.min_feet_y {
@@ -607,7 +692,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     if let Err(e) =
                                         apply_fall_and_sync(stream, opts, ds, blocks).await
                                     {
-                                        debug!("play uuid={} fall sync failed ({e}), closing", profile.uuid);
+                                        debug!(
+                                            "play uuid={} fall sync failed ({e}), closing",
+                                            profile.uuid
+                                        );
                                         break;
                                     }
                                 }
@@ -622,13 +710,20 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         if opts.player_visibility {
                             if let Some(hub) = &opts.hub {
                                 crate::player_visibility::broadcast_movement(
-                                    hub, opts.conn_id, m, on_ground,
+                                    hub,
+                                    opts.conn_id,
+                                    m,
+                                    on_ground,
                                 );
                             }
                         }
                         emit_play_event(
                             &opts.events,
-                            PlayEvent::Movement { addr, conn_id: opts.conn_id, movement: m },
+                            PlayEvent::Movement {
+                                addr,
+                                conn_id: opts.conn_id,
+                                movement: m,
+                            },
                         );
                     }
                     Err(e) => debug!("play uuid={} bad movement id={id:#04x}: {e}", profile.uuid),
@@ -644,21 +739,34 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 // 判定前强制 flush：保证 view.center() 已跟上玩家（出视距误回滚），
                 // 也保证区块包先于 BlockUpdate/Spawn 到达客户端。
                 if let Err(e) = maybe_flush_view(
-                    stream, profile, opts, &mut view, world, cache, mutable, &mut pending_view, true,
+                    stream,
+                    profile,
+                    opts,
+                    &mut view,
+                    world,
+                    cache,
+                    mutable,
+                    &mut pending_view,
+                    true,
                 )
                 .await
                 {
-                    debug!("play uuid={} view flush before dig failed ({e}), closing", profile.uuid);
+                    debug!(
+                        "play uuid={} view flush before dig failed ({e}), closing",
+                        profile.uuid
+                    );
                     break;
                 }
                 match packets::PlayerAction::decode_body(&payload) {
                     Ok((act, _)) => {
                         // P47：创造模式即时破坏——客户端 START 视为已完成（原版口径），
-                                                // 且不带掉落；生存仍只在 STOP(3) 落子。
+                        // 且不带掉落；生存仍只在 STOP(3) 落子。
                         let creative = opts
                             .hub
                             .as_ref()
-                            .map(|h| h.gamemode(opts.conn_id) == crate::broadcast::GameMode::Creative)
+                            .map(|h| {
+                                h.gamemode(opts.conn_id) == crate::broadcast::GameMode::Creative
+                            })
                             .unwrap_or(false);
                         let mut act = act;
                         if creative && act.status == packets::PLAYER_ACTION_START_DIG {
@@ -667,9 +775,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         if act.status == packets::PLAYER_ACTION_DROP_ITEM
                             || act.status == packets::PLAYER_ACTION_DROP_ALL_ITEMS
                         {
-                            if let Err(e) =
-                                handle_throw_action(stream, opts, &conn_user, mutable, last_pos, last_look, &act)
-                                    .await
+                            if let Err(e) = handle_throw_action(
+                                stream, opts, &conn_user, mutable, last_pos, last_look, &act,
+                            )
+                            .await
                             {
                                 debug!("play uuid={} throw failed ({e}), closing", profile.uuid);
                                 break;
@@ -678,14 +787,18 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             // P47：手持镐档位 + 连接级附魔开关参与权威掉落判定；
                             // 无 drops（旧入口）时退化为徒手无附魔，旧包流不变。
                             let held = if opts.tool_rules {
-                                opts.drops.as_ref().and_then(|ds| {
-                                    ds.with_inventory(opts.conn_id, |inv| inv.held()).flatten()
-                                }).map(|(item_id, _)| item_id)
+                                opts.drops
+                                    .as_ref()
+                                    .and_then(|ds| {
+                                        ds.with_inventory(opts.conn_id, |inv| inv.held()).flatten()
+                                    })
+                                    .map(|(item_id, _)| item_id)
                             } else {
                                 None
                             };
                             let enchant = if opts.tool_rules {
-                                opts.drops.as_ref()
+                                opts.drops
+                                    .as_ref()
                                     .map(|ds| ds.tool_enchant(opts.conn_id))
                                     .unwrap_or_default()
                             } else {
@@ -738,17 +851,25 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         crops::apply_dig_effects(world, ds, &mut outcome)
                                     });
                                 }
-                                if let Err(e) =
-                                    apply_block_outcome(stream, addr, profile, opts, cache, &outcome).await
+                                if let Err(e) = apply_block_outcome(
+                                    stream, addr, profile, opts, cache, &outcome,
+                                )
+                                .await
                                 {
-                                    debug!("play uuid={} block outcome failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} block outcome failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 if let Some(ds) = &opts.drops {
                                     if let Err(e) =
                                         spawn_drops(stream, opts, ds, world, &outcome).await
                                     {
-                                        debug!("play uuid={} drop spawn failed ({e}), closing", profile.uuid);
+                                        debug!(
+                                            "play uuid={} drop spawn failed ({e}), closing",
+                                            profile.uuid
+                                        );
                                         break;
                                     }
                                     // P22：挖掉小麦即摘除生长跟踪（ticker 懒摘除是兜底）。
@@ -792,11 +913,22 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 // 种子/树苗走上面的种植专属路径，不经过这里。
                 // 与挖掘同理：判定前强制 flush，避免节流中的旧中心导致合法放置被回滚。
                 if let Err(e) = maybe_flush_view(
-                    stream, profile, opts, &mut view, world, cache, mutable, &mut pending_view, true,
+                    stream,
+                    profile,
+                    opts,
+                    &mut view,
+                    world,
+                    cache,
+                    mutable,
+                    &mut pending_view,
+                    true,
                 )
                 .await
                 {
-                    debug!("play uuid={} view flush before place failed ({e}), closing", profile.uuid);
+                    debug!(
+                        "play uuid={} view flush before place failed ({e}), closing",
+                        profile.uuid
+                    );
                     break;
                 }
                 match packets::UseItemOn::decode_body(&payload) {
@@ -805,23 +937,29 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         // 不改世界、不额外 Ack（客户端对交互无预测），只依次发 0x3c + 0x12。
                         // 视距/距离检查沿用方块交互口径。
                         if let (Some(ds), Some(world)) = (&opts.drops, mutable) {
-                            let in_reach = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&act.y)
+                            let in_reach = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y)
+                                .contains(&act.y)
                                 && block_edit::in_view(view.center(), view.radius(), act.x, act.z)
-                                && block_edit::eye_block_dist(eye_of(last_pos), act.x, act.y, act.z)
-                                    <= mc_world::MAX_REACH;
+                                && block_edit::eye_block_dist(
+                                    eye_of(last_pos),
+                                    act.x,
+                                    act.y,
+                                    act.z,
+                                ) <= mc_world::MAX_REACH;
                             if in_reach
                                 && world.get(act.x, act.y, act.z)
                                     == mc_world::drops::CRAFTING_TABLE_BLOCK_ID
                             {
-                                match open_workbench_gui_for(
-                                    stream, opts, ds, act.x, act.y, act.z,
-                                )
-                                .await
+                                match open_workbench_gui_for(stream, opts, ds, act.x, act.y, act.z)
+                                    .await
                                 {
                                     Ok(true) => continue,
                                     Ok(false) => {}
                                     Err(e) => {
-                                        debug!("play uuid={} workbench gui open failed ({e}), closing", profile.uuid);
+                                        debug!(
+                                            "play uuid={} workbench gui open failed ({e}), closing",
+                                            profile.uuid
+                                        );
                                         break;
                                     }
                                 }
@@ -830,27 +968,42 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         // P67：右键已存在切石机方块 -> 打开窗口 2（menu=24）。
                         if let (Some(ds), Some(world)) = (&opts.drops, mutable) {
                             let sid = mc_world::drops::STONECUTTER_BLOCK_ID;
-                            let in_reach_stone = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&act.y)
+                            let in_reach_stone = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y)
+                                .contains(&act.y)
                                 && block_edit::in_view(view.center(), view.radius(), act.x, act.z)
-                                && block_edit::eye_block_dist(eye_of(last_pos), act.x, act.y, act.z)
-                                    <= mc_world::MAX_REACH;
+                                && block_edit::eye_block_dist(
+                                    eye_of(last_pos),
+                                    act.x,
+                                    act.y,
+                                    act.z,
+                                ) <= mc_world::MAX_REACH;
                             if in_reach_stone && world.get(act.x, act.y, act.z) == sid {
-                                    match open_stone_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
-                                        Ok(true) => continue,
-                                        Ok(false) => {}
-                                        Err(e) => {
-                                            debug!("play uuid={} stone gui open failed ({e}), closing", profile.uuid);
-                                            break;
-                                        }
+                                match open_stone_gui_for(stream, opts, ds, act.x, act.y, act.z)
+                                    .await
+                                {
+                                    Ok(true) => continue,
+                                    Ok(false) => {}
+                                    Err(e) => {
+                                        debug!(
+                                            "play uuid={} stone gui open failed ({e}), closing",
+                                            profile.uuid
+                                        );
+                                        break;
                                     }
                                 }
                             }
+                        }
                         // P68：右键炉子/高炉/烟熏炉 -> 打开窗口 3/4/5；右键营火 -> 放料/取餐。
                         if let (Some(ds), Some(world)) = (&opts.drops, mutable) {
-                            let in_reach_f = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&act.y)
+                            let in_reach_f = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y)
+                                .contains(&act.y)
                                 && block_edit::in_view(view.center(), view.radius(), act.x, act.z)
-                                && block_edit::eye_block_dist(eye_of(last_pos), act.x, act.y, act.z)
-                                    <= mc_world::MAX_REACH;
+                                && block_edit::eye_block_dist(
+                                    eye_of(last_pos),
+                                    act.x,
+                                    act.y,
+                                    act.z,
+                                ) <= mc_world::MAX_REACH;
                             let bid = world.get(act.x, act.y, act.z);
                             let kind = if bid == mc_world::drops::FURNACE_BLOCK_ID {
                                 Some(mc_world::furnace::FurnaceKind::Furnace)
@@ -863,7 +1016,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             };
                             if in_reach_f {
                                 if let Some(kind) = kind {
-                                    match open_furnace_gui_for(stream, opts, ds, act.x, act.y, act.z, kind).await {
+                                    match open_furnace_gui_for(
+                                        stream, opts, ds, act.x, act.y, act.z, kind,
+                                    )
+                                    .await
+                                    {
                                         Ok(true) => continue,
                                         Ok(false) => {}
                                         Err(e) => {
@@ -872,7 +1029,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         }
                                     }
                                 } else if bid == mc_world::drops::CAMPFIRE_BLOCK_ID {
-                                    match interact_campfire_for(stream, opts, ds, act.x, act.y, act.z, &conn_user).await {
+                                    match interact_campfire_for(
+                                        stream, opts, ds, act.x, act.y, act.z, &conn_user,
+                                    )
+                                    .await
+                                    {
                                         Ok(true) => continue,
                                         Ok(false) => {}
                                         Err(e) => {
@@ -881,7 +1042,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         }
                                     }
                                 } else if bid == mc_world::drops::SMITHING_TABLE_BLOCK_ID {
-                                    match open_smithing_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                    match open_smithing_gui_for(
+                                        stream, opts, ds, act.x, act.y, act.z,
+                                    )
+                                    .await
+                                    {
                                         Ok(true) => continue,
                                         Ok(false) => {}
                                         Err(e) => {
@@ -890,7 +1055,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         }
                                     }
                                 } else if bid == mc_world::drops::BREWING_STAND_BLOCK_ID {
-                                    match open_brewing_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                    match open_brewing_gui_for(
+                                        stream, opts, ds, act.x, act.y, act.z,
+                                    )
+                                    .await
+                                    {
                                         Ok(true) => continue,
                                         Ok(false) => {}
                                         Err(e) => {
@@ -941,7 +1110,8 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         BonemealAction::Wheat(outcome) => {
                                             let advanced = outcome.changes.iter().any(|c| {
                                                 c.new_id != c.old_id
-                                                    && (mc_world::any_age_crop_of(c.new_id).is_some()
+                                                    && (mc_world::any_age_crop_of(c.new_id)
+                                                        .is_some()
                                                         || mc_world::plant_at(c.new_id).is_some())
                                             });
                                             if let Err(e) = apply_block_outcome(
@@ -974,8 +1144,8 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                             );
                                                         }
                                                     }
-                                                    let consumed =
-                                                        ds.with_inventory(opts.conn_id, |inv| {
+                                                    let consumed = ds
+                                                        .with_inventory(opts.conn_id, |inv| {
                                                             inv.consume_held()
                                                         });
                                                     if consumed.flatten().is_some() {
@@ -997,20 +1167,23 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                 .drops
                                                 .as_ref()
                                                 .map(|ds| {
-                                                    mc_world::with_journal_actor(opts.conn_id, || {
-                                                        ds.grow_sapling_now(
-                                                            mutable.unwrap(),
-                                                            x,
-                                                            y,
-                                                            z,
-                                                        )
-                                                    })
+                                                    mc_world::with_journal_actor(
+                                                        opts.conn_id,
+                                                        || {
+                                                            ds.grow_sapling_now(
+                                                                mutable.unwrap(),
+                                                                x,
+                                                                y,
+                                                                z,
+                                                            )
+                                                        },
+                                                    )
                                                 })
                                                 .unwrap_or(false);
                                             if grew {
                                                 if let Some(ds) = &opts.drops {
-                                                    let consumed =
-                                                        ds.with_inventory(opts.conn_id, |inv| {
+                                                    let consumed = ds
+                                                        .with_inventory(opts.conn_id, |inv| {
                                                             inv.consume_held()
                                                         });
                                                     if consumed.flatten().is_some() {
@@ -1038,9 +1211,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                 &BlockEditOutcome {
                                                     sequence,
                                                     changes: vec![{
-                                                        let cur = mutable
-                                                            .unwrap()
-                                                            .get(x, y, z);
+                                                        let cur = mutable.unwrap().get(x, y, z);
                                                         BlockChange {
                                                             x,
                                                             y,
@@ -1071,23 +1242,26 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                 .drops
                                                 .as_ref()
                                                 .map(|ds| {
-                                                    mc_world::with_journal_actor(opts.conn_id, || {
-                                                        ds.grow_tree_kind_now(
-                                                            mutable.unwrap(),
-                                                            x,
-                                                            y,
-                                                            z,
-                                                            spec,
-                                                        )
-                                                    })
+                                                    mc_world::with_journal_actor(
+                                                        opts.conn_id,
+                                                        || {
+                                                            ds.grow_tree_kind_now(
+                                                                mutable.unwrap(),
+                                                                x,
+                                                                y,
+                                                                z,
+                                                                spec,
+                                                            )
+                                                        },
+                                                    )
                                                 })
                                                 .unwrap_or(false);
                                             if grew {
                                                 if let Some(ds) = &opts.drops {
-                                                    let consumed = ds.with_inventory(
-                                                        opts.conn_id,
-                                                        |inv| inv.consume_held(),
-                                                    );
+                                                    let consumed = ds
+                                                        .with_inventory(opts.conn_id, |inv| {
+                                                            inv.consume_held()
+                                                        });
                                                     if consumed.flatten().is_some() {
                                                         if let Err(e) =
                                                             send_held_slot(stream, opts, ds).await
@@ -1095,10 +1269,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                             debug!("play uuid={} bonemeal held sync failed ({e}), closing", profile.uuid);
                                                             break;
                                                         }
-                                                        ds.save_inventory(
-                                                            opts.conn_id,
-                                                            &conn_user,
-                                                        );
+                                                        ds.save_inventory(opts.conn_id, &conn_user);
                                                     }
                                                 }
                                                 if let Err(e) =
@@ -1164,9 +1335,13 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         let held_item = opts
                             .drops
                             .as_ref()
-                            .and_then(|ds| ds.with_inventory(opts.conn_id, |inv| inv.held()).flatten())
+                            .and_then(|ds| {
+                                ds.with_inventory(opts.conn_id, |inv| inv.held()).flatten()
+                            })
                             .map(|(item_id, _)| item_id);
-                        let routed = held_item.map(crops::held_plant).unwrap_or(crops::HeldPlant::None);
+                        let routed = held_item
+                            .map(crops::held_plant)
+                            .unwrap_or(crops::HeldPlant::None);
                         let mut plant_outcome: Option<BlockEditOutcome> = None;
                         let mut legacy_id: Option<u16> = None;
                         let mut new_plant: Option<(mc_world::crops::PlantKind, u8)> = None;
@@ -1195,15 +1370,26 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     spec.soil,
                                 );
                                 if let Some(outcome) = &mut plant_outcome {
-                                    let planted = outcome.changes.iter().any(|c| c.new_id == spec.base_id && c.old_id != c.new_id);
+                                    let planted = outcome
+                                        .changes
+                                        .iter()
+                                        .any(|c| c.new_id == spec.base_id && c.old_id != c.new_id);
                                     // 猪笼草上下两半：种下时同步补上半（空气才放）。
                                     if planted && spec.name == mc_world::crops::PITCHER_CROP.name {
                                         let c = outcome.changes[0];
                                         let (_, upper) = mc_world::crops::pitcher_states(0);
-                                        if mutable.map(|w| w.get(c.x, c.y + 1, c.z)) == Some(mc_world::AIR_BLOCK_ID) {
+                                        if mutable.map(|w| w.get(c.x, c.y + 1, c.z))
+                                            == Some(mc_world::AIR_BLOCK_ID)
+                                        {
                                             if let Some(world) = mutable {
                                                 let old = world.set(c.x, c.y + 1, c.z, upper);
-                                                outcome.changes.push(BlockChange { x: c.x, y: c.y + 1, z: c.z, old_id: old, new_id: upper });
+                                                outcome.changes.push(BlockChange {
+                                                    x: c.x,
+                                                    y: c.y + 1,
+                                                    z: c.z,
+                                                    old_id: old,
+                                                    new_id: upper,
+                                                });
                                             }
                                         }
                                     }
@@ -1242,51 +1428,60 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     view.radius(),
                                     &act,
                                 );
-                                let facing = mc_world::crops::cocoa_facing_index(act.face).unwrap_or(0);
-                                new_plant = Some((mc_world::crops::PlantKind::Side(&mc_world::crops::COCOA), facing));
+                                let facing =
+                                    mc_world::crops::cocoa_facing_index(act.face).unwrap_or(0);
+                                new_plant = Some((
+                                    mc_world::crops::PlantKind::Side(&mc_world::crops::COCOA),
+                                    facing,
+                                ));
                             }
                             crops::HeldPlant::None => {}
                         });
                         if let Some(outcome) = plant_outcome {
                             if let Some(plant_id) = legacy_id {
                                 if let Some(_world) = mutable {
-                                        let planted = outcome.changes.iter().any(|c| {
-                                            c.new_id == plant_id && c.old_id != c.new_id
-                                        });
-                                        if let Err(e) = apply_block_outcome(
-                                            stream, addr, profile, opts, cache, &outcome,
-                                        )
-                                        .await
-                                        {
-                                            debug!("play uuid={} plant outcome failed ({e}), closing", profile.uuid);
-                                            break;
-                                        }
-                                        if planted {
-                                            if let Some(ds) = &opts.drops {
-                                                if plant_id == mc_world::OAK_SAPLING_BLOCK_ID {
-                                                    if let Some(c) = outcome.changes.first() {
-                                                        ds.plant_sapling(c.x, c.y, c.z);
-                                                    }
-                                                } else if let Some(c) = outcome.changes.first() {
-                                                    let crop = mc_world::crop_age_of(plant_id)
-                                                        .map(|(crop, _)| crop)
-                                                        .unwrap_or(&mc_world::crops::WHEAT);
-                                                    ds.plant_crop_spec(crop, c.x, c.y, c.z);
+                                    let planted = outcome
+                                        .changes
+                                        .iter()
+                                        .any(|c| c.new_id == plant_id && c.old_id != c.new_id);
+                                    if let Err(e) = apply_block_outcome(
+                                        stream, addr, profile, opts, cache, &outcome,
+                                    )
+                                    .await
+                                    {
+                                        debug!(
+                                            "play uuid={} plant outcome failed ({e}), closing",
+                                            profile.uuid
+                                        );
+                                        break;
+                                    }
+                                    if planted {
+                                        if let Some(ds) = &opts.drops {
+                                            if plant_id == mc_world::OAK_SAPLING_BLOCK_ID {
+                                                if let Some(c) = outcome.changes.first() {
+                                                    ds.plant_sapling(c.x, c.y, c.z);
                                                 }
-                                                let consumed = ds.with_inventory(opts.conn_id, |inv| {
-                                                    inv.consume_held()
-                                                });
-                                                if consumed.flatten().is_some() {
-                                                    if let Err(e) = send_held_slot(stream, opts, ds).await
-                                                    {
-                                                        debug!("play uuid={} plant held sync failed ({e}), closing", profile.uuid);
-                                                        break;
-                                                    }
-                                                    ds.save_inventory(opts.conn_id, &conn_user);
+                                            } else if let Some(c) = outcome.changes.first() {
+                                                let crop = mc_world::crop_age_of(plant_id)
+                                                    .map(|(crop, _)| crop)
+                                                    .unwrap_or(&mc_world::crops::WHEAT);
+                                                ds.plant_crop_spec(crop, c.x, c.y, c.z);
+                                            }
+                                            let consumed = ds.with_inventory(opts.conn_id, |inv| {
+                                                inv.consume_held()
+                                            });
+                                            if consumed.flatten().is_some() {
+                                                if let Err(e) =
+                                                    send_held_slot(stream, opts, ds).await
+                                                {
+                                                    debug!("play uuid={} plant held sync failed ({e}), closing", profile.uuid);
+                                                    break;
                                                 }
+                                                ds.save_inventory(opts.conn_id, &conn_user);
                                             }
                                         }
                                     }
+                                }
                                 continue;
                             }
                             if let Some((kind, facing)) = new_plant {
@@ -1298,7 +1493,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         )
                                         .await
                                         {
-                                            debug!("play uuid={} plant outcome failed ({e}), closing", profile.uuid);
+                                            debug!(
+                                                "play uuid={} plant outcome failed ({e}), closing",
+                                                profile.uuid
+                                            );
                                             break;
                                         }
                                         if let Some(ds) = &opts.drops {
@@ -1307,7 +1505,8 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                 inv.consume_held()
                                             });
                                             if consumed.flatten().is_some() {
-                                                if let Err(e) = send_held_slot(stream, opts, ds).await
+                                                if let Err(e) =
+                                                    send_held_slot(stream, opts, ds).await
                                                 {
                                                     debug!("play uuid={} plant held sync failed ({e}), closing", profile.uuid);
                                                     break;
@@ -1320,7 +1519,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     )
                                     .await
                                     {
-                                        debug!("play uuid={} plant rollback failed ({e}), closing", profile.uuid);
+                                        debug!(
+                                            "play uuid={} plant rollback failed ({e}), closing",
+                                            profile.uuid
+                                        );
                                         break;
                                     }
                                 }
@@ -1340,22 +1542,27 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             .map(|(item_id, _)| mc_world::drops::is_hoe_item(item_id))
                             .unwrap_or(false);
                         if held_hoe {
-                            if let Some(outcome) = mc_world::with_journal_actor(opts.conn_id, || {
-                                decide_till(
-                                    mutable,
-                                    eye_of(last_pos),
-                                    view.center(),
-                                    view.radius(),
-                                    &act,
-                                )
-                            }) {
+                            if let Some(outcome) =
+                                mc_world::with_journal_actor(opts.conn_id, || {
+                                    decide_till(
+                                        mutable,
+                                        eye_of(last_pos),
+                                        view.center(),
+                                        view.radius(),
+                                        &act,
+                                    )
+                                })
+                            {
                                 if mutable.is_some() {
                                     if let Err(e) = apply_block_outcome(
                                         stream, addr, profile, opts, cache, &outcome,
                                     )
                                     .await
                                     {
-                                        debug!("play uuid={} till outcome failed ({e}), closing", profile.uuid);
+                                        debug!(
+                                            "play uuid={} till outcome failed ({e}), closing",
+                                            profile.uuid
+                                        );
                                         break;
                                     }
                                 }
@@ -1367,13 +1574,18 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         let place_id: Option<u16> = opts
                             .drops
                             .as_ref()
-                            .and_then(|ds| ds.with_inventory(opts.conn_id, |inv| inv.held()).flatten())
+                            .and_then(|ds| {
+                                ds.with_inventory(opts.conn_id, |inv| inv.held()).flatten()
+                            })
                             .and_then(|(item_id, _)| mc_world::block_for_item(item_id));
                         let Some(place_id) = place_id else {
                             // P40：手持食物对方块右键也按进食处理（原版右键食物会吃）。
                             if let Some(ds) = &opts.drops {
                                 if let Err(e) = survival_sync::eat_held(stream, opts, ds).await {
-                                    debug!("play uuid={} eat-on-block failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} eat-on-block failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                             }
@@ -1387,7 +1599,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             )
                             .await
                             {
-                                debug!("play uuid={} place noop ack failed ({e}), closing", profile.uuid);
+                                debug!(
+                                    "play uuid={} place noop ack failed ({e}), closing",
+                                    profile.uuid
+                                );
                                 break;
                             }
                             continue;
@@ -1407,10 +1622,15 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     .changes
                                     .iter()
                                     .any(|c| c.new_id == place_id && c.old_id != c.new_id);
-                                if let Err(e) =
-                                    apply_block_outcome(stream, addr, profile, opts, cache, &outcome).await
+                                if let Err(e) = apply_block_outcome(
+                                    stream, addr, profile, opts, cache, &outcome,
+                                )
+                                .await
                                 {
-                                    debug!("play uuid={} block outcome failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} block outcome failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 if placed {
@@ -1419,13 +1639,18 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     // 追加 0x3c + 0x12；此时 BlockUpdate→Ack 已相邻发完，
                                     // 追加包不会插在预测确认中间（P52 红线）。
                                     if place_id == mc_world::drops::CRAFTING_TABLE_BLOCK_ID {
-                                        if let Some((dx, dy, dz)) = i8::try_from(act.face).ok()
+                                        if let Some((dx, dy, dz)) = i8::try_from(act.face)
+                                            .ok()
                                             .and_then(packets::face_offset)
                                         {
                                             let (px, py, pz) = (act.x + dx, act.y + dy, act.z + dz);
                                             if let Some(ds) = &opts.drops {
                                                 // 工作台 GUI 写死常开：放置成功即开界面（无背包时回退只登记会话）。
-                                                match open_workbench_gui_for(stream, opts, ds, px, py, pz).await {
+                                                match open_workbench_gui_for(
+                                                    stream, opts, ds, px, py, pz,
+                                                )
+                                                .await
+                                                {
                                                     Err(e) => {
                                                         debug!("play uuid={} workbench gui after place failed ({e}), closing", profile.uuid);
                                                         break;
@@ -1460,7 +1685,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         };
                                         if consumed.flatten().is_some() {
                                             if let Err(e) = send_held_slot(stream, opts, ds).await {
-                                                debug!("play uuid={} held sync failed ({e}), closing", profile.uuid);
+                                                debug!(
+                                                    "play uuid={} held sync failed ({e}), closing",
+                                                    profile.uuid
+                                                );
                                                 break;
                                             }
                                             ds.save_inventory(opts.conn_id, &conn_user);
@@ -1501,10 +1729,18 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                         let mut ack = Vec::new();
                         mc_protocol::write_varint(act.sequence, &mut ack);
-                        if let Err(e) =
-                            write_packet_any(stream, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID, &ack, threshold).await
+                        if let Err(e) = write_packet_any(
+                            stream,
+                            packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID,
+                            &ack,
+                            threshold,
+                        )
+                        .await
                         {
-                            debug!("play uuid={} use_item ack failed ({e}), closing", profile.uuid);
+                            debug!(
+                                "play uuid={} use_item ack failed ({e}), closing",
+                                profile.uuid
+                            );
                             break;
                         }
                     }
@@ -1522,11 +1758,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             debug!("play uuid={} held slot={slot}", profile.uuid);
                             if opts.equipment {
                                 if let Some(hub) = &opts.hub {
-                                    crate::equipment::broadcast_held_change(
-                                        hub,
-                                        ds,
-                                        opts.conn_id,
-                                    );
+                                    crate::equipment::broadcast_held_change(hub, ds, opts.conn_id);
                                 }
                             }
                         }
@@ -1577,7 +1809,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             {
                 // 挥拳/创造背包点选：P18 只忽略不断线（Slot 的 data component 需注册表驱动解码，
                 // 误解析会错位整条 TCP 流），只忽略不断线已由单测覆盖。
-                debug!("play uuid={} c2s id={id:#04x} ignored (no state change)", profile.uuid);
+                debug!(
+                    "play uuid={} c2s id={id:#04x} ignored (no state change)",
+                    profile.uuid
+                );
             }
             Ok((id, payload)) if id == packets::PLAY_CLICK_CONTAINER_C2S_ID => {
                 // P18.1 集装箱点击：服务端权威应用（拿起/放下/交换/Shift 搬运/数字键交换），
@@ -1622,35 +1857,57 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
                                 // P77：窗外扔光标（含组分；光标组分随掉落带出）。
                                 let dropped = ds
-                                    .with_inventory(opts.conn_id, |inv| match inv.cursor_with_potion() {
-                                        Some((id, count, pot)) if count > 0 => {
-                                            let n = if click.button == 1 { 1 } else { count };
-                                            inv.set_cursor_with_potion(if count > n {
-                                                Some((id, count - n, pot))
-                                            } else {
-                                                None
-                                            });
-                                            Some((id, n, pot))
+                                    .with_inventory(opts.conn_id, |inv| {
+                                        match inv.cursor_with_components() {
+                                            Some(stack) if stack.count > 0 => {
+                                                let n =
+                                                    if click.button == 1 { 1 } else { stack.count };
+                                                inv.set_cursor_with_components(
+                                                    if stack.count > n {
+                                                        Some(mc_world::StackWithComponents {
+                                                            count: stack.count - n,
+                                                            ..stack.clone()
+                                                        })
+                                                    } else {
+                                                        None
+                                                    },
+                                                );
+                                                Some(mc_world::StackWithComponents {
+                                                    count: n,
+                                                    ..stack
+                                                })
+                                            }
+                                            _ => None,
                                         }
-                                        _ => None,
                                     })
                                     .flatten();
-                                if let Some((item_id, count, potion)) = dropped {
-                                    if let Err(e) = spawn_thrown_items(
-                                        stream, opts, ds, world, last_pos, last_look, item_id,
-                                        count, potion,
+                                if let Some(stack) = dropped {
+                                    if let Err(e) = spawn_thrown_items_with_components(
+                                        stream,
+                                        opts,
+                                        ds,
+                                        world,
+                                        last_pos,
+                                        last_look,
+                                        stack.item_id,
+                                        stack.count,
+                                        stack.potion,
+                                        &stack.components,
+                                        &stack.removed,
                                     )
                                     .await
                                     {
-                                        debug!("play uuid={} outside-drop spawn failed ({e}), closing", profile.uuid);
+                                        debug!(
+                                            "play uuid={} outside-drop spawn failed ({e}), closing",
+                                            profile.uuid
+                                        );
                                         break;
                                     }
                                 }
                                 if click.container_id == mc_world::crafting::CRAFT9_WINDOW_ID {
-                                    if let Some(body) = craft9::build_craft9_content_body(
-                                        ds,
-                                        opts.conn_id,
-                                    ) {
+                                    if let Some(body) =
+                                        craft9::build_craft9_content_body(ds, opts.conn_id)
+                                    {
                                         if let Err(e) = write_packet_any(
                                             stream,
                                             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
@@ -1663,10 +1920,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                             break;
                                         }
                                     }
-                                } else if let Err(e) =
-                                    send_full_inventory(stream, opts, ds).await
-                                {
-                                    debug!("play uuid={} outside-drop sync failed ({e}), closing", profile.uuid);
+                                } else if let Err(e) = send_full_inventory(stream, opts, ds).await {
+                                    debug!(
+                                        "play uuid={} outside-drop sync failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 ds.save_inventory(opts.conn_id, &conn_user);
@@ -1689,8 +1947,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 // P60 工作台 Q 扔东西：合成格整格扔出，背包槽走背包扔，
                                 // 结果槽不动；扔完发掉落实体 + 全量同步（之前是 no-op 弹回）。
                                 if click.click_type == packets::CLICK_THROW {
-                                    if let (Some(ds), Some(world)) =
-                                        (opts.drops.as_ref(), mutable)
+                                    if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable)
                                     {
                                         // P77：背包槽扔带组分（`throw_from_index_full`）。
                                         let thrown = ds
@@ -1702,12 +1959,19 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                         session,
                                                         click.slot,
                                                         click.button,
-                                                    ).map(|(id, c)| (id, c, None))
+                                                    )
+                                                    .map(|(id, c)| mc_world::StackWithComponents {
+                                                        item_id: id,
+                                                        count: c,
+                                                        potion: None,
+                                                        components: Vec::new(),
+                                                        removed: Vec::new(),
+                                                    })
                                                 } else if let Some(inv_idx) =
                                                     craft9::inv_slot(click.slot)
                                                 {
                                                     ds.with_inventory(opts.conn_id, |inv| {
-                                                        inv.throw_from_index_full(
+                                                        inv.throw_from_index_with_components(
                                                             inv_idx as usize,
                                                             click.button,
                                                         )
@@ -1718,10 +1982,19 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                 }
                                             })
                                             .flatten();
-                                        if let Some((item_id, count, potion)) = thrown {
-                                            if let Err(e) = spawn_thrown_items(
-                                                stream, opts, ds, world, last_pos, last_look,
-                                                item_id, count, potion,
+                                        if let Some(stack) = thrown {
+                                            if let Err(e) = spawn_thrown_items_with_components(
+                                                stream,
+                                                opts,
+                                                ds,
+                                                world,
+                                                last_pos,
+                                                last_look,
+                                                stack.item_id,
+                                                stack.count,
+                                                stack.potion,
+                                                &stack.components,
+                                                &stack.removed,
                                             )
                                             .await
                                             {
@@ -1751,17 +2024,16 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 // P61 审计：点前格子+光标快照（与下面的 after 对账，抓"发旧包"现行）。
                                 let audit_before =
                                     ds.with_inventory(opts.conn_id, |inv| inv.cursor());
-                                let audit_grid =
-                                    ds.craft9_session(opts.conn_id).map(|s| s.grid);
+                                let audit_grid = ds.craft9_session(opts.conn_id).map(|s| s.grid);
                                 if craft9::apply_click(ds, opts.conn_id, &click) {
-                    // P60: 拖拽起拖/加槽（button % 4 == 0/1）只累积不发包——vanilla
-                    // mid-drag 静默；此处若回旧快照会擦掉客户端的实时拖拽预览
-                    //（放下时闪一下的真凶）。落子（==2）才走下面的权威同步。
-                    if click.click_type == packets::CLICK_QUICK_CRAFT
-                        && click.button % 4 != 2
-                    {
-                        continue;
-                    }
+                                    // P60: 拖拽起拖/加槽（button % 4 == 0/1）只累积不发包——vanilla
+                                    // mid-drag 静默；此处若回旧快照会擦掉客户端的实时拖拽预览
+                                    //（放下时闪一下的真凶）。落子（==2）才走下面的权威同步。
+                                    if click.click_type == packets::CLICK_QUICK_CRAFT
+                                        && click.button % 4 != 2
+                                    {
+                                        continue;
+                                    }
                                     if let Some(body) =
                                         craft9::build_craft9_content_body(ds, opts.conn_id)
                                     {
@@ -1773,7 +2045,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         )
                                         .await
                                         {
-                                            debug!("play uuid={} craft9 sync failed ({e}), closing", profile.uuid);
+                                            debug!(
+                                                "play uuid={} craft9 sync failed ({e}), closing",
+                                                profile.uuid
+                                            );
                                             break;
                                         }
                                     }
@@ -1783,9 +2058,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         crate::advancements::notify_inventory(&opts.hub, ds, opts.conn_id);
                                     }
                                     if let Some(session) = ds.craft9_session(opts.conn_id) {
-                                        let matched = mc_world::crafting::match_recipe_9(session.grid)
-                                            .map(|r| r.name)
-                                            .unwrap_or("<none>");
+                                        let matched =
+                                            mc_world::crafting::match_recipe_9(session.grid)
+                                                .map(|r| r.name)
+                                                .unwrap_or("<none>");
                                         let cursor_after = ds
                                             .with_inventory(opts.conn_id, |inv| inv.cursor())
                                             .unwrap_or(None);
@@ -1812,8 +2088,8 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         if matches!(
                             click.container_id,
                             mc_world::furnace::WINDOW_FURNACE
-                            | mc_world::furnace::WINDOW_BLAST
-                            | mc_world::furnace::WINDOW_SMOKER
+                                | mc_world::furnace::WINDOW_BLAST
+                                | mc_world::furnace::WINDOW_SMOKER
                         ) {
                             if let Some(ds) = &opts.drops {
                                 debug!(
@@ -1822,7 +2098,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 );
                                 let (handled, xp) = furnace::apply_click(ds, opts.conn_id, &click);
                                 if handled {
-                                    if let Some(body) = furnace::build_furnace_content_body(ds, opts.conn_id) {
+                                    if let Some(body) =
+                                        furnace::build_furnace_content_body(ds, opts.conn_id)
+                                    {
                                         if let Err(e) = write_packet_any(
                                             stream,
                                             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
@@ -1831,7 +2109,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         )
                                         .await
                                         {
-                                            debug!("play uuid={} furnace sync failed ({e}), closing", profile.uuid);
+                                            debug!(
+                                                "play uuid={} furnace sync failed ({e}), closing",
+                                                profile.uuid
+                                            );
                                             break;
                                         }
                                     }
@@ -1857,7 +2138,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     profile.uuid, click.container_id, click.slot, click.button, click.click_type, click.state_id
                                 );
                                 if stone::apply_click(ds, opts.conn_id, &click) {
-                                    if let Some(body) = stone::build_stone_content_body(ds, opts.conn_id) {
+                                    if let Some(body) =
+                                        stone::build_stone_content_body(ds, opts.conn_id)
+                                    {
                                         if let Err(e) = write_packet_any(
                                             stream,
                                             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
@@ -1866,7 +2149,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         )
                                         .await
                                         {
-                                            debug!("play uuid={} stone sync failed ({e}), closing", profile.uuid);
+                                            debug!(
+                                                "play uuid={} stone sync failed ({e}), closing",
+                                                profile.uuid
+                                            );
                                             break;
                                         }
                                     }
@@ -1886,7 +2172,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     profile.uuid, click.container_id, click.slot, click.button, click.click_type, click.state_id
                                 );
                                 if brewing::apply_click(ds, opts.conn_id, &click) {
-                                    if let Some(body) = brewing::build_brewing_content_body(ds, opts.conn_id) {
+                                    if let Some(body) =
+                                        brewing::build_brewing_content_body(ds, opts.conn_id)
+                                    {
                                         if let Err(e) = write_packet_any(
                                             stream,
                                             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
@@ -1895,7 +2183,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         )
                                         .await
                                         {
-                                            debug!("play uuid={} brew sync failed ({e}), closing", profile.uuid);
+                                            debug!(
+                                                "play uuid={} brew sync failed ({e}), closing",
+                                                profile.uuid
+                                            );
                                             break;
                                         }
                                     }
@@ -1914,7 +2205,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     profile.uuid, click.container_id, click.slot, click.button, click.click_type, click.state_id
                                 );
                                 if smithing::apply_click(ds, opts.conn_id, &click) {
-                                    if let Some(body) = smithing::build_smithing_content_body(ds, opts.conn_id) {
+                                    if let Some(body) =
+                                        smithing::build_smithing_content_body(ds, opts.conn_id)
+                                    {
                                         if let Err(e) = write_packet_any(
                                             stream,
                                             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
@@ -1923,7 +2216,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         )
                                         .await
                                         {
-                                            debug!("play uuid={} smith sync failed ({e}), closing", profile.uuid);
+                                            debug!(
+                                                "play uuid={} smith sync failed ({e}), closing",
+                                                profile.uuid
+                                            );
                                             break;
                                         }
                                     }
@@ -2006,7 +2302,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             if click.click_type == packets::CLICK_THROW {
                                 thrown = ds
                                     .with_inventory(opts.conn_id, |inv| {
-                                        inv.throw_from_slot_full(click.slot, click.button)
+                                        inv.throw_from_slot_with_components(
+                                            click.slot,
+                                            click.button,
+                                        )
                                     })
                                     .flatten();
                             } else {
@@ -2036,22 +2335,37 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 audit_after
                             );
                         }
-                        if let Some((item_id, count, potion)) = thrown {
+                        if let Some(stack) = thrown {
                             if let (Some(ds), Some(world)) = (opts.drops.as_ref(), mutable) {
-                                if let Err(e) = spawn_thrown_items(
-                                    stream, opts, ds, world, last_pos, last_look, item_id, count,
-                                    potion,
+                                if let Err(e) = spawn_thrown_items_with_components(
+                                    stream,
+                                    opts,
+                                    ds,
+                                    world,
+                                    last_pos,
+                                    last_look,
+                                    stack.item_id,
+                                    stack.count,
+                                    stack.potion,
+                                    &stack.components,
+                                    &stack.removed,
                                 )
                                 .await
                                 {
-                                    debug!("play uuid={} throw spawn failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} throw spawn failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                             }
                         }
                         if let Some(ds) = &opts.drops {
                             if let Err(e) = send_full_inventory(stream, opts, ds).await {
-                                debug!("play uuid={} click sync failed ({e}), closing", profile.uuid);
+                                debug!(
+                                    "play uuid={} click sync failed ({e}), closing",
+                                    profile.uuid
+                                );
                                 break;
                             }
                             // P89：窗口 0 穿脱盔甲/副手/主手内容变更即视距扇出
@@ -2186,7 +2500,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         if btn.container_id == mc_world::stonecutting::WINDOW_ID {
                             if let Some(ds) = &opts.drops {
                                 if stone::apply_button(ds, opts.conn_id, btn.button) {
-                                    if let Some(body) = stone::build_stone_content_body(ds, opts.conn_id) {
+                                    if let Some(body) =
+                                        stone::build_stone_content_body(ds, opts.conn_id)
+                                    {
                                         if let Err(e) = write_packet_any(
                                             stream,
                                             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
@@ -2248,7 +2564,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 )
                                 .await
                                 {
-                                    debug!("play uuid={} respawn send failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} respawn send failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 // 2. 视距重置到出生点并全量重发（Join 同序）。
@@ -2257,8 +2576,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 view = ChunkView::new(center, view.radius());
                                 pending_view = None;
                                 body.clear();
-                                packets::SetCenterChunk { chunk_x: center.0, chunk_z: center.1 }
-                                    .encode_body(&mut body);
+                                packets::SetCenterChunk {
+                                    chunk_x: center.0,
+                                    chunk_z: center.1,
+                                }
+                                .encode_body(&mut body);
                                 if let Err(e) = write_packet_any(
                                     stream,
                                     packets::PLAY_SET_CENTER_CHUNK_ID,
@@ -2267,7 +2589,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 )
                                 .await
                                 {
-                                    debug!("play uuid={} respawn center failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} respawn center failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 let update = view.plan(center);
@@ -2281,7 +2606,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 )
                                 .await
                                 {
-                                    debug!("play uuid={} respawn gameevent failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} respawn gameevent failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 if let Err(e) = send_chunk_batch(
@@ -2294,7 +2622,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 )
                                 .await
                                 {
-                                    debug!("play uuid={} respawn chunks failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} respawn chunks failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 // 3. 回出生点 + 空包 + 满血（直写，保证在区块包之后）。
@@ -2320,29 +2651,32 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 )
                                 .await
                                 {
-                                    debug!("play uuid={} respawn pos failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} respawn pos failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 if let Err(e) = send_full_inventory(stream, opts, ds).await {
-                                    debug!("play uuid={} respawn content failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} respawn content failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
-                                if let Err(e) = send_set_health(
-                                    stream,
-                                    opts,
-                                    ds,
-                                    opts.conn_id,
-                                )
-                                .await
+                                if let Err(e) =
+                                    send_set_health(stream, opts, ds, opts.conn_id).await
                                 {
-                                    debug!("play uuid={} respawn health failed ({e}), closing", profile.uuid);
+                                    debug!(
+                                        "play uuid={} respawn health failed ({e}), closing",
+                                        profile.uuid
+                                    );
                                     break;
                                 }
                                 // P88：重生提示音（SoundEffect levelup 一次；开关默认关，
                                 // 旧包流不变；直写本人，与 Join 同音；传送路径只有此处）。
                                 if opts.sound_particles {
-                                    let body =
-                                        crate::sound_particles::respawn_sound_body(spawn_f);
+                                    let body = crate::sound_particles::respawn_sound_body(spawn_f);
                                     if let Err(e) = write_packet_any(
                                         stream,
                                         packets::PLAY_SOUND_EFFECT_S2C_ID,
@@ -2351,7 +2685,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     )
                                     .await
                                     {
-                                        debug!("play uuid={} respawn sound failed ({e}), closing", profile.uuid);
+                                        debug!(
+                                            "play uuid={} respawn sound failed ({e}), closing",
+                                            profile.uuid
+                                        );
                                         break;
                                     }
                                 }
@@ -2372,7 +2709,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                     }
                     Ok((action, _)) => {
-                        debug!("play uuid={} client_command action={action} ignored", profile.uuid);
+                        debug!(
+                            "play uuid={} client_command action={action} ignored",
+                            profile.uuid
+                        );
                     }
                     Err(e) => debug!("play uuid={} bad client_command: {e}", profile.uuid),
                 }
@@ -2487,7 +2827,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
             Ok((id, payload)) => {
-                debug!("play uuid={} c2s id={id:#04x} len={} (ignored)", profile.uuid, payload.len());
+                debug!(
+                    "play uuid={} c2s id={id:#04x} len={} (ignored)",
+                    profile.uuid,
+                    payload.len()
+                );
             }
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 if last_seen.elapsed() > Duration::from_secs(15) {
@@ -2499,8 +2843,13 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 seq += 1;
                 let mut body = Vec::new();
                 packets::KeepAliveS2C(seq).encode_body(&mut body);
-                if let Err(e) = write_packet_any(stream, packets::PLAY_KEEPALIVE_S2C_ID, &body, threshold).await {
-                    debug!("play uuid={} keepalive resend failed ({e}), closing", profile.uuid);
+                if let Err(e) =
+                    write_packet_any(stream, packets::PLAY_KEEPALIVE_S2C_ID, &body, threshold).await
+                {
+                    debug!(
+                        "play uuid={} keepalive resend failed ({e}), closing",
+                        profile.uuid
+                    );
                     break;
                 }
                 last_keepalive = Instant::now();
@@ -2519,11 +2868,22 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
         // 节流窗口由每个收到的包也检查一次（读超时分支是玩家停住不动时的兜底节拍）。
         // 放在掉落 tick 之前，保证区块包先于同 tick 的实体包到达。
         if let Err(e) = maybe_flush_view(
-            stream, profile, opts, &mut view, world, cache, mutable, &mut pending_view, false,
+            stream,
+            profile,
+            opts,
+            &mut view,
+            world,
+            cache,
+            mutable,
+            &mut pending_view,
+            false,
         )
         .await
         {
-            debug!("play uuid={} view flush failed ({e}), closing", profile.uuid);
+            debug!(
+                "play uuid={} view flush failed ({e}), closing",
+                profile.uuid
+            );
             break;
         }
         // 包流不断时也按 50ms 节拍跑连接侧同步（拾取/视距），防止读超时分支饿死。
@@ -2545,7 +2905,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
         }
         // P21：同节拍排空广播队列（其它玩家的编辑/掉落），再回读循环。
         if let Err(e) = drain_outbox(stream, opts, &outbox).await {
-            debug!("play uuid={} outbox drain failed ({e}), closing", profile.uuid);
+            debug!(
+                "play uuid={} outbox drain failed ({e}), closing",
+                profile.uuid
+            );
             break;
         }
     }

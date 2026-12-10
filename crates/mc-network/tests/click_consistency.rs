@@ -47,7 +47,12 @@ async fn read_content(s: &mut tokio::net::TcpStream) -> packets::SetContainerCon
 }
 
 /// 服务端 click_pickup 的纯复刻（左/右键），用于断言。
-fn model_pickup(slots: &mut [Option<(i32, i32)>; 46], cursor: &mut Option<(i32, i32)>, slot: usize, button: u8) {
+fn model_pickup(
+    slots: &mut [Option<(i32, i32)>; 46],
+    cursor: &mut Option<(i32, i32)>,
+    slot: usize,
+    button: u8,
+) {
     if button == 0 {
         match (slots[slot], *cursor) {
             (None, None) => {}
@@ -66,7 +71,11 @@ fn model_pickup(slots: &mut [Option<(i32, i32)>; 46], cursor: &mut Option<(i32, 
                 }
                 let take = room.min(bc);
                 slots[slot] = Some((aid, ac + take));
-                *cursor = if bc > take { Some((bid, bc - take)) } else { None };
+                *cursor = if bc > take {
+                    Some((bid, bc - take))
+                } else {
+                    None
+                };
             }
             (a, b) => {
                 slots[slot] = b;
@@ -83,7 +92,11 @@ fn model_pickup(slots: &mut [Option<(i32, i32)>; 46], cursor: &mut Option<(i32, 
             (Some((aid, ac)), None) => {
                 let take = (ac + 1) / 2;
                 *cursor = Some((aid, take));
-                slots[slot] = if ac > take { Some((aid, ac - take)) } else { None };
+                slots[slot] = if ac > take {
+                    Some((aid, ac - take))
+                } else {
+                    None
+                };
             }
             (Some((aid, ac)), Some((bid, bc))) if aid == bid && ac < MAX_STACK => {
                 slots[slot] = Some((aid, ac + 1));
@@ -96,7 +109,13 @@ fn model_pickup(slots: &mut [Option<(i32, i32)>; 46], cursor: &mut Option<(i32, 
 
 fn to_slot(s: &Option<(i32, i32)>) -> packets::Slot {
     match s {
-        Some((id, c)) => packets::Slot { item_id: *id, count: *c, potion: None },
+        Some((id, c)) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: *id,
+            count: *c,
+            potion: None,
+        },
         None => packets::Slot::empty(),
     }
 }
@@ -223,9 +242,17 @@ async fn window0_swap_matches_model_exactly() {
             .unwrap();
         let c = read_content(&mut s).await;
         for (idx, want) in slots.iter().enumerate() {
-            assert_eq!(c.slots[idx], to_slot(want), "swap op {i}: slot {idx} diverged");
+            assert_eq!(
+                c.slots[idx],
+                to_slot(want),
+                "swap op {i}: slot {idx} diverged"
+            );
         }
-        assert_eq!(c.carried, packets::Slot::empty(), "swap op {i}: cursor must stay empty");
+        assert_eq!(
+            c.carried,
+            packets::Slot::empty(),
+            "swap op {i}: cursor must stay empty"
+        );
     }
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
@@ -270,7 +297,16 @@ async fn window0_outside_click_drops_cursor() {
         .await
         .unwrap();
     let c = read_content(&mut s).await;
-    assert_eq!(c.carried, packets::Slot { item_id: dirt, count: 9, potion: None });
+    assert_eq!(
+        c.carried,
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: dirt,
+            count: 9,
+            potion: None
+        }
+    );
     // 窗口外左键扔整栈 → 光标清空。
     let mut b = Vec::new();
     write_varint(0, &mut b);

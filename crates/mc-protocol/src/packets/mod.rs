@@ -20,6 +20,7 @@ pub mod play_chat;
 pub mod play_chunk;
 pub mod play_command_execute;
 pub mod play_commands;
+pub mod play_components;
 pub mod play_effects;
 pub mod play_entity;
 pub mod play_equipment;
@@ -101,6 +102,7 @@ pub use play_chat::*;
 pub use play_chunk::*;
 pub use play_command_execute::*;
 pub use play_commands::*;
+pub use play_components::*;
 pub use play_effects::*;
 pub use play_entity::*;
 pub use play_equipment::*;
@@ -122,38 +124,146 @@ mod registry_id_tests {
     #[test]
     fn packet_id_constants_match_generated_table() {
         let cases: &[(i32, &str, &str)] = &[
-            (super::HANDSHAKE_PACKET_ID, "serverbound.handshake", "intention"),
+            (
+                super::HANDSHAKE_PACKET_ID,
+                "serverbound.handshake",
+                "intention",
+            ),
             (super::LOGIN_START_PACKET_ID, "serverbound.login", "hello"),
-            (super::LOGIN_SUCCESS_PACKET_ID, "clientbound.login", "login_finished"),
-            (super::LOGIN_ACKNOWLEDGED_PACKET_ID, "serverbound.login", "login_acknowledged"),
-            (super::SET_COMPRESSION_PACKET_ID, "clientbound.login", "login_compression"),
-            (super::ENCRYPTION_REQUEST_PACKET_ID, "clientbound.login", "hello"),
-            (super::ENCRYPTION_RESPONSE_PACKET_ID, "serverbound.login", "key"),
-            (super::STATUS_REQUEST_PACKET_ID, "serverbound.status", "status_request"),
-            (super::STATUS_RESPONSE_PACKET_ID, "clientbound.status", "status_response"),
+            (
+                super::LOGIN_SUCCESS_PACKET_ID,
+                "clientbound.login",
+                "login_finished",
+            ),
+            (
+                super::LOGIN_ACKNOWLEDGED_PACKET_ID,
+                "serverbound.login",
+                "login_acknowledged",
+            ),
+            (
+                super::SET_COMPRESSION_PACKET_ID,
+                "clientbound.login",
+                "login_compression",
+            ),
+            (
+                super::ENCRYPTION_REQUEST_PACKET_ID,
+                "clientbound.login",
+                "hello",
+            ),
+            (
+                super::ENCRYPTION_RESPONSE_PACKET_ID,
+                "serverbound.login",
+                "key",
+            ),
+            (
+                super::STATUS_REQUEST_PACKET_ID,
+                "serverbound.status",
+                "status_request",
+            ),
+            (
+                super::STATUS_RESPONSE_PACKET_ID,
+                "clientbound.status",
+                "status_response",
+            ),
             (super::PING_PACKET_ID, "serverbound.status", "ping_request"),
             (super::PONG_PACKET_ID, "clientbound.status", "pong_response"),
-            (super::CONFIG_FINISH_S2C_ID, "clientbound.config", "finish_configuration"),
-            (super::CONFIG_FINISH_ACK_C2S_ID, "serverbound.config", "finish_configuration"),
-            (super::CONFIG_REGISTRY_DATA_S2C_ID, "clientbound.config", "registry_data"),
-            (super::CONFIG_KNOWN_PACKS_S2C_ID, "clientbound.config", "select_known_packs"),
-            (super::CONFIG_KNOWN_PACKS_C2S_ID, "serverbound.config", "select_known_packs"),
-            (super::CONFIG_UPDATE_TAGS_S2C_ID, "clientbound.config", "update_tags"),
-            (super::PLAY_PLAYER_ACTION_C2S_ID, "serverbound.play", "player_action"),
-            (super::PLAY_USE_ITEM_ON_C2S_ID, "serverbound.play", "use_item_on"),
+            (
+                super::CONFIG_FINISH_S2C_ID,
+                "clientbound.config",
+                "finish_configuration",
+            ),
+            (
+                super::CONFIG_FINISH_ACK_C2S_ID,
+                "serverbound.config",
+                "finish_configuration",
+            ),
+            (
+                super::CONFIG_REGISTRY_DATA_S2C_ID,
+                "clientbound.config",
+                "registry_data",
+            ),
+            (
+                super::CONFIG_KNOWN_PACKS_S2C_ID,
+                "clientbound.config",
+                "select_known_packs",
+            ),
+            (
+                super::CONFIG_KNOWN_PACKS_C2S_ID,
+                "serverbound.config",
+                "select_known_packs",
+            ),
+            (
+                super::CONFIG_UPDATE_TAGS_S2C_ID,
+                "clientbound.config",
+                "update_tags",
+            ),
+            (
+                super::PLAY_PLAYER_ACTION_C2S_ID,
+                "serverbound.play",
+                "player_action",
+            ),
+            (
+                super::PLAY_USE_ITEM_ON_C2S_ID,
+                "serverbound.play",
+                "use_item_on",
+            ),
             (super::PLAY_USE_ITEM_C2S_ID, "serverbound.play", "use_item"),
             (super::PLAY_PUNCH_C2S_ID, "serverbound.play", "punch"),
-            (super::PLAY_CLICK_CONTAINER_C2S_ID, "serverbound.play", "container_click"),
-            (super::PLAY_SET_HELD_ITEM_C2S_ID, "serverbound.play", "set_carried_item"),
-            (super::PLAY_SET_CREATIVE_SLOT_C2S_ID, "serverbound.play", "set_creative_mode_slot"),
-            (super::PLAY_BLOCK_UPDATE_S2C_ID, "clientbound.play", "block_update"),
-            (super::PLAY_BLOCK_CHANGED_ACK_S2C_ID, "clientbound.play", "block_changed_ack"),
-            (super::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID, "clientbound.play", "section_blocks_update"),
-            (super::PLAY_SET_CENTER_CHUNK_ID, "clientbound.play", "set_chunk_cache_center"),
-            (super::PLAY_CHUNK_DATA_ID, "clientbound.play", "level_chunk_with_light"),
-            (super::PLAY_UNLOAD_CHUNK_ID, "clientbound.play", "forget_level_chunk"),
-            (super::PLAY_CHUNK_BATCH_START_ID, "clientbound.play", "chunk_batch_start"),
-            (super::PLAY_CHUNK_BATCH_FINISHED_ID, "clientbound.play", "chunk_batch_finished"),
+            (
+                super::PLAY_CLICK_CONTAINER_C2S_ID,
+                "serverbound.play",
+                "container_click",
+            ),
+            (
+                super::PLAY_SET_HELD_ITEM_C2S_ID,
+                "serverbound.play",
+                "set_carried_item",
+            ),
+            (
+                super::PLAY_SET_CREATIVE_SLOT_C2S_ID,
+                "serverbound.play",
+                "set_creative_mode_slot",
+            ),
+            (
+                super::PLAY_BLOCK_UPDATE_S2C_ID,
+                "clientbound.play",
+                "block_update",
+            ),
+            (
+                super::PLAY_BLOCK_CHANGED_ACK_S2C_ID,
+                "clientbound.play",
+                "block_changed_ack",
+            ),
+            (
+                super::PLAY_SECTION_BLOCKS_UPDATE_S2C_ID,
+                "clientbound.play",
+                "section_blocks_update",
+            ),
+            (
+                super::PLAY_SET_CENTER_CHUNK_ID,
+                "clientbound.play",
+                "set_chunk_cache_center",
+            ),
+            (
+                super::PLAY_CHUNK_DATA_ID,
+                "clientbound.play",
+                "level_chunk_with_light",
+            ),
+            (
+                super::PLAY_UNLOAD_CHUNK_ID,
+                "clientbound.play",
+                "forget_level_chunk",
+            ),
+            (
+                super::PLAY_CHUNK_BATCH_START_ID,
+                "clientbound.play",
+                "chunk_batch_start",
+            ),
+            (
+                super::PLAY_CHUNK_BATCH_FINISHED_ID,
+                "clientbound.play",
+                "chunk_batch_finished",
+            ),
             (super::PLAY_GAME_EVENT_ID, "clientbound.play", "game_event"),
             (super::PLAY_SPAWN_ENTITY_S2C_ID, "clientbound.play", "add_entity"),
             (super::PLAY_SET_ENTITY_DATA_S2C_ID, "clientbound.play", "set_entity_data"),

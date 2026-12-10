@@ -10,8 +10,8 @@ use mc_world::crops::{crop_stage_id, BEETROOT, CARROT, POTATO};
 use mc_world::drops::{ITEM_BEETROOT, ITEM_BEETROOT_SEEDS, ITEM_CARROT, ITEM_DIRT, ITEM_POTATO};
 use mc_world::{MutableWorld, WorldGen, DEFAULT_SEED};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
@@ -62,7 +62,16 @@ async fn plant_and_assert(
             }
             packets::PLAY_SET_CONTAINER_SLOT_S2C_ID => {
                 let (slot, _) = packets::SetContainerSlot::decode_body(&payload).unwrap();
-                assert_eq!(slot.data, packets::Slot { count: left, item_id: seed_item, potion: None });
+                assert_eq!(
+                    slot.data,
+                    packets::Slot {
+                        components: Vec::new(),
+                        removed: Vec::new(),
+                        count: left,
+                        item_id: seed_item,
+                        potion: None
+                    }
+                );
                 saw_slot = true;
             }
             packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID | packets::PLAY_KEEPALIVE_S2C_ID => {}
@@ -72,9 +81,14 @@ async fn plant_and_assert(
             break;
         }
     }
-    assert!(saw_update && saw_ack && saw_slot, "plant seq={seq} must land, ack and consume 1 seed");
+    assert!(
+        saw_update && saw_ack && saw_slot,
+        "plant seq={seq} must land, ack and consume 1 seed"
+    );
     match next_event(rx).await {
-        PlayEvent::BlockEdit { old_id: 0, new_id, .. } => assert_eq!(new_id, base),
+        PlayEvent::BlockEdit {
+            old_id: 0, new_id, ..
+        } => assert_eq!(new_id, base),
         other => panic!("expected plant block edit, got {other:?}"),
     }
 }
@@ -84,13 +98,19 @@ async fn wait_growth(s: &mut TcpStream, (x, y, z): (i32, i32, i32), stages: &[u1
     let mut i = 0;
     let deadline = Instant::now() + Duration::from_secs(20);
     while i < stages.len() {
-        assert!(Instant::now() < deadline, "crop must reach maturity in time");
+        assert!(
+            Instant::now() < deadline,
+            "crop must reach maturity in time"
+        );
         let (id, payload) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
         match id {
             packets::PLAY_BLOCK_UPDATE_S2C_ID => {
                 let (bu, _) = packets::BlockUpdate::decode_body(&payload).unwrap();
                 if (bu.x, bu.y, bu.z) == (x, y + 1, z) {
-                    assert_eq!(bu.block_id, stages[i] as i32, "crop must grow one stage at a time");
+                    assert_eq!(
+                        bu.block_id, stages[i] as i32,
+                        "crop must grow one stage at a time"
+                    );
                     i += 1;
                 }
             }
@@ -112,26 +132,52 @@ async fn dig_and_collect(
 ) {
     let (x, y, z) = pos;
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x, y, z, face: 1, sequence: seq }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x,
+        y,
+        z,
+        face: 1,
+        sequence: seq,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
     let (id, payload) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_UPDATE_S2C_ID);
-    assert_eq!(packets::BlockUpdate::decode_body(&payload).unwrap().0.block_id, 0);
+    assert_eq!(
+        packets::BlockUpdate::decode_body(&payload)
+            .unwrap()
+            .0
+            .block_id,
+        0
+    );
     let (id, payload) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID);
     assert_eq!(read_varint(&payload).unwrap().0, seq);
     for w in &want_drops {
         let (id, payload) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
-        assert_eq!(id, packets::PLAY_SPAWN_ENTITY_S2C_ID, "harvest drop must spawn");
+        assert_eq!(
+            id,
+            packets::PLAY_SPAWN_ENTITY_S2C_ID,
+            "harvest drop must spawn"
+        );
         let (spawned, _) = packets::SpawnItemEntity::decode_body(&payload).unwrap();
         let (id, payload) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
         assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
         let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
         assert_eq!(data.entity_id, spawned.entity_id);
-        assert_eq!(data.slot, packets::Slot { count: w.count, item_id: w.item_id, potion: None });
+        assert_eq!(
+            data.slot,
+            packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: w.count,
+                item_id: w.item_id,
+                potion: None
+            }
+        );
     }
     match next_event(rx).await {
         PlayEvent::BlockEdit { new_id: 0, .. } => {}
@@ -141,7 +187,9 @@ async fn dig_and_collect(
     let deadline = Instant::now() + Duration::from_secs(10);
     let (mut takes, mut saw_content) = (0, false);
     while Instant::now() < deadline {
-        let (id, payload) = read_frame_timeout(s, Duration::from_millis(2000)).await.unwrap();
+        let (id, payload) = read_frame_timeout(s, Duration::from_millis(2000))
+            .await
+            .unwrap();
         match id {
             packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID | packets::PLAY_KEEPALIVE_S2C_ID => {}
             packets::PLAY_PICKUP_ITEM_S2C_ID => {
@@ -153,7 +201,11 @@ async fn dig_and_collect(
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
                 saw_content = expected.iter().all(|(item, need)| {
-                    c.slots.iter().filter(|sl| sl.item_id == *item).map(|sl| sl.count).sum::<i32>()
+                    c.slots
+                        .iter()
+                        .filter(|sl| sl.item_id == *item)
+                        .map(|sl| sl.count)
+                        .sum::<i32>()
                         >= *need
                 });
             }
@@ -163,7 +215,10 @@ async fn dig_and_collect(
             break;
         }
     }
-    assert!(takes >= want_drops.len() && saw_content, "harvest must be picked up into the backpack");
+    assert!(
+        takes >= want_drops.len() && saw_content,
+        "harvest must be picked up into the backpack"
+    );
 }
 
 /// 公共 Play 夹具：出生点草顶面 + 视距 2 + hub/cache/真实 ticker。
@@ -196,19 +251,37 @@ impl Fixture {
             .with_hub(hub);
         let addr = spawn_server(config).await;
         let mut s = login_and_join(addr, tag, 2).await;
-        let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5)).await.unwrap();
+        let (id, _) = read_frame_timeout(&mut s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
         let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
-        send_pos_y(&mut s, spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5).await;
+        send_pos_y(
+            &mut s,
+            spawn.0 as f64 + 0.5,
+            spawn.1 as f64,
+            spawn.2 as f64 + 0.5,
+        )
+        .await;
         let conn_id = match next_event(&rx).await {
             PlayEvent::Movement { conn_id, .. } => conn_id,
             other => panic!("expected movement event, got {other:?}"),
         };
-        Self { s, rx, dir, conn_id, pos: (spawn.0, spawn.1 - 1, spawn.2), drops, world: mutable }
+        Self {
+            s,
+            rx,
+            dir,
+            conn_id,
+            pos: (spawn.0, spawn.1 - 1, spawn.2),
+            drops,
+            world: mutable,
+        }
     }
 
     fn give(&self, item: i32, count: i32) {
-        let leftover = self.drops.with_inventory(self.conn_id, |inv| inv.add_item(item, count));
+        let leftover = self
+            .drops
+            .with_inventory(self.conn_id, |inv| inv.add_item(item, count));
         assert_eq!(leftover, Some(0), "item {item} must fit the backpack");
     }
 
@@ -246,7 +319,14 @@ async fn p33_plant_carrot_grows_and_harvest_drops_carrot() {
     let want = mc_world::drops_for_block(crop_stage_id(&CARROT, 7), gx, gy + 1, gz, DEFAULT_SEED);
     assert_eq!(want[0].item_id, ITEM_CARROT);
     let mut expected = HashMap::new();
-    expected.insert(ITEM_CARROT, 2 + want.iter().filter(|d| d.item_id == ITEM_CARROT).map(|d| d.count).sum::<i32>());
+    expected.insert(
+        ITEM_CARROT,
+        2 + want
+            .iter()
+            .filter(|d| d.item_id == ITEM_CARROT)
+            .map(|d| d.count)
+            .sum::<i32>(),
+    );
     dig_and_collect(&mut f.s, &f.rx, 92, (gx, gy + 1, gz), want, expected).await;
     assert_eq!(f.drops.crop_count(), 0);
     f.cleanup().await;
@@ -265,13 +345,28 @@ async fn p33_beetroot_on_farmland_grows_and_drops_seeds_to_replant() {
     mc_network::framing::write_packet(&mut f.s, packets::PLAY_SET_HELD_ITEM_C2S_ID, &[0u8, 1u8])
         .await
         .unwrap();
-    plant_and_assert(&mut f.s, &f.rx, 93, f.pos, BEETROOT.base_id, ITEM_BEETROOT_SEEDS, 2).await;
+    plant_and_assert(
+        &mut f.s,
+        &f.rx,
+        93,
+        f.pos,
+        BEETROOT.base_id,
+        ITEM_BEETROOT_SEEDS,
+        2,
+    )
+    .await;
     assert_eq!(f.drops.crop_count(), 1);
     let stages: Vec<u16> = (1..=3).map(|age| crop_stage_id(&BEETROOT, age)).collect();
     wait_growth(&mut f.s, f.pos, &stages).await;
     assert_eq!(f.world.get(gx, gy + 1, gz), crop_stage_id(&BEETROOT, 3));
     let want = mc_world::drops_for_block(crop_stage_id(&BEETROOT, 3), gx, gy + 1, gz, DEFAULT_SEED);
-    assert_eq!(want[0], mc_world::Drop { item_id: ITEM_BEETROOT, count: 1 });
+    assert_eq!(
+        want[0],
+        mc_world::Drop {
+            item_id: ITEM_BEETROOT,
+            count: 1
+        }
+    );
     assert_eq!(want[1].item_id, ITEM_BEETROOT_SEEDS);
     let mut expected = HashMap::new();
     expected.insert(ITEM_BEETROOT, 1);
@@ -296,8 +391,15 @@ async fn p33_digging_soil_pops_potato_and_drops_it() {
     plant_and_assert(&mut f.s, &f.rx, 95, f.pos, POTATO.base_id, ITEM_POTATO, 2).await;
     assert_eq!(f.drops.crop_count(), 1);
     let mut body = Vec::new();
-    packets::PlayerAction { status: 3, x: gx, y: gy, z: gz, face: 1, sequence: 96 }
-        .encode_body(&mut body);
+    packets::PlayerAction {
+        status: 3,
+        x: gx,
+        y: gy,
+        z: gz,
+        face: 1,
+        sequence: 96,
+    }
+    .encode_body(&mut body);
     mc_network::framing::write_packet(&mut f.s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
         .await
         .unwrap();
@@ -305,8 +407,13 @@ async fn p33_digging_soil_pops_potato_and_drops_it() {
     let mut popped = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(5);
     while popped.len() < 2 {
-        assert!(Instant::now() < deadline, "soil dig must pop the crop above");
-        let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_secs(5)).await.unwrap();
+        assert!(
+            Instant::now() < deadline,
+            "soil dig must pop the crop above"
+        );
+        let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_secs(5))
+            .await
+            .unwrap();
         match id {
             packets::PLAY_BLOCK_UPDATE_S2C_ID => {
                 let (bu, _) = packets::BlockUpdate::decode_body(&payload).unwrap();
@@ -318,20 +425,41 @@ async fn p33_digging_soil_pops_potato_and_drops_it() {
     }
     assert_eq!(popped[0], ((gx, gy, gz), 0));
     assert_eq!(popped[1], ((gx, gy + 1, gz), 0));
-    let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_secs(5)).await.unwrap();
+    let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_secs(5))
+        .await
+        .unwrap();
     assert_eq!(id, packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID);
     assert_eq!(read_varint(&payload).unwrap().0, 96);
     let mut want = mc_world::drops_for_block(mc_world::GRASS_BLOCK_ID, gx, gy, gz, DEFAULT_SEED);
-    want.extend(mc_world::drops_for_block(POTATO.base_id, gx, gy + 1, gz, DEFAULT_SEED));
+    want.extend(mc_world::drops_for_block(
+        POTATO.base_id,
+        gx,
+        gy + 1,
+        gz,
+        DEFAULT_SEED,
+    ));
     for w in &want {
-        let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_SPAWN_ENTITY_S2C_ID);
         let (spawned, _) = packets::SpawnItemEntity::decode_body(&payload).unwrap();
-        let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_secs(5)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_secs(5))
+            .await
+            .unwrap();
         assert_eq!(id, packets::PLAY_SET_ENTITY_DATA_S2C_ID);
         let (data, _) = packets::ItemEntityData::decode_body(&payload).unwrap();
         assert_eq!(data.entity_id, spawned.entity_id);
-        assert_eq!(data.slot, packets::Slot { count: w.count, item_id: w.item_id, potion: None });
+        assert_eq!(
+            data.slot,
+            packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: w.count,
+                item_id: w.item_id,
+                potion: None
+            }
+        );
     }
     // 两次 BlockEdit（土 + 作物）。
     for _ in 0..2 {
@@ -340,9 +468,17 @@ async fn p33_digging_soil_pops_potato_and_drops_it() {
             other => panic!("expected soil/crop block edit, got {other:?}"),
         }
     }
-    assert_eq!(f.world.get(gx, gy + 1, gz), 0, "crop must not be left floating");
+    assert_eq!(
+        f.world.get(gx, gy + 1, gz),
+        0,
+        "crop must not be left floating"
+    );
     assert_eq!(f.drops.crop_count(), 0);
-    let potato_count: i32 = want.iter().filter(|d| d.item_id == ITEM_POTATO).map(|d| d.count).sum();
+    let potato_count: i32 = want
+        .iter()
+        .filter(|d| d.item_id == ITEM_POTATO)
+        .map(|d| d.count)
+        .sum();
     let mut expected = HashMap::new();
     expected.insert(ITEM_POTATO, 2 + potato_count);
     expected.insert(ITEM_DIRT, 1);
@@ -350,7 +486,9 @@ async fn p33_digging_soil_pops_potato_and_drops_it() {
     let deadline = Instant::now() + Duration::from_secs(10);
     let (mut takes, mut saw_content) = (0, false);
     while Instant::now() < deadline {
-        let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_millis(2000)).await.unwrap();
+        let (id, payload) = read_frame_timeout(&mut f.s, Duration::from_millis(2000))
+            .await
+            .unwrap();
         match id {
             packets::PLAY_ENTITY_POSITION_SYNC_S2C_ID | packets::PLAY_KEEPALIVE_S2C_ID => {}
             packets::PLAY_PICKUP_ITEM_S2C_ID => takes += 1,
@@ -358,7 +496,11 @@ async fn p33_digging_soil_pops_potato_and_drops_it() {
             packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID => {
                 let (c, _) = packets::SetContainerContent::decode_body(&payload).unwrap();
                 saw_content = expected.iter().all(|(item, need)| {
-                    c.slots.iter().filter(|sl| sl.item_id == *item).map(|sl| sl.count).sum::<i32>()
+                    c.slots
+                        .iter()
+                        .filter(|sl| sl.item_id == *item)
+                        .map(|sl| sl.count)
+                        .sum::<i32>()
                         >= *need
                 });
             }
@@ -368,6 +510,9 @@ async fn p33_digging_soil_pops_potato_and_drops_it() {
             break;
         }
     }
-    assert!(takes >= want.len() && saw_content, "soil+crop drops must be picked up");
+    assert!(
+        takes >= want.len() && saw_content,
+        "soil+crop drops must be picked up"
+    );
     f.cleanup().await;
 }

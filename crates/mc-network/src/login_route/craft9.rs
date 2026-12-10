@@ -51,7 +51,11 @@ fn pickup(slot: &mut Option<(i32, i32)>, cursor: &mut Option<(i32, i32)>, button
                 }
                 let take = room.min(bc);
                 *slot = Some((aid, ac + take));
-                *cursor = if bc > take { Some((bid, bc - take)) } else { None };
+                *cursor = if bc > take {
+                    Some((bid, bc - take))
+                } else {
+                    None
+                };
                 true
             }
             (a, b) => {
@@ -64,13 +68,21 @@ fn pickup(slot: &mut Option<(i32, i32)>, cursor: &mut Option<(i32, i32)>, button
         match (*slot, *cursor) {
             (None, Some((id, count))) => {
                 *slot = Some((id, 1));
-                *cursor = if count > 1 { Some((id, count - 1)) } else { None };
+                *cursor = if count > 1 {
+                    Some((id, count - 1))
+                } else {
+                    None
+                };
                 true
             }
             (Some((id, count)), None) => {
                 let take = (count + 1) / 2;
                 *cursor = Some((id, take));
-                *slot = if count > take { Some((id, count - take)) } else { None };
+                *slot = if count > take {
+                    Some((id, count - take))
+                } else {
+                    None
+                };
                 true
             }
             (Some((id, ac)), Some((cid, cc))) if id == cid && ac < mc_world::items::MAX_STACK => {
@@ -90,9 +102,16 @@ fn refill_one_from_inventory(ds: &DropState, conn: u64, session: &mut Craft9Sess
         if session.grid[idx].is_some() {
             continue;
         }
-        if let Some(stack) = take_from_inventory(ds, conn, |id| {
-            crafting::RECIPES.iter().any(|r| crafting::recipe_accepts_ingredient(r, id))
-        }, 9) {
+        if let Some(stack) = take_from_inventory(
+            ds,
+            conn,
+            |id| {
+                crafting::RECIPES
+                    .iter()
+                    .any(|r| crafting::recipe_accepts_ingredient(r, id))
+            },
+            9,
+        ) {
             session.grid[idx] = Some(stack);
             return true;
         }
@@ -137,9 +156,12 @@ fn refill_for_recipe(
         let Some(idx) = session.grid.iter().position(|s| s.is_none()) else {
             return false;
         };
-        if let Some(stack) = take_from_inventory(ds, conn, |id| {
-            crafting::recipe_accepts_ingredient(recipe, id)
-        }, 9) {
+        if let Some(stack) = take_from_inventory(
+            ds,
+            conn,
+            |id| crafting::recipe_accepts_ingredient(recipe, id),
+            9,
+        ) {
             session.grid[idx] = Some(stack);
             true
         } else {
@@ -166,7 +188,11 @@ fn take_from_inventory(
             let take = count.min(max_take);
             inv.set_slot(
                 slot as usize,
-                if count > take { Some((id, count - take)) } else { None },
+                if count > take {
+                    Some((id, count - take))
+                } else {
+                    None
+                },
             );
             return Some((id, take));
         }
@@ -188,7 +214,10 @@ fn shift_inventory_into_grid(
         Some(s) => s,
         None => return false,
     };
-    let Some((id, count)) = ds.with_inventory(conn, |inv| inv.get(raw as usize)).unwrap_or(None) else {
+    let Some((id, count)) = ds
+        .with_inventory(conn, |inv| inv.get(raw as usize))
+        .unwrap_or(None)
+    else {
         return false;
     };
     let mut left = count;
@@ -256,7 +285,10 @@ fn apply_drag_end_w1(
             cur.push(session.grid[(*s - 1) as usize].map(|(a, b)| (a, b, None)));
         } else {
             let inv_idx = inv_slot(*s).unwrap() as usize;
-            cur.push(ds.with_inventory(conn, |inv| inv.get_with_potion(inv_idx)).unwrap_or(None));
+            cur.push(
+                ds.with_inventory(conn, |inv| inv.get_with_potion(inv_idx))
+                    .unwrap_or(None),
+            );
         }
     }
     let Some((takes, rest)) =
@@ -291,21 +323,23 @@ fn apply_drag_end_w1(
             });
         }
     }
-    *cursor = if rest > 0 { Some((id, rest, pot)) } else { None };
+    *cursor = if rest > 0 {
+        Some((id, rest, pot))
+    } else {
+        None
+    };
     true
 }
 
 /// P60 双击收集（窗口 1）：光标为空时先拿起点击槽（合成格 1..=9 整栈进光标，
 /// 背包槽走背包 PICKUP 语义）；再把合成格全格 + 背包 9..=45 的同种收到光标
 /// 直到满栈（结果槽 0 不动）。
-fn collect_all_w1(
-    ds: &DropState,
-    conn: u64,
-    session: &mut Craft9Session,
-    clicked: i16,
-) -> bool {
+fn collect_all_w1(ds: &DropState, conn: u64, session: &mut Craft9Session, clicked: i16) -> bool {
     let mut changed = false;
-    if ds.with_inventory(conn, |inv| inv.cursor().is_none()).unwrap_or(false) {
+    if ds
+        .with_inventory(conn, |inv| inv.cursor().is_none())
+        .unwrap_or(false)
+    {
         if (1..=9).contains(&clicked) {
             let idx = (clicked - 1) as usize;
             match session.grid[idx].take() {
@@ -340,7 +374,9 @@ fn collect_all_w1(
     }
     // 扫同种进光标至满（合成格 → 背包，槽序确定性；结果槽不动）。
     // P77：背包同 holder 才收集（合成格无组分，仅 id 匹配）。
-    let cur = ds.with_inventory(conn, |inv| inv.cursor_with_potion()).unwrap_or(None);
+    let cur = ds
+        .with_inventory(conn, |inv| inv.cursor_with_potion())
+        .unwrap_or(None);
     let Some((id, mut total, pot)) = cur else {
         return changed;
     };
@@ -373,7 +409,11 @@ fn collect_all_w1(
                 let take = (mc_world::items::MAX_STACK - total).min(c);
                 inv.set_slot_with_potion(
                     slot as usize,
-                    if c > take { Some((id, c - take, p)) } else { None },
+                    if c > take {
+                        Some((id, c - take, p))
+                    } else {
+                        None
+                    },
                 );
                 total += take;
                 changed = true;
@@ -402,8 +442,9 @@ fn handle_drag_w1(
                 return;
             }
             // 起拖要求光标非空（空光标起拖无意义，清掉旧态）。
-            let has_cursor =
-                ds.with_inventory(conn, |inv| inv.cursor().is_some()).unwrap_or(false);
+            let has_cursor = ds
+                .with_inventory(conn, |inv| inv.cursor().is_some())
+                .unwrap_or(false);
             if !has_cursor {
                 ds.drag_clear(conn);
                 return;
@@ -423,7 +464,9 @@ fn handle_drag_w1(
                 return;
             }
             // P77：拖拽带组分（光标 holder 随落子保留）。
-            let mut cursor = ds.with_inventory(conn, |inv| inv.cursor_with_potion()).unwrap_or(None);
+            let mut cursor = ds
+                .with_inventory(conn, |inv| inv.cursor_with_potion())
+                .unwrap_or(None);
             if apply_drag_end_w1(ds, conn, session, &mut cursor, state.left, &state.slots) {
                 ds.with_inventory(conn, |inv| inv.set_cursor_with_potion(cursor));
             }
@@ -446,8 +489,9 @@ pub(crate) fn throw_grid(
     if !(1..=9).contains(&slot) {
         return None;
     }
-    let empty =
-        ds.with_inventory(conn, |inv| inv.cursor().is_none()).unwrap_or(false);
+    let empty = ds
+        .with_inventory(conn, |inv| inv.cursor().is_none())
+        .unwrap_or(false);
     if !empty {
         return None;
     }
@@ -467,7 +511,12 @@ pub(crate) fn throw_grid(
 }
 
 /// 结果槽：取一份结果到光标（PICKUP），或 SHIFT 连续合成直到背包满/原料不够（整箱整理）。
-fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &packets::ContainerClick) {
+fn click_result(
+    ds: &DropState,
+    conn: u64,
+    session: &mut Craft9Session,
+    click: &packets::ContainerClick,
+) {
     if click.click_type == packets::CLICK_QUICK_MOVE {
         // SHIFT 连点只重复当前锁定的配方（原版口径：只做当前展示的结果），
         // 避免可逆配方在"任意配方"循环里来回倒腾。
@@ -480,8 +529,8 @@ fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &
                 // P73：vanilla 无匹配时试特殊分支（锁定首个命中，多轮 + 背包补料，
                 // 与 crafting SHIFT 同口径；补料谓词走 special_refill_accept）。
                 if mc_world::special::match_special(&session.grid).is_some() {
-                    let first = mc_world::special::match_special(&session.grid)
-                        .expect("just matched");
+                    let first =
+                        mc_world::special::match_special(&session.grid).expect("just matched");
                     let (lock_name, lock_out) = (first.name, first.output.0);
                     // repair 件数敏感（两槽恰 1 件），每槽只补 1 件；其余按槽 ≤9 件。
                     let per_slot = if lock_name == "repair_item" { 1 } else { 9 };
@@ -492,9 +541,7 @@ fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &
                             break; // 防御性上限（见 vanilla 分支同注释）。
                         }
                         let grid = session.grid;
-                        let Some(hit) =
-                            mc_world::special::match_special(&grid)
-                        else {
+                        let Some(hit) = mc_world::special::match_special(&grid) else {
                             break;
                         };
                         if hit.name != lock_name {
@@ -525,8 +572,7 @@ fn click_result(ds: &DropState, conn: u64, session: &mut Craft9Session, click: &
                                     lock_name, lock_out, idx, aid,
                                 )
                             };
-                            let Some(stack) =
-                                take_from_inventory(ds, conn, accept, per_slot)
+                            let Some(stack) = take_from_inventory(ds, conn, accept, per_slot)
                             else {
                                 continue;
                             };
@@ -677,11 +723,17 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
             }
             1..=9 if click.click_type == packets::CLICK_QUICK_MOVE => {
                 let idx = (click.slot - 1) as usize;
-                let Some(stack) = session.grid[idx] else { return };
+                let Some(stack) = session.grid[idx] else {
+                    return;
+                };
                 let leftover = ds
                     .with_inventory(conn, |inv| inv.add_item(stack.0, stack.1))
                     .unwrap_or(stack.1);
-                session.grid[idx] = if leftover > 0 { Some((stack.0, leftover)) } else { None };
+                session.grid[idx] = if leftover > 0 {
+                    Some((stack.0, leftover))
+                } else {
+                    None
+                };
             }
             // P60 数字键交换（窗口 1 合成格 1..=9 ↔ 快捷栏/副手，原版 SWAP 口径；
             // button 0..=8 ↔ 36..44，40 ↔ 副手 45；两边什么都接受）。
@@ -694,8 +746,7 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                 };
                 if let Some(h) = hidx {
                     let grid_stack = session.grid[idx].take();
-                    let inv_stack =
-                        ds.with_inventory(conn, |inv| inv.get(h)).unwrap_or(None);
+                    let inv_stack = ds.with_inventory(conn, |inv| inv.get(h)).unwrap_or(None);
                     session.grid[idx] = inv_stack;
                     ds.with_inventory(conn, |inv| {
                         inv.set_slot(h, grid_stack);
@@ -731,20 +782,38 @@ pub fn build_craft9_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
     // 权威算出并同步给客户端（原来恒发空，真实客户端看不到可点的结果）。
     // P69：vanilla 未命中时回落特殊分支（与 click_result 一致）。
     window_slots[CRAFT9_RESULT_SLOT as usize] = match crafting::match_recipe_9(session.grid) {
-        Some(recipe) => packets::Slot { item_id: recipe.result.0, count: recipe.result.1, potion: None },
+        Some(recipe) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: recipe.result.0,
+            count: recipe.result.1,
+            potion: None,
+        },
         None => match mc_world::special::match_special(&session.grid) {
-            Some(hit) => packets::Slot { item_id: hit.output.0, count: hit.output.1, potion: None },
+            Some(hit) => packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: hit.output.0,
+                count: hit.output.1,
+                potion: None,
+            },
             None => packets::Slot::empty(),
         },
     };
     for (i, stack) in session.grid.into_iter().enumerate() {
         window_slots[1 + i] = match stack {
-            Some((item_id, count)) => packets::Slot { item_id, count, potion: None },
+            Some((item_id, count)) => packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id,
+                count,
+                potion: None,
+            },
             None => packets::Slot::empty(),
         };
     }
     for i in 0..36 {
-        window_slots[10 + i] = slots[9 + i];
+        window_slots[10 + i] = slots[9 + i].clone();
     }
     let mut body = Vec::new();
     packets::SetContainerContent {
@@ -766,13 +835,25 @@ pub fn build_result_slot_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
         .craft9_session(conn)
         .and_then(|session| crafting::match_recipe_9(session.grid))
     {
-        Some(recipe) => packets::Slot { item_id: recipe.result.0, count: recipe.result.1, potion: None },
+        Some(recipe) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: recipe.result.0,
+            count: recipe.result.1,
+            potion: None,
+        },
         // P69：结果槽单槽包同样回落特殊分支。
         None => match ds
             .craft9_session(conn)
             .and_then(|session| mc_world::special::match_special(&session.grid))
         {
-            Some(hit) => packets::Slot { item_id: hit.output.0, count: hit.output.1, potion: None },
+            Some(hit) => packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: hit.output.0,
+                count: hit.output.1,
+                potion: None,
+            },
             None => packets::Slot::empty(),
         },
     };
@@ -834,10 +915,12 @@ mod tests {
     use std::path::PathBuf;
 
     fn state() -> DropState {
-        DropState::new(PathBuf::from(std::env::temp_dir().join(format!(
-            "mc-craft9-ut-{}",
-            std::process::id()
-        ))), 777)
+        DropState::new(
+            PathBuf::from(
+                std::env::temp_dir().join(format!("mc-craft9-ut-{}", std::process::id())),
+            ),
+            777,
+        )
     }
 
     #[test]
@@ -875,12 +958,24 @@ mod tests {
         assert_eq!(c.slots[1], packets::Slot::empty());
         assert_eq!(
             c.slots[10],
-            packets::Slot { item_id: mc_world::drops::ITEM_WHEAT, count: 7, potion: None },
+            packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: mc_world::drops::ITEM_WHEAT,
+                count: 7,
+                potion: None
+            },
             "window slot 10 = inventory slot 9"
         );
         assert_eq!(
             c.slots[45],
-            packets::Slot { item_id: mc_world::drops::ITEM_STICK, count: 3, potion: None },
+            packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: mc_world::drops::ITEM_STICK,
+                count: 3,
+                potion: None
+            },
             "window slot 45 = inventory slot 44 (hotbar)"
         );
         assert_eq!(ds.craft9_session(11).unwrap().x, 4);
@@ -907,15 +1002,37 @@ mod tests {
             click_type: ty,
         };
         for i in 0..9 {
-            assert!(apply_click(&ds, 7, &click(10 + i, 0, packets::CLICK_PICKUP)));
+            assert!(apply_click(
+                &ds,
+                7,
+                &click(10 + i, 0, packets::CLICK_PICKUP)
+            ));
             assert!(apply_click(&ds, 7, &click(1 + i, 0, packets::CLICK_PICKUP)));
         }
-        assert!(ds.craft9_session(7).unwrap().grid.iter().all(|s| *s == Some((mc_world::drops::ITEM_WHEAT, 1))));
+        assert!(ds
+            .craft9_session(7)
+            .unwrap()
+            .grid
+            .iter()
+            .all(|s| *s == Some((mc_world::drops::ITEM_WHEAT, 1))));
         // 结果槽取干草捆：9 格各扣 1，全空。
         assert!(apply_click(&ds, 7, &click(0, 0, packets::CLICK_PICKUP)));
-        let hay = crafting::RECIPES.iter().find(|r| r.name == "hay_block").unwrap().result.0;
-        assert_eq!(ds.with_inventory(7, |inv| inv.cursor()), Some(Some((hay, 1))));
-        assert!(ds.craft9_session(7).unwrap().grid.iter().all(|s| s.is_none()));
+        let hay = crafting::RECIPES
+            .iter()
+            .find(|r| r.name == "hay_block")
+            .unwrap()
+            .result
+            .0;
+        assert_eq!(
+            ds.with_inventory(7, |inv| inv.cursor()),
+            Some(Some((hay, 1)))
+        );
+        assert!(ds
+            .craft9_session(7)
+            .unwrap()
+            .grid
+            .iter()
+            .all(|s| s.is_none()));
         // 光标放回背包后 shift 连续合成（先塞 9 组小麦进背包以验证整箱整理）。
         ds.with_inventory(7, |inv| {
             inv.set_cursor(None);
@@ -925,9 +1042,15 @@ mod tests {
         });
         // 背包里 9 组小麦；SHIFT 结果槽应从背包逐组补料 → 连做 9 个干草捆。
         assert!(apply_click(&ds, 7, &click(0, 0, packets::CLICK_QUICK_MOVE)));
-        let total = ds.with_inventory(7, |inv| {
-            inv.to_protocol_slots().iter().filter(|s| s.item_id == hay).map(|s| s.count).sum::<i32>()
-        }).unwrap();
+        let total = ds
+            .with_inventory(7, |inv| {
+                inv.to_protocol_slots()
+                    .iter()
+                    .filter(|s| s.item_id == hay)
+                    .map(|s| s.count)
+                    .sum::<i32>()
+            })
+            .unwrap();
         assert_eq!(total, 9, "SHIFT must craft and stow every complete set");
         let _ = std::fs::remove_dir_all(ds.save_dir());
     }
@@ -954,26 +1077,57 @@ mod tests {
         // 拿起 10 木板 → 起拖(格1,左键 phase 0) → 划过格1/格2(phase 1) → 落子(phase 2)：均分 5/5。
         // jar 真值：button = phase + 4*mode（左键 0/1/2，右键 4/5/6）。
         assert!(apply_click(&ds, 7, &click(10, 0, packets::CLICK_PICKUP)));
-        assert!(apply_click(&ds, 7, &click(1, 0, packets::CLICK_QUICK_CRAFT)));
-        assert!(apply_click(&ds, 7, &click(1, 1, packets::CLICK_QUICK_CRAFT)));
-        assert!(apply_click(&ds, 7, &click(2, 1, packets::CLICK_QUICK_CRAFT)));
-        assert!(apply_click(&ds, 7, &click(0, 2, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(1, 0, packets::CLICK_QUICK_CRAFT)
+        ));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(1, 1, packets::CLICK_QUICK_CRAFT)
+        ));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(2, 1, packets::CLICK_QUICK_CRAFT)
+        ));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(0, 2, packets::CLICK_QUICK_CRAFT)
+        ));
         let grid = ds.craft9_session(7).unwrap().grid;
         assert_eq!(grid[0], Some((planks, 5)));
         assert_eq!(grid[1], Some((planks, 5)));
         assert_eq!(ds.with_inventory(7, |inv| inv.cursor()), Some(None));
         // 右键拖 4 个过 3 格：每格 1 个，余 1。
         ds.with_inventory(7, |inv| inv.set_cursor(Some((planks, 4))));
-        assert!(apply_click(&ds, 7, &click(3, 4, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(3, 4, packets::CLICK_QUICK_CRAFT)
+        ));
         for s in [3, 4, 5] {
-            assert!(apply_click(&ds, 7, &click(s, 5, packets::CLICK_QUICK_CRAFT)));
+            assert!(apply_click(
+                &ds,
+                7,
+                &click(s, 5, packets::CLICK_QUICK_CRAFT)
+            ));
         }
-        assert!(apply_click(&ds, 7, &click(0, 6, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(0, 6, packets::CLICK_QUICK_CRAFT)
+        ));
         let grid = ds.craft9_session(7).unwrap().grid;
         assert_eq!(grid[2], Some((planks, 1)), "right-drag 1 onto empty");
         assert_eq!(grid[3], Some((planks, 1)));
         assert_eq!(grid[4], Some((planks, 1)));
-        assert_eq!(ds.with_inventory(7, |inv| inv.cursor()), Some(Some((planks, 1))));
+        assert_eq!(
+            ds.with_inventory(7, |inv| inv.cursor()),
+            Some(Some((planks, 1)))
+        );
         // 双击收集：光标 1 个 + 格里/背包同种 → 全收到光标。
         assert!(apply_click(&ds, 7, &click(1, 0, packets::CLICK_PICKUP_ALL)));
         let grid = ds.craft9_session(7).unwrap().grid;
@@ -986,9 +1140,21 @@ mod tests {
         // 真机序列复刻：起拖(-999,左键0) → 划过背包槽31(phase 1) → 落子(-999,phase 2)，
         // 光标 2 木板全部分到背包槽 30，不再弹回。
         ds.with_inventory(7, |inv| inv.set_cursor(Some((planks, 2))));
-        assert!(apply_click(&ds, 7, &click(-999, 0, packets::CLICK_QUICK_CRAFT)));
-        assert!(apply_click(&ds, 7, &click(31, 1, packets::CLICK_QUICK_CRAFT)));
-        assert!(apply_click(&ds, 7, &click(-999, 2, packets::CLICK_QUICK_CRAFT)));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(-999, 0, packets::CLICK_QUICK_CRAFT)
+        ));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(31, 1, packets::CLICK_QUICK_CRAFT)
+        ));
+        assert!(apply_click(
+            &ds,
+            7,
+            &click(-999, 2, packets::CLICK_QUICK_CRAFT)
+        ));
         assert_eq!(
             ds.with_inventory(7, |inv| inv.get(30)),
             Some(Some((planks, 2)))
@@ -1084,7 +1250,12 @@ mod tests {
             click_type: packets::CLICK_PICKUP,
         };
         assert!(!apply_click(&ds, 8, &click), "player window must stay 2×2");
-        assert!(ds.craft9_session(8).unwrap().grid.iter().all(|s| s.is_none()));
+        assert!(ds
+            .craft9_session(8)
+            .unwrap()
+            .grid
+            .iter()
+            .all(|s| s.is_none()));
         let _ = std::fs::remove_dir_all(ds.save_dir());
     }
 
@@ -1102,7 +1273,16 @@ mod tests {
         // 结果槽显示修好的 1 把（特殊分支）。
         let body = build_craft9_content_body(&ds, 31).expect("content");
         let (c, _) = packets::SetContainerContent::decode_body(&body).unwrap();
-        assert_eq!(c.slots[0], packets::Slot { item_id: sword, count: 1, potion: None });
+        assert_eq!(
+            c.slots[0],
+            packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: sword,
+                count: 1,
+                potion: None
+            }
+        );
         // 取走：格清空，光标拿货（vanilla 形状不受影响：单剑不出结果已由 special 单测覆盖）。
         let click = packets::ContainerClick {
             container_id: CRAFT9_WINDOW_ID,
@@ -1132,7 +1312,11 @@ mod tests {
         assert!(apply_click(&ds, 31, &shift));
         let total = ds
             .with_inventory(31, |inv| {
-                inv.to_protocol_slots().iter().filter(|x| x.item_id == sword).map(|x| x.count).sum::<i32>()
+                inv.to_protocol_slots()
+                    .iter()
+                    .filter(|x| x.item_id == sword)
+                    .map(|x| x.count)
+                    .sum::<i32>()
             })
             .unwrap();
         assert_eq!(total, 1, "shift must stow exactly one repaired sword");
@@ -1158,14 +1342,20 @@ mod tests {
         };
         // 窗口槽 10 = 背包槽 9；SHIFT 把它搬进第一个空合成格。
         assert!(apply_click(&ds, 21, &click(10, packets::CLICK_QUICK_MOVE)));
-        assert_eq!(ds.craft9_session(21).unwrap().grid[0], Some((mc_world::drops::ITEM_WHEAT, 9)));
+        assert_eq!(
+            ds.craft9_session(21).unwrap().grid[0],
+            Some((mc_world::drops::ITEM_WHEAT, 9))
+        );
         assert_eq!(ds.with_inventory(21, |inv| inv.get(9)), Some(None));
         // 再放一组同物到背包槽 9，SHIFT 先与格内同物合并（未满 64）。
         ds.with_inventory(21, |inv| {
             inv.set_slot(9, Some((mc_world::drops::ITEM_WHEAT, 5)));
         });
         assert!(apply_click(&ds, 21, &click(10, packets::CLICK_QUICK_MOVE)));
-        assert_eq!(ds.craft9_session(21).unwrap().grid[0], Some((mc_world::drops::ITEM_WHEAT, 14)));
+        assert_eq!(
+            ds.craft9_session(21).unwrap().grid[0],
+            Some((mc_world::drops::ITEM_WHEAT, 14))
+        );
         assert_eq!(ds.with_inventory(21, |inv| inv.get(9)), Some(None));
         // 非背包窗口槽（结果/合成格）不会走这条补给路径。
         assert_eq!(inv_slot(0), None);

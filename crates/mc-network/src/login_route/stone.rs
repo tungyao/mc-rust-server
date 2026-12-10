@@ -24,27 +24,42 @@ pub(crate) fn inv_slot(window_slot: i16) -> Option<i16> {
 fn selected_result(input: Option<(i32, i32)>, selected: usize) -> Option<(i32, i32)> {
     let (id, _) = input?;
     let list = stonecutting::results_for(id);
-    list.get(selected.min(list.len().saturating_sub(1))).copied().filter(|_| !list.is_empty())
+    list.get(selected.min(list.len().saturating_sub(1)))
+        .copied()
+        .filter(|_| !list.is_empty())
 }
 
 /// 组切石机全量同步包（0x12）：槽 0 输入、槽 1 当前选中产物、2..=37 背包镜像。
 pub fn build_stone_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
     let session = ds.stone_session(conn)?;
-    let (slots, carried, state) =
-        ds.with_inventory(conn, |inv| (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state()))?;
+    let (slots, carried, state) = ds.with_inventory(conn, |inv| {
+        (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state())
+    })?;
     let mut window_slots = vec![packets::Slot::empty(); 38];
     window_slots[stonecutting::INPUT_SLOT as usize] = match session.input {
-        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+        Some((id, count)) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: id,
+            count,
+            potion: None,
+        },
         None => packets::Slot::empty(),
     };
     window_slots[stonecutting::RESULT_SLOT as usize] =
         match selected_result(session.input, session.selected) {
-            Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+            Some((id, count)) => packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                item_id: id,
+                count,
+                potion: None,
+            },
             None => packets::Slot::empty(),
         };
     for w in stonecutting::INV_BEGIN..=stonecutting::INV_END {
         if let Some(p) = inv_slot(w) {
-            window_slots[w as usize] = slots[p as usize];
+            window_slots[w as usize] = slots[p as usize].clone();
         }
     }
     let mut body = Vec::new();
@@ -85,8 +100,14 @@ pub fn open_stone_gui(
     ds.open_stone(conn, x, y, z);
     let content = build_stone_content_body(ds, conn)?;
     Some([
-        QueuedPacket { id: packets::PLAY_OPEN_SCREEN_S2C_ID, body: build_open_screen_body(menu_id) },
-        QueuedPacket { id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body: content },
+        QueuedPacket {
+            id: packets::PLAY_OPEN_SCREEN_S2C_ID,
+            body: build_open_screen_body(menu_id),
+        },
+        QueuedPacket {
+            id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+            body: content,
+        },
     ])
 }
 
@@ -96,7 +117,10 @@ pub fn apply_button(ds: &DropState, conn: u64, button: i32) -> bool {
         return false;
     }
     ds.with_stone(conn, |s| {
-        let n = s.input.map(|(id, _)| stonecutting::results_for(id).len()).unwrap_or(0);
+        let n = s
+            .input
+            .map(|(id, _)| stonecutting::results_for(id).len())
+            .unwrap_or(0);
         if n == 0 {
             return false;
         }
@@ -121,13 +145,20 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                     if in_count < 1 {
                         return None;
                     }
-                    s.input = if in_count > 1 { Some((in_id, in_count - 1)) } else { None };
-                    if stonecutting::results_for(s.input.map(|(id, _)| id).unwrap_or(-1)).is_empty() {
+                    s.input = if in_count > 1 {
+                        Some((in_id, in_count - 1))
+                    } else {
+                        None
+                    };
+                    if stonecutting::results_for(s.input.map(|(id, _)| id).unwrap_or(-1)).is_empty()
+                    {
                         s.selected = 0;
                     }
                     Some((out_id, out_count))
                 });
-                let Some(Some((out_id, out_count))) = took else { return true };
+                let Some(Some((out_id, out_count))) = took else {
+                    return true;
+                };
                 // 左键整份进光标/背包，右键 1 个（vanilla 口径简化：结果不可堆叠拆分问题不大）。
                 if click.button == 1 {
                     ds.with_inventory(conn, |inv| {
@@ -159,7 +190,11 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                     if in_count < 1 {
                         return None;
                     }
-                    s.input = if in_count > 1 { Some((in_id, in_count - 1)) } else { None };
+                    s.input = if in_count > 1 {
+                        Some((in_id, in_count - 1))
+                    } else {
+                        None
+                    };
                     Some((out_id, out_count))
                 });
                 if let Some(Some((out_id, out_count))) = took {
@@ -198,7 +233,11 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
                         } else if let Some((iid, ic)) = input {
                             let take = (ic + 1) / 2;
                             cursor = Some((iid, take));
-                            input = if ic > take { Some((iid, ic - take)) } else { None };
+                            input = if ic > take {
+                                Some((iid, ic - take))
+                            } else {
+                                None
+                            };
                         }
                         // 输入变化 -> 选择夹紧。
                         if input.map(|(id, _)| id) != s.input.map(|(id, _)| id) {
@@ -284,7 +323,10 @@ mod tests {
     use std::path::PathBuf;
 
     fn state() -> DropState {
-        DropState::new(PathBuf::from(std::env::temp_dir().join(format!("mc-stone-ut-{}", std::process::id()))), 777)
+        DropState::new(
+            PathBuf::from(std::env::temp_dir().join(format!("mc-stone-ut-{}", std::process::id()))),
+            777,
+        )
     }
 
     #[test]
@@ -313,15 +355,30 @@ mod tests {
             inv.set_slot(9, Some((stone, 3)));
         });
         // 背包 SHIFT 进料。
-        let click = packets::ContainerClick { container_id: 2, state_id: 1, slot: 2, button: 0, click_type: packets::CLICK_QUICK_MOVE };
+        let click = packets::ContainerClick {
+            container_id: 2,
+            state_id: 1,
+            slot: 2,
+            button: 0,
+            click_type: packets::CLICK_QUICK_MOVE,
+        };
         assert!(apply_click(&ds, conn, &click));
         assert_eq!(ds.stone_session(conn).unwrap().input, Some((stone, 3)));
         // 选第 0 个候选，拿结果。
         assert!(apply_button(&ds, conn, 0));
-        let take = packets::ContainerClick { container_id: 2, state_id: 2, slot: 1, button: 0, click_type: packets::CLICK_PICKUP };
+        let take = packets::ContainerClick {
+            container_id: 2,
+            state_id: 2,
+            slot: 1,
+            button: 0,
+            click_type: packets::CLICK_PICKUP,
+        };
         assert!(apply_click(&ds, conn, &take));
         assert_eq!(ds.stone_session(conn).unwrap().input, Some((stone, 2)));
         let cursor = ds.with_inventory(conn, |inv| inv.cursor()).flatten();
-        assert!(cursor.map(|(id, _)| id) == Some(slab) && cursor.unwrap().1 >= 1, "cursor={cursor:?} want slab {slab}x{slab_n}");
+        assert!(
+            cursor.map(|(id, _)| id) == Some(slab) && cursor.unwrap().1 >= 1,
+            "cursor={cursor:?} want slab {slab}x{slab_n}"
+        );
     }
 }

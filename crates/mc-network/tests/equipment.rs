@@ -27,7 +27,11 @@ async fn read_equipment(s: &mut tokio::net::TcpStream) -> packets::SetEquipment 
         let (id, payload) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
         if id == packets::PLAY_SET_EQUIPMENT_S2C_ID {
             let (v, used) = packets::SetEquipment::decode_body(&payload).unwrap();
-            assert_eq!(used, payload.len(), "equipment body must be consumed exactly");
+            assert_eq!(
+                used,
+                payload.len(),
+                "equipment body must be consumed exactly"
+            );
             assert_eq!(id, 0x68);
             return v;
         }
@@ -159,10 +163,22 @@ async fn join_complements_newcomer_and_old_viewers() {
     // B 收旧人装备（胸甲单项，entity=旧人对外 id）。
     let got = read_equipment(&mut b).await;
     let entity_a = hub.player_state(conn_a).unwrap().entity_id;
-    assert_eq!(got.entity_id, entity_a, "newcomer must get old player's entity id");
+    assert_eq!(
+        got.entity_id, entity_a,
+        "newcomer must get old player's entity id"
+    );
     assert_eq!(got.entries.len(), 1);
     assert_eq!(got.entries[0].0, packets::EquipmentSlot::Chestplate);
-    assert_eq!(got.entries[0].1, packets::Slot { count: 1, item_id: 100, potion: None });
+    assert_eq!(
+        got.entries[0].1,
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 100,
+            potion: None
+        }
+    );
     // A 收新人装备（主手石头单项）。
     let got = read_equipment(&mut a).await;
     let conn_b = hub.find_conn_by_name("JoinB").expect("B registered");
@@ -184,12 +200,22 @@ async fn held_switch_and_chestplate_fan_out_with_slot_and_item() {
     assert_eq!(got.entries[0].0, packets::EquipmentSlot::MainHand);
     assert_eq!(
         got.entries[0].1,
-        packets::Slot { count: 5, item_id: mc_world::drops::ITEM_DIRT, potion: None },
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 5,
+            item_id: mc_world::drops::ITEM_DIRT,
+            potion: None
+        },
         "mainhand item must match the newly selected hotbar stack"
     );
     // A 本人不收自己的装备包（Ack/ Content 之外无 0x68）。
     match tokio::time::timeout(Duration::from_millis(300), read_frame(&mut a)).await {
-        Ok(Ok((id, _))) => assert_ne!(id, packets::PLAY_SET_EQUIPMENT_S2C_ID, "actor must not receive own equipment"),
+        Ok(Ok((id, _))) => assert_ne!(
+            id,
+            packets::PLAY_SET_EQUIPMENT_S2C_ID,
+            "actor must not receive own equipment"
+        ),
         _ => {}
     }
 
@@ -201,7 +227,11 @@ async fn held_switch_and_chestplate_fan_out_with_slot_and_item() {
     read_content(&mut a).await;
     // 第一次点击（拿起）只动光标，主手/盔甲未变 → B 无装备包。
     match tokio::time::timeout(Duration::from_millis(300), read_frame(&mut b)).await {
-        Ok(Ok((id, _))) => assert_ne!(id, packets::PLAY_SET_EQUIPMENT_S2C_ID, "pickup to cursor must not fan out equipment"),
+        Ok(Ok((id, _))) => assert_ne!(
+            id,
+            packets::PLAY_SET_EQUIPMENT_S2C_ID,
+            "pickup to cursor must not fan out equipment"
+        ),
         _ => {}
     }
     let frame = click_frame(11, 6, 0);
@@ -212,5 +242,14 @@ async fn held_switch_and_chestplate_fan_out_with_slot_and_item() {
     let got = read_equipment(&mut b).await;
     assert_eq!(got.entries.len(), 1);
     assert_eq!(got.entries[0].0, packets::EquipmentSlot::Chestplate);
-    assert_eq!(got.entries[0].1, packets::Slot { count: 1, item_id: 100, potion: None });
+    assert_eq!(
+        got.entries[0].1,
+        packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            count: 1,
+            item_id: 100,
+            potion: None
+        }
+    );
 }

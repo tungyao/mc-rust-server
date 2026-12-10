@@ -34,12 +34,15 @@ pub(crate) fn inv_slot(window_slot: i16) -> Option<i16> {
 /// 其它槽无组分）。光标瓶若与 sidecar 同物，同样叠加组分（客户端光标显示类型）。
 pub fn build_brewing_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
     let session = ds.brew_session(conn)?;
-    let (slots, mut carried, state) =
-        ds.with_inventory(conn, |inv| (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state()))?;
+    let (slots, mut carried, state) = ds.with_inventory(conn, |inv| {
+        (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state())
+    })?;
     let mut window_slots = vec![packets::Slot::empty(); 41];
     for (i, b) in session.bottles.iter().enumerate() {
         window_slots[i] = match b {
             Some((id, count, pot)) => packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
                 item_id: *id,
                 count: *count,
                 potion: if B::carries_potion_contents(*id) {
@@ -52,16 +55,28 @@ pub fn build_brewing_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> 
         };
     }
     window_slots[B::REAGENT_SLOT as usize] = match session.reagent {
-        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+        Some((id, count)) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: id,
+            count,
+            potion: None,
+        },
         None => packets::Slot::empty(),
     };
     window_slots[B::FUEL_SLOT as usize] = match session.fuel {
-        Some((id, count)) => packets::Slot { item_id: id, count, potion: None },
+        Some((id, count)) => packets::Slot {
+            components: Vec::new(),
+            removed: Vec::new(),
+            item_id: id,
+            count,
+            potion: None,
+        },
         None => packets::Slot::empty(),
     };
     for w in B::INV_BEGIN..=B::INV_END {
         if let Some(p) = inv_slot(w) {
-            window_slots[w as usize] = slots[p as usize];
+            window_slots[w as usize] = slots[p as usize].clone();
         }
     }
     // 光标瓶显示类型：sidecar 与光标同物才叠加（光标在别处动过即不同步，不可信）。
@@ -108,8 +123,14 @@ pub fn open_brewing_gui(
     ds.open_brew(conn, x, y, z);
     let content = build_brewing_content_body(ds, conn)?;
     Some([
-        QueuedPacket { id: packets::PLAY_OPEN_SCREEN_S2C_ID, body: build_open_screen_body(menu_id) },
-        QueuedPacket { id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID, body: content },
+        QueuedPacket {
+            id: packets::PLAY_OPEN_SCREEN_S2C_ID,
+            body: build_open_screen_body(menu_id),
+        },
+        QueuedPacket {
+            id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+            body: content,
+        },
     ])
 }
 
@@ -153,9 +174,7 @@ fn pickup_bottle(
             // 同种同类型且槽已有瓶：上限 1，无操作（B批前此处合并堆叠）。
             // 同物品但类型不同（sidecar 证明光标类型）则走下面的交换分支。
             (Some((sid, _, spot)), Some((cid, _)))
-                if sid == cid && B::is_bottle_item(cid) && take_type(cid) == Some(spot) =>
-            {
-            }
+                if sid == cid && B::is_bottle_item(cid) && take_type(cid) == Some(spot) => {}
             (a, b) => {
                 // 交换：光标须是瓶子（否则 no-op）；类型跟瓶走（两侧互换）。
                 // 光标栈超过上限 1 时拒绝交换（避免槽内出现超限栈）。
@@ -188,7 +207,11 @@ fn pickup_bottle(
             (Some((sid, sc, pot)), None) => {
                 let take = (sc + 1) / 2;
                 *cursor = Some((sid, take));
-                *slot = if sc > take { Some((sid, sc - take, pot)) } else { None };
+                *slot = if sc > take {
+                    Some((sid, sc - take, pot))
+                } else {
+                    None
+                };
                 *sidecar = Some((sid, pot));
             }
             _ => {}
@@ -242,7 +265,11 @@ fn pickup_plain(
             (Some((sid, sc)), None) => {
                 let take = (sc + 1) / 2;
                 *cursor = Some((sid, take));
-                *slot = if sc > take { Some((sid, sc - take)) } else { None };
+                *slot = if sc > take {
+                    Some((sid, sc - take))
+                } else {
+                    None
+                };
             }
             _ => {}
         }
@@ -369,7 +396,9 @@ pub fn apply_click(ds: &DropState, conn: u64, click: &packets::ContainerClick) -
     if let Some(p) = inv_slot(click.slot) {
         if click.click_type == packets::CLICK_QUICK_MOVE {
             // P77：读全量（含组分），SHIFT 进瓶保留背包 holder（旧口径恒 water 会丢类型）。
-            let moved = ds.with_inventory(conn, |inv| inv.get_with_potion(p as usize)).flatten();
+            let moved = ds
+                .with_inventory(conn, |inv| inv.get_with_potion(p as usize))
+                .flatten();
             if let Some((id, count, pot)) = moved {
                 // 返回值：搬进酿造槽的数量（0=未搬，走背包内 SHIFT）。
                 let placed = ds.with_brew(conn, |s| {
@@ -442,13 +471,24 @@ mod tests {
     use std::path::PathBuf;
 
     fn state() -> DropState {
-        DropState::new(PathBuf::from(std::env::temp_dir().join(format!("mc-brew-ut-{}", std::process::id()))), 777)
+        DropState::new(
+            PathBuf::from(std::env::temp_dir().join(format!("mc-brew-ut-{}", std::process::id()))),
+            777,
+        )
     }
 
     #[test]
     fn window_slot_mapping_matches_brewing_menu() {
         assert_eq!(B::WINDOW_ID, 7);
-        assert_eq!((B::BOTTLE_BEGIN, B::BOTTLE_END, B::REAGENT_SLOT, B::FUEL_SLOT), (0, 2, 3, 4));
+        assert_eq!(
+            (
+                B::BOTTLE_BEGIN,
+                B::BOTTLE_END,
+                B::REAGENT_SLOT,
+                B::FUEL_SLOT
+            ),
+            (0, 2, 3, 4)
+        );
         assert_eq!(inv_slot(5), Some(9));
         assert_eq!(inv_slot(40), Some(44));
         assert_eq!(inv_slot(4), None);
@@ -459,7 +499,9 @@ mod tests {
         let ds = state();
         let conn = 11u64;
         ds.load_inventory(conn, "BrewUT");
-        assert!(open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some());
+        assert!(
+            open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some()
+        );
         let potion = mc_world::drops::ITEM_POTION;
         let wart = mc_world::drops::ITEM_NETHER_WART;
         let blaze = mc_world::drops::ITEM_BLAZE_POWDER;
@@ -469,15 +511,35 @@ mod tests {
             inv.set_slot(11, Some((blaze, 1)));
         });
         let click = |slot, button, ty| packets::ContainerClick {
-            container_id: B::WINDOW_ID, state_id: 0, slot, button, click_type: ty,
+            container_id: B::WINDOW_ID,
+            state_id: 0,
+            slot,
+            button,
+            click_type: ty,
         };
         // 背包 SHIFT：瓶只进 1（槽上限 1，余数留背包），疣->试剂，粉->燃料。
-        assert!(apply_click(&ds, conn, &click(5, 0, packets::CLICK_QUICK_MOVE)));
-        assert!(apply_click(&ds, conn, &click(6, 0, packets::CLICK_QUICK_MOVE)));
-        assert!(apply_click(&ds, conn, &click(7, 0, packets::CLICK_QUICK_MOVE)));
+        assert!(apply_click(
+            &ds,
+            conn,
+            &click(5, 0, packets::CLICK_QUICK_MOVE)
+        ));
+        assert!(apply_click(
+            &ds,
+            conn,
+            &click(6, 0, packets::CLICK_QUICK_MOVE)
+        ));
+        assert!(apply_click(
+            &ds,
+            conn,
+            &click(7, 0, packets::CLICK_QUICK_MOVE)
+        ));
         let s = ds.brew_session(conn).unwrap();
         assert_eq!(s.bottles[0], Some((potion, 1, B::default_potion())));
-        assert_eq!(ds.with_inventory(conn, |inv| inv.get(9)), Some(Some((potion, 1))), "remainder stays");
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.get(9)),
+            Some(Some((potion, 1))),
+            "remainder stays"
+        );
         assert!(s.reagent == Some((wart, 3)) && s.fuel == Some((blaze, 1)));
         // 推进 400 ticks：一轮酿造完成（试剂-1，燃料粉耗 1 格 20 用量-1，瓶变 awkward）。
         for _ in 0..B::BREW_TICKS {
@@ -485,16 +547,33 @@ mod tests {
         }
         let s = ds.brew_session(conn).unwrap();
         assert_eq!(s.reagent, Some((wart, 2)), "reagent -1");
-        assert_eq!(s.fuel_uses, B::FUEL_USES_PER_POWDER - 1, "1 powder -> 20 uses, 1 spent");
+        assert_eq!(
+            s.fuel_uses,
+            B::FUEL_USES_PER_POWDER - 1,
+            "1 powder -> 20 uses, 1 spent"
+        );
         assert!(s.fuel.is_none(), "powder stack consumed");
         let awkward = B::potion_index("minecraft:awkward").unwrap();
-        assert_eq!(s.bottles[0].map(|(_, _, p)| p), Some(awkward), "water+nether_wart=awkward");
+        assert_eq!(
+            s.bottles[0].map(|(_, _, p)| p),
+            Some(awkward),
+            "water+nether_wart=awkward"
+        );
         // 全量包瓶槽带真组分（id 53 + holder=awkward holder 3），玻璃瓶无组分。
         let body = build_brewing_content_body(&ds, conn).unwrap();
         let (content, _) = packets::SetContainerContent::decode_body(&body).unwrap();
         let awkward_holder = B::potion_holder_id(awkward);
         assert_eq!(awkward_holder, 3, "awkward holder 真值");
-        assert_eq!(content.slots[0], packets::Slot { count: 1, item_id: potion, potion: Some(3) });
+        assert_eq!(
+            content.slots[0],
+            packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: potion,
+                potion: Some(3)
+            }
+        );
         assert_eq!(content.carried, packets::Slot::empty());
         let _ = std::fs::remove_dir_all(ds.save_dir());
     }
@@ -504,12 +583,18 @@ mod tests {
         let ds = state();
         let conn = 21u64;
         ds.load_inventory(conn, "BrewCapUT");
-        assert!(open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some());
+        assert!(
+            open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some()
+        );
         let potion = mc_world::drops::ITEM_POTION;
         let water = B::default_potion();
         let awkward = B::potion_index("minecraft:awkward").unwrap();
         let click = |slot, button, ty| packets::ContainerClick {
-            container_id: B::WINDOW_ID, state_id: 0, slot, button, click_type: ty,
+            container_id: B::WINDOW_ID,
+            state_id: 0,
+            slot,
+            button,
+            click_type: ty,
         };
         // 1) 光标 1 水瓶放入空槽 1：记 water 默认，光标清空。
         ds.with_brew(conn, |s| {
@@ -531,7 +616,13 @@ mod tests {
         let (content, _) = packets::SetContainerContent::decode_body(&body).unwrap();
         assert_eq!(
             content.carried,
-            packets::Slot { count: 1, item_id: potion, potion: Some(3) },
+            packets::Slot {
+                components: Vec::new(),
+                removed: Vec::new(),
+                count: 1,
+                item_id: potion,
+                potion: Some(3)
+            },
             "光标 awkward 瓶带 holder=3 组分"
         );
         // 3) 放回空槽 0：sidecar 恢复 awkward（旧口径会重置为 water）。
@@ -544,7 +635,10 @@ mod tests {
         assert!(apply_click(&ds, conn, &click(0, 0, packets::CLICK_PICKUP)));
         let s = ds.brew_session(conn).unwrap();
         assert_eq!(s.bottles[0], Some((potion, 1, water)), "槽得 water");
-        assert_eq!(ds.with_inventory(conn, |inv| inv.cursor()), Some(Some((potion, 1))));
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.cursor()),
+            Some(Some((potion, 1)))
+        );
         assert_eq!(s.cursor_potion, Some((potion, awkward)), "光标得 awkward");
         // 5) 光标 awkward 点 awkward 槽 2：同种同类型且槽已有瓶，上限 1，无操作。
         ds.with_brew(conn, |s| {
@@ -553,7 +647,10 @@ mod tests {
         assert!(apply_click(&ds, conn, &click(2, 0, packets::CLICK_PICKUP)));
         let s = ds.brew_session(conn).unwrap();
         assert_eq!(s.bottles[2], Some((potion, 1, awkward)));
-        assert_eq!(ds.with_inventory(conn, |inv| inv.cursor()), Some(Some((potion, 1))));
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.cursor()),
+            Some(Some((potion, 1)))
+        );
         // 6) 右键同种点被占槽：不叠加。
         assert!(apply_click(&ds, conn, &click(2, 1, packets::CLICK_PICKUP)));
         let s = ds.brew_session(conn).unwrap();
@@ -566,7 +663,9 @@ mod tests {
         let ds = state();
         let conn = 31u64;
         ds.load_inventory(conn, "BrewPauseUT");
-        assert!(open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some());
+        assert!(
+            open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some()
+        );
         let potion = mc_world::drops::ITEM_POTION;
         let wart = mc_world::drops::ITEM_NETHER_WART;
         let blaze = mc_world::drops::ITEM_BLAZE_POWDER;
@@ -610,12 +709,18 @@ mod tests {
         let ds = state();
         let conn = 41u64;
         ds.load_inventory(conn, "BrewP77UT");
-        assert!(open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some());
+        assert!(
+            open_brewing_gui(&ds, conn, 0, 64, 0, packets::BREWING_STAND_MENU_TYPE_ID).is_some()
+        );
         let potion = mc_world::drops::ITEM_POTION;
         let awkward = B::potion_index("minecraft:awkward").unwrap();
         let awkward_holder = B::potion_holder_id(awkward);
         let click = |slot, button, ty| packets::ContainerClick {
-            container_id: B::WINDOW_ID, state_id: 0, slot, button, click_type: ty,
+            container_id: B::WINDOW_ID,
+            state_id: 0,
+            slot,
+            button,
+            click_type: ty,
         };
         // 背包 strength 瓶 SHIFT 进空瓶槽：组分跟瓶走（非 water 默认）。
         let strength = B::potion_index("minecraft:strength").unwrap();
@@ -623,26 +728,68 @@ mod tests {
         ds.with_inventory(conn, |inv| {
             inv.set_slot_with_potion(9, Some((potion, 2, Some(strength_holder))));
         });
-        assert!(apply_click(&ds, conn, &click(5, 0, packets::CLICK_QUICK_MOVE)));
+        assert!(apply_click(
+            &ds,
+            conn,
+            &click(5, 0, packets::CLICK_QUICK_MOVE)
+        ));
         let s = ds.brew_session(conn).unwrap();
-        assert_eq!(s.bottles[0], Some((potion, 1, strength)), "SHIFT preserves backpack holder");
-        assert_eq!(ds.with_inventory(conn, |inv| inv.get_with_potion(9)), Some(Some((potion, 1, Some(strength_holder)))), "remainder keeps type");
+        assert_eq!(
+            s.bottles[0],
+            Some((potion, 1, strength)),
+            "SHIFT preserves backpack holder"
+        );
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.get_with_potion(9)),
+            Some(Some((potion, 1, Some(strength_holder)))),
+            "remainder keeps type"
+        );
         // 瓶槽 QUICK_MOVE 回包：同 holder 合并（slot9 余 1 + 瓶 1 -> 2），不同 holder 另起槽（starter 石头占 36）。
-        assert!(apply_click(&ds, conn, &click(0, 0, packets::CLICK_QUICK_MOVE)));
-        assert_eq!(ds.brew_session(conn).unwrap().bottles[0], None, "bottle slot emptied");
-        assert_eq!(ds.with_inventory(conn, |inv| inv.get_with_potion(9)), Some(Some((potion, 2, Some(strength_holder)))), "same holder merges back");
+        assert!(apply_click(
+            &ds,
+            conn,
+            &click(0, 0, packets::CLICK_QUICK_MOVE)
+        ));
+        assert_eq!(
+            ds.brew_session(conn).unwrap().bottles[0],
+            None,
+            "bottle slot emptied"
+        );
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.get_with_potion(9)),
+            Some(Some((potion, 2, Some(strength_holder)))),
+            "same holder merges back"
+        );
         // 栈>1 交换拒绝：瓶槽 awkward x1，光标 strength x2 左键交换 no-op。
         // 口径：vanilla 瓶槽上限 1（`PotionSlot.getMaxStackSize == 1`），栈>1 进槽会超限，
         // 故拒绝（先右键放 1）；此处 inventory 光标组分恒 None（类型在 sidecar），不断会话。
-        ds.with_brew(conn, |s| { s.bottles[1] = Some((potion, 1, awkward)); });
-        ds.with_inventory(conn, |inv| { inv.set_cursor(Some((potion, 2))); });
+        ds.with_brew(conn, |s| {
+            s.bottles[1] = Some((potion, 1, awkward));
+        });
+        ds.with_inventory(conn, |inv| {
+            inv.set_cursor(Some((potion, 2)));
+        });
         // sidecar 需与光标同物（strength）才可信；瓶槽是 awkward，交换应拒绝。
-        ds.with_brew(conn, |s| { s.cursor_potion = Some((potion, strength)); });
+        ds.with_brew(conn, |s| {
+            s.cursor_potion = Some((potion, strength));
+        });
         assert!(apply_click(&ds, conn, &click(1, 0, packets::CLICK_PICKUP)));
         let s = ds.brew_session(conn).unwrap();
-        assert_eq!(s.bottles[1], Some((potion, 1, awkward)), "stack>1 left-click swap must reject (vanilla max 1)");
-        assert_eq!(ds.with_inventory(conn, |inv| inv.cursor()), Some(Some((potion, 2))), "cursor stack untouched");
-        assert_eq!(s.cursor_potion, Some((potion, strength)), "sidecar preserved");
+        assert_eq!(
+            s.bottles[1],
+            Some((potion, 1, awkward)),
+            "stack>1 left-click swap must reject (vanilla max 1)"
+        );
+        assert_eq!(
+            ds.with_inventory(conn, |inv| inv.cursor()),
+            Some(Some((potion, 2))),
+            "cursor stack untouched"
+        );
+        assert_eq!(
+            s.cursor_potion,
+            Some((potion, strength)),
+            "sidecar preserved"
+        );
         // 右键放 1 仍可用（先放 1 口径）：空槽 2 awkward 已占，选空槽 0（刚 QUICK_MOVE 已空）。
         assert!(apply_click(&ds, conn, &click(0, 1, packets::CLICK_PICKUP)));
         let _ = std::fs::remove_dir_all(ds.save_dir());
