@@ -19,7 +19,8 @@ mod generated {
 
 /// 26.3 方块表：`&[(blockstate_id, namespaced_name)]`，由 build.rs 从 JSON 生成。
 pub use generated::{
-    BLOCKS, BLOCK_STATES, by_id as block_by_id, by_name, ENTITIES, ITEMS, PACKETS,
+    BLOCK_HARDNESS, BLOCKS, BLOCK_STATES, ITEM_MAX_DAMAGE, by_id as block_by_id, by_name,
+    ENTITIES, ITEMS, PACKETS,
 };
 
 /// P37：按方块名 + 属性组合索引取真实 blockstate ID（区间起点 + 索引）。
@@ -90,6 +91,23 @@ pub fn item_id(name: &str) -> Option<u32> {
 /// 按物品 ID 查名字。
 pub fn item_name(id: u32) -> Option<&'static str> {
     ITEMS.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
+}
+
+/// P105：物品耐久上限（真值来源 `data/777/full/items.json` 的
+/// `minecraft:max_damage`），非可损耗物品返回 `None`。
+pub fn item_max_damage(id: u32) -> Option<i32> {
+    ITEM_MAX_DAMAGE.iter().find(|(i, _)| *i == id).map(|(_, md)| *md)
+}
+
+/// P105：方块硬度（真值来源 `data/777/full/blocks.json` 的 `hardness`）；
+/// 入参是 blockstate ID，按区间命中（阶段/朝向变体同硬度）。
+pub fn block_hardness(state_id: u32) -> Option<f32> {
+    BLOCK_HARDNESS
+        .iter()
+        .find(|(first, count, _)| {
+            state_id >= *first && state_id < first.saturating_add(u32::from(*count))
+        })
+        .map(|(_, _, h)| *h)
 }
 
 /// 按名查实体类型 ID（`minecraft:zombie` / `zombie` 均可）。
@@ -194,6 +212,21 @@ mod tests {
         assert_eq!(item_id("dirt"), Some(55));
         assert_eq!(item_name(55), Some("minecraft:dirt"));
         assert_eq!(ITEMS.len(), 1658);
+    }
+
+    #[test]
+    fn p105_durability_and_hardness_come_from_client_data() {
+        assert_eq!(item_max_damage(item_id("minecraft:wooden_pickaxe").unwrap()), Some(59));
+        assert_eq!(item_max_damage(item_id("minecraft:copper_pickaxe").unwrap()), Some(190));
+        assert_eq!(item_max_damage(item_id("minecraft:iron_pickaxe").unwrap()), Some(250));
+        assert_eq!(item_max_damage(item_id("minecraft:diamond_pickaxe").unwrap()), Some(1561));
+        assert_eq!(item_max_damage(item_id("minecraft:netherite_pickaxe").unwrap()), Some(2031));
+        assert_eq!(item_max_damage(item_id("minecraft:dirt").unwrap()), None);
+        assert!(ITEM_MAX_DAMAGE.len() >= 80);
+        assert_eq!(block_hardness(1), Some(1.5), "stone");
+        assert_eq!(block_hardness(9), Some(0.6), "grass_block");
+        assert_eq!(block_hardness(4925), Some(50.0), "obsidian");
+        assert_eq!(block_hardness(9_999_999), None);
     }
 
     #[test]

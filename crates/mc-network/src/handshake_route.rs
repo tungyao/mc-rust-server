@@ -54,6 +54,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 chat_broadcast: config.chat_broadcast,
                 player_chat: config.player_chat,
                 tool_rules: config.tool_rules,
+                tool_durability: config.tool_durability,
                 xp_merge: config.xp_merge,
                 hunger_detail: config.hunger_detail,
                 settings_persist: config.settings_persist,

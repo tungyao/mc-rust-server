@@ -61,6 +61,7 @@ fn main() {
     let blocks_path = version_dir.join("blocks.json");
     let full_blocks_path = version_dir.join("full").join("blocks.json");
     let items_path = version_dir.join("items.json");
+    let full_items_path = version_dir.join("full").join("items.json");
     let entities_path = version_dir.join("entities.json");
     let packets_path = version_dir.join("packets.json");
     let properties_path = version_dir.join("properties.json");
@@ -68,6 +69,7 @@ fn main() {
         &blocks_path,
         &full_blocks_path,
         &items_path,
+        &full_items_path,
         &entities_path,
         &packets_path,
         &properties_path,
@@ -78,6 +80,10 @@ fn main() {
     let blocks = read_blocks(&blocks_path);
     let block_states = read_full_blocks(&full_blocks_path);
     let items = read_id_map(&items_path, "items");
+    // P105：耐久上限（minecraft:max_damage）直接取客户端全量物品表，不手写项目常量。
+    let item_max_damage = read_full_items(&full_items_path, &items);
+    // P105：挖掘速度门槛的硬度来源（每个方块所有 blockstate 共用一个 hardness）。
+    let block_hardness = read_block_hardness(&full_blocks_path);
     let entities = read_id_map(&entities_path, "entities");
     let packets = read_packets(&packets_path);
 
@@ -91,11 +97,23 @@ fn main() {
 
     validate_expected_ids(&blocks, &items, &packets);
     validate_block_states(&block_states, &blocks);
+    validate_p105_data(&item_max_damage, &block_hardness);
 
     let dest = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"))
         .join("generated.rs");
-    fs::write(&dest, render(&blocks, &block_states, &items, &entities, &packets))
-        .expect("write $OUT_DIR/generated.rs");
+    fs::write(
+        &dest,
+        render(
+            &blocks,
+            &block_states,
+            &items,
+            &item_max_damage,
+            &block_hardness,
+            &entities,
+            &packets,
+        ),
+    )
+    .expect("write $OUT_DIR/generated.rs");
 }
 
 // ---------------- 数据读取 ----------------
@@ -255,6 +273,70 @@ fn read_id_map(path: &Path, kind: &str) -> Vec<(u32, String)> {
     out
 }
 
+/// P105：`full/items.json` 的 `minecraft:max_damage` → `(item_id, 上限)`。
+/// 名称与 `items.json` 同源（裸名），经 `namespaced` 对齐后查真实物品 ID；
+/// 84 种可损耗物品（工具/武器/盔甲/…）全部编译期落表，运行期零手写数字。
+fn read_full_items(path: &Path, items: &[(u32, String)]) -> Vec<(u32, i32)> {
+    let v = read_json(path);
+    let obj = v
+        .as_object()
+        .unwrap_or_else(|| panic!("{}: expected top-level object", path.display()));
+    let mut out = Vec::with_capacity(obj.len());
+    for (name, entry) in obj {
+        let Some(md) = entry
+            .get("components")
+            .and_then(|c| c.get("minecraft:max_damage"))
+            .and_then(Value::as_u64)
+        else {
+            continue;
+        };
+        let full = namespaced(name);
+        let id = items
+            .iter()
+            .find(|(_, n)| *n == full)
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("{}: {name} missing from items.json", path.display()));
+        let md = i32::try_from(md).expect("max_damage fits i32");
+        out.push((id, md));
+    }
+    out.sort_by_key(|(id, _)| *id);
+    out
+}
+
+/// P105：`full/blocks.json` 的 `hardness` → `(first_state_id, state_count, hardness)`。
+/// 同一方块的所有 blockstate 共用一个硬度，按区间索引即可覆盖阶段/朝向变体。
+fn read_block_hardness(path: &Path) -> Vec<(u32, u16, f32)> {
+    let v = read_json(path);
+    let arr = v
+        .get("blocks")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{}: missing `blocks` array", path.display()));
+    let mut out = Vec::with_capacity(arr.len());
+    for b in arr {
+        let name = b
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{}: block missing `name`", path.display()));
+        let hardness = b
+            .get("hardness")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("{}: {name} missing hardness", path.display()))
+            as f32;
+        let states = b
+            .get("states")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("{}: {name} missing `states`", path.display()));
+        let first = as_u32(
+            states[0].get("id"),
+            &format!("{}: {name}.states[0].id", path.display()),
+        );
+        let count = u16::try_from(states.len()).expect("blockstate count fits u16");
+        out.push((first, count, hardness));
+    }
+    out.sort_by_key(|(first, _, _)| *first);
+    out
+}
+
 /// PACKETS 的三元组是 (state, name, id)，其中 state = `"<side>.<state>"`
 /// （如 `clientbound.play`），与 `packet_id(side, state, name)` 对应。
 fn read_packets(path: &Path) -> Vec<(String, String, i32)> {
@@ -381,6 +463,29 @@ fn validate_expected_ids(
     }
 }
 
+/// P105 防漂移：耐久上限/硬度都来自 26.3 客户端全量表，抽样锁定真机值。
+fn validate_p105_data(max_damage: &[(u32, i32)], hardness: &[(u32, u16, f32)]) {
+    let md = |id| max_damage.iter().find(|(i, _)| *i == id).map(|(_, v)| *v);
+    for (name, id, expected) in [
+        ("wooden_pickaxe", 1027, 59),
+        ("copper_pickaxe", 1032, 190),
+        ("iron_pickaxe", 1047, 250),
+        ("diamond_pickaxe", 1052, 1561),
+        ("netherite_pickaxe", 1057, 2031),
+    ] {
+        assert_eq!(md(id), Some(expected), "max_damage drift: {name}");
+    }
+    let hard = |id| {
+        hardness
+            .iter()
+            .find(|(first, count, _)| (id >= *first) && (id < first.saturating_add(u32::from(*count))))
+            .map(|(_, _, h)| *h)
+    };
+    assert_eq!(hard(1), Some(1.5), "stone hardness drift");
+    assert_eq!(hard(4925), Some(50.0), "obsidian hardness drift");
+    assert!(max_damage.len() >= 80, "full items.json max_damage table too small");
+}
+
 // ---------------- 代码生成 ----------------
 
 /// 输出合法的 Rust 字符串字面量（名称只含 ASCII 标识符，但仍做完整转义）。
@@ -415,6 +520,8 @@ fn render(
     blocks: &[(u32, String)],
     block_states: &[(u32, String, u16)],
     items: &[(u32, String)],
+    item_max_damage: &[(u32, i32)],
+    block_hardness: &[(u32, u16, f32)],
     entities: &[(u32, String)],
     packets: &[(String, String, i32)],
 ) -> String {
@@ -430,6 +537,18 @@ fn render(
     }
     out.push_str("];\n\n");
     render_table(&mut out, "pub static ITEMS: &[(u32, &str)]", items);
+    out.push_str("// P105: item_id -> vanilla max_damage (data/777/full/items.json).\n");
+    out.push_str("pub static ITEM_MAX_DAMAGE: &[(u32, i32)] = &[\n");
+    for (id, md) in item_max_damage {
+        out.push_str(&format!("    ({id}, {md}),\n"));
+    }
+    out.push_str("];\n\n");
+    out.push_str("// P105: (first_state_id, state_count, hardness) from data/777/full/blocks.json.\n");
+    out.push_str("pub static BLOCK_HARDNESS: &[(u32, u16, f32)] = &[\n");
+    for (first, count, hardness) in block_hardness {
+        out.push_str(&format!("    ({first}, {count}, {hardness:?}),\n"));
+    }
+    out.push_str("];\n\n");
     render_table(&mut out, "pub static ENTITIES: &[(u32, &str)]", entities);
 
     out.push_str("pub static PACKETS: &[(&str, &str, i32)] = &[\n");
