@@ -156,7 +156,9 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
         drops.set_mobs_enabled(config.with_mobs);
         drops.set_vehicles_enabled(config.with_vehicles);
         if config.with_mobs || config.with_vehicles {
-            let adopted = drops.adopt_persisted_mobs(world);
+        // P109：敌对 AI 开关必须在唯一 ticker 启动前注入；关时 ticker 只跑 P102 被动游走。
+        drops.set_hostile_combat_enabled(config.with_hostile_combat && config.with_mobs);
+        let adopted = drops.adopt_persisted_mobs(world);
             if adopted > 0 {
                 info!("restored {adopted} persisted mobs/vehicles (redb entities table)");
             }

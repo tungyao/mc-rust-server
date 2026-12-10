@@ -171,8 +171,7 @@ impl DropState {
         // items → orbs → mobs（各段不嵌套持锁），连接侧绝不 tick。
         if self.mobs_enabled() || self.vehicles_enabled() {
             self.drain_mob_commands(world);
-            let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
-            mobs.tick_with_support(|x, y, z| {
+            let rest_for = |x: f64, y: f64, z: f64| {
                 let (bx, bz, by) = (x.floor() as i32, z.floor() as i32, y.floor() as i32);
                 // 生物脚下通常离支撑面很近：向下扫有限格找支撑（world.get 走基底缓存），
                 // 扫不到再回落整列 drop_rest_y（洞穴深处等罕见列）。
@@ -182,8 +181,17 @@ impl DropState {
                     }
                 }
                 world.drop_rest_y(bx, bz, by) as f64
-            });
-            drop(mobs);
+            };
+            if self.hostile_combat_enabled() {
+                // P109：同一 50ms 拍、同一支撑闭包；仇恨目标/攻击意图由 hostile 模块
+                // 从 hub 玩家快照派生，权威扣血与真包也在 ticker 内完成（无 socket）。
+                self.tick_hostile_combat(&rest_for);
+            } else {
+                // P102 原路径：关开关时逐字节不变（敌对规格也只按被动 hash 游走）。
+                let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+                mobs.tick_with_support(rest_for);
+                drop(mobs);
+            }
         }
         // P53 A2：疲劳度只在本 ticker 内推进（疾跑/跳跃/游泳标记由连接侧写入）。
         if self.hunger_detail_enabled.load(Ordering::Relaxed) {

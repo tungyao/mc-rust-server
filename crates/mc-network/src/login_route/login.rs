@@ -104,6 +104,8 @@ pub struct PlayOptions {
     pub with_trading: bool,
     /// P107 载具开关（默认关闭；关闭时 Interact 只安全确认存在、无载具包）。
     pub with_vehicles: bool,
+    /// P109 敌对 AI/战斗反馈开关（默认关闭；关时生物仍按 P102 被动游走）。
+    pub with_hostile_combat: bool,
     /// P47 工具等级/时运/精准采集开关（默认关闭，旧掉落测试口径不变）。
     pub tool_rules: bool,
     /// P105 工具耐久 + 挖掘速度门槛开关（默认关闭，旧挖掘包流不变）。
@@ -170,6 +172,7 @@ impl PlayOptions {
             with_mobs: false,
             with_trading: false,
             with_vehicles: false,
+            with_hostile_combat: false,
         }
     }
 
@@ -337,6 +340,12 @@ impl PlayOptions {
     /// P107：打开载具同步与骑乘（需同时带 drops/mutable_world/drops 开关）；默认关闭。
     pub fn with_vehicles(mut self, enabled: bool) -> Self {
         self.with_vehicles = enabled;
+        self
+    }
+
+    /// P109：打开敌对战斗反馈（手持档位伤害、击退、生物受伤包；默认关闭）。
+    pub fn with_hostile_combat(mut self, enabled: bool) -> Self {
+        self.with_hostile_combat = enabled;
         self
     }
 

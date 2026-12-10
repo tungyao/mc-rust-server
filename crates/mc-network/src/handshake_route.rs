@@ -80,6 +80,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 with_mobs: config.with_mobs,
                 with_trading: config.with_trading,
                 with_vehicles: config.with_vehicles,
+                with_hostile_combat: config.with_hostile_combat,
             };
             handle_login_with_options(stream, addr, &tx, opts).await?;
         }

@@ -43,6 +43,10 @@ pub use items::{ItemEntities, ItemEntity};
 pub use mob::{
     spec_by_name, spec_by_type_id, MobCategory, MobCommand, MobDamageOutcome, MobEntities,
     MobEntity, MobRecord, MobSpec, MOB_BAREHAND_DAMAGE, villager_spec,
+    hostile_in_aggro, hostile_spec_by_name, hostile_specs, passive_specs, yaw_toward,
+    HostileAttack, HOSTILE_AGGRO_HEIGHT, HOSTILE_AGGRO_RADIUS, HOSTILE_ATTACK_COOLDOWN_TICKS,
+    HOSTILE_ATTACK_DAMAGE, HOSTILE_ATTACK_RANGE, HOSTILE_CHASE_SPEED, KNOCKBACK_DAMPING,
+    KNOCKBACK_EPS, vehicle_specs,
 };
 pub use inventory::PlayerInventory;
 pub use inventory_components::StackWithComponents;

@@ -115,6 +115,9 @@ pub struct NetConfig {
     /// P107 载具（船/矿车：生成/骑乘/MoveVehicle/持久化）开关；默认 false，
     /// 生产入口显式打开；关闭时后台端点 400、Interact 只安全忽略、无载具包。
     pub with_vehicles: bool,
+    /// P109 敌对生物 AI + 玩家战斗受伤开关（库默认 false，保持 P102 被动行为与旧包流；
+    /// 生产入口显式打开）。关闭时不追击/不攻击/不发 HurtAnimation/DamageEvent。
+    pub with_hostile_combat: bool,
     /// P47 工具档位/时运/精准采集开关；默认 false 保持旧掉落口径，生产入口显式打开。
     pub tool_rules: bool,
     /// P105 工具耐久 + 挖掘速度门槛开关；默认 false 保持既有挖掘/掉落包流逐字节不变，
@@ -193,6 +196,7 @@ impl Default for NetConfig {
             with_mobs: false,
             with_trading: false,
             with_vehicles: false,
+            with_hostile_combat: false,
             tool_rules: false,
             tool_durability: false,
             redstone: false,
@@ -256,6 +260,7 @@ impl NetConfig {
             with_mobs: false,
             with_trading: false,
             with_vehicles: false,
+            with_hostile_combat: false,
             tool_rules: false,
             tool_durability: false,
             redstone: false,
@@ -474,6 +479,13 @@ impl NetConfig {
     /// P107：开启载具（船/矿车）同步与骑乘（需带 drops/mutable_world/hub）；默认关闭。
     pub fn with_vehicles(mut self, enabled: bool) -> Self {
         self.with_vehicles = enabled;
+        self
+    }
+
+    /// P109：开启敌对 AI、接触攻击与 HurtAnimation/DamageEvent 反馈（需同时
+    /// `.with_mobs(true)`）；库默认关闭，关闭时 P102 被动行为逐字节不变。
+    pub fn with_hostile_combat(mut self, enabled: bool) -> Self {
+        self.with_hostile_combat = enabled;
         self
     }
 

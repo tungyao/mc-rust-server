@@ -1,9 +1,10 @@
 //! mob: P102 生物实体池纯逻辑（服务端权威，无 IO，只兼容 26.3/777）。
 //!
-//! 阶段边界（本任务 MVP）：只做被动生物（猪/牛/羊/鸡）的生成、确定性游走、
-//! 基础伤害/死亡结算与掉落表；敌对 AI、驯服、繁殖、骑乘接口只留门（见
-//! [`MobSpec::category`]、`get_mut`/`teleport`/`set_custom_name`），不在本模块
-//! 实现行为（p107 载具 / p108 交易 / p109 敌对在此之上扩展同一池）。
+//! 阶段边界：P102 被动生物（猪/牛/羊/鸡）的生成/确定性游走/伤害结算/掉落表；
+//! P109 在同一池上加敌对生物（僵尸/骷髅/蜘蛛）规格、确定性仇恨追击、接触攻击
+//! 冷却与击退速度分量（见 [`MobEntities::tick_with_support_and_targets`]）。
+//! 驯服/繁殖/骑乘/交易接口仍只留门（[`MobSpec::category`]、`get_mut`/`teleport`/
+//! `set_custom_name`），不在本模块实现（p107 载具 / p108 交易在此之上扩展）。
 //!
 //! 与物品/经验球池同范式：
 //! - `entity_id` 由调用方分配（全局自增，与物品/经验球共用同一分配器，本模块
@@ -33,6 +34,25 @@ pub const WALK_SPEED: f64 = 0.03;
 /// 出生锚点水平半径上限（格）：超过即拉回边界。
 pub const ANCHOR_RADIUS: f64 = 16.0;
 
+// --- P109 敌对生物口径（理想化简化表，非 vanilla 精确值，报告注明偏差） ---
+/// 仇恨半径（水平格）：敌对生物在此范围内锁定最近玩家；“同视距”在本 MVP 用
+/// 垂直半高 16 格近似（无真实视线/遮挡射线，见报告残留）。
+pub const HOSTILE_AGGRO_RADIUS: f64 = 16.0;
+/// 仇恨垂直半高（格）：与水平 16 格合起来构成“同视距”的简化判定。
+pub const HOSTILE_AGGRO_HEIGHT: f64 = 16.0;
+/// 接触攻击距离（格）：取 mob 脚点到玩家脚点的水平距离 `<1.5`。
+pub const HOSTILE_ATTACK_RANGE: f64 = 1.5;
+/// 敌对生物攻击冷却（tick）：50ms/拍 → 20 拍 = 1s（任务示例值）。
+pub const HOSTILE_ATTACK_COOLDOWN_TICKS: u16 = 20;
+/// 追击速度（格/tick）：比被动游走 `WALK_SPEED` 快一倍，50ms/拍 ≈ 1.2 格/秒。
+pub const HOSTILE_CHASE_SPEED: f64 = WALK_SPEED * 2.0;
+/// 敌对生物近战伤害（简化表：1 颗心 = 2.0 HP，与空手一拳同量级）。
+pub const HOSTILE_ATTACK_DAMAGE: f32 = 2.0;
+/// 击退速度分量每拍的衰减系数（简化：一拍位移 + 指数衰减，不做碰撞弹跳）。
+pub const KNOCKBACK_DAMPING: f64 = 0.5;
+/// 击退分量低于该阈值即归零（避免浮点尾数长期残留）。
+pub const KNOCKBACK_EPS: f64 = 1e-4;
+
 /// 生物大类。本阶段只有被动类有规格；其余变体是给 p107/p108/p109 留门
 /// （枚举变体本身不实现行为，避免提前过度设计字段）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +67,19 @@ pub enum MobCategory {
     Villager,
     /// 载具类实体（p107 预留）。
     Vehicle,
+}
+
+impl MobCategory {
+    /// 后台/诊断展示名（与 `POST /api/mob-spawn` 的 `category` 入参对应）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passive => "passive",
+            Self::Hostile => "hostile",
+            Self::Neutral => "neutral",
+            Self::Villager => "villager",
+            Self::Vehicle => "vehicle",
+        }
+    }
 }
 
 /// 单种生物的规格（血量/掉落/经验为简化确定性表，见模块头）。
@@ -167,11 +200,49 @@ pub fn vehicle_specs() -> Vec<MobSpec> {
     ]
 }
 
-/// 按实体类型 id 查规格（未支持类型返回 None，生成时拒绝）。含 P107 载具。
+/// P109 敌对生物规格（僵尸/骷髅/蜘蛛）。entity type id / 掉落物品 id 全部编译期查
+/// registry 生成表，不写死数字。血量/经验/掉落张数为**简化理想化表**（非 vanilla
+/// 精确表：原版僵尸 20、骷髅 20、蜘蛛 16；骷髅这里取 16 让手持档位差异可测）。
+pub fn hostile_specs() -> Vec<MobSpec> {
+    let ty = |short: &str| {
+        mc_registry::entity_id(short)
+            .unwrap_or_else(|| panic!("hostile entity type missing from registry: {short}"))
+            as i32
+    };
+    vec![
+        MobSpec {
+            name: "zombie",
+            entity_type_id: ty("zombie"),
+            max_hp: 20.0,
+            xp: 5,
+            drops: &[("minecraft:rotten_flesh", 2)],
+            category: MobCategory::Hostile,
+        },
+        MobSpec {
+            name: "skeleton",
+            entity_type_id: ty("skeleton"),
+            max_hp: 16.0,
+            xp: 5,
+            drops: &[("minecraft:bone", 2)],
+            category: MobCategory::Hostile,
+        },
+        MobSpec {
+            name: "spider",
+            entity_type_id: ty("spider"),
+            max_hp: 16.0,
+            xp: 5,
+            drops: &[("minecraft:string", 2), ("minecraft:spider_eye", 1)],
+            category: MobCategory::Hostile,
+        },
+    ]
+}
+
+/// 按实体类型 id 查规格（未支持类型返回 None，生成时拒绝）。含 P107 载具与 P109 敌对。
 pub fn spec_by_type_id(entity_type_id: i32) -> Option<MobSpec> {
     passive_specs()
         .into_iter()
         .chain(vehicle_specs())
+        .chain(hostile_specs())
         .find(|s| s.entity_type_id == entity_type_id)
         .or_else(|| {
             let v = villager_spec();
@@ -188,6 +259,15 @@ pub fn spec_by_name(name: &str) -> Option<MobSpec> {
     };
     let id = mc_registry::entity_id(name)? as i32;
     spec_by_type_id(id)
+}
+
+/// P109：只查敌对规格（后台 `{category:"hostile"}` 用它约束类别，避免误把被动
+/// 生物当敌对生成；不带 category 的旧请求仍走被动语义，逐字节兼容 P102）。
+pub fn hostile_spec_by_name(name: &str) -> Option<MobSpec> {
+    let id = mc_registry::entity_id(name)? as i32;
+    hostile_specs()
+        .into_iter()
+        .find(|s| s.entity_type_id == id)
 }
 
 /// 单个生物实体（池条目）。`kind` 信息拆为 `category`（规格大类，借规格查）
@@ -219,6 +299,12 @@ pub struct MobEntity {
     pub age_ticks: u64,
     /// 本 tick 是否移动过（同步用；纯逻辑 tick 返回的 moved 集合同口径）。
     pub moved: bool,
+    /// P109：接触攻击剩余冷却（tick）；每拍递减，>0 时不能再攻击。
+    /// 不进持久化记录（重启归零，是可接受的简化）。
+    pub attack_cooldown: u16,
+    /// P109：击退速度分量 `(vx, vz)`，每拍按 `KNOCKBACK_DAMPING` 衰减并叠加到
+    /// 水平位移上（不做 vanilla 的碰撞/弹跳/抗性计算，见报告）。
+    pub knockback: (f64, f64),
 }
 
 impl MobEntity {
@@ -233,6 +319,11 @@ impl MobEntity {
 
     pub fn type_name(&self) -> &'static str {
         self.spec().map(|s| s.name).unwrap_or("unknown")
+    }
+
+    /// P109：所属大类（后台 `GET /api/mobs` 返回；与规格表一致）。
+    pub fn category(&self) -> Option<MobCategory> {
+        self.spec().map(|s| s.category)
     }
 
     pub fn max_hp(&self) -> f32 {
@@ -279,6 +370,21 @@ pub struct MobDamageOutcome {
     pub entity: MobEntity,
     pub died: bool,
     pub hp_left: f32,
+}
+
+/// P109 一次敌对接触攻击意图（纯逻辑产物，不含 IO；由网络层落血/发包）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostileAttack {
+    /// 发起攻击的敌对生物 id（也是 DamageEvent 的责任实体）。
+    pub mob_id: i32,
+    /// 被攻击目标的不透明键（生产为玩家 conn_id；纯逻辑层不理解网络身份）。
+    pub target_key: u64,
+    /// 本次伤害（简化常量 [`HOSTILE_ATTACK_DAMAGE`]）。
+    pub damage: f32,
+    /// 攻击瞬间 mob 脚点（DamageEvent 的可选来源坐标）。
+    pub mob_pos: (f64, f64, f64),
+    /// 从 mob 指向目标的 yaw（HurtAnimation 的角度，MC 朝向约定）。
+    pub yaw: f32,
 }
 
 /// 后台待执行命令（admin 线程只入队，ticker/连接侧 tick 时统一执行；
@@ -418,6 +524,24 @@ fn wander_hash(entity_id: i32, block: u64) -> u64 {
     x
 }
 
+/// 仇恨判定（纯函数）：水平 <16 格且垂直半高 <16 格（"同视距"简化口径，
+/// 无视线遮挡判定）。距离用平方比较避免 sqrt 抖动。
+pub fn hostile_in_aggro(mob_pos: (f64, f64, f64), target: (f64, f64, f64)) -> bool {
+    let dx = target.0 - mob_pos.0;
+    let dy = target.1 - mob_pos.1;
+    let dz = target.2 - mob_pos.2;
+    dx * dx + dz * dz < HOSTILE_AGGRO_RADIUS * HOSTILE_AGGRO_RADIUS
+        && dy.abs() < HOSTILE_AGGRO_HEIGHT
+}
+
+/// 追击朝向（纯函数）：MC yaw 约定 yaw=0 朝 +Z、x=-sin(yaw)、z=cos(yaw)，
+/// 所以朝 `(dx, dz)` 的弧度是 `atan2(-dx, dz)`，返回角度制。
+pub fn yaw_toward(from: (f64, f64, f64), to: (f64, f64)) -> f64 {
+    let dx = to.0 - from.0;
+    let dz = to.1 - from.2;
+    (-dx).atan2(dz).to_degrees() // dx=dz=0 时 atan2(0,0)=0，朝向 +Z，无副作用
+}
+
 fn truncate_name(name: &str) -> String {
     // 64 字符上限（按字符截断，不切断 UTF-8 边界）。
     name.chars().take(64).collect()
@@ -511,6 +635,8 @@ impl MobEntities {
             chunk: chunk_of_pos(pos.0, pos.2),
             age_ticks: 0,
             moved: true,
+            attack_cooldown: 0,
+            knockback: (0.0, 0.0),
         });
         Ok(())
     }
@@ -549,6 +675,8 @@ impl MobEntities {
             chunk: chunk_of_pos(rec.pos.0, rec.pos.2),
             age_ticks: rec.age_ticks,
             moved: true,
+            attack_cooldown: 0,
+            knockback: (0.0, 0.0),
         });
         Ok(())
     }
@@ -557,11 +685,30 @@ impl MobEntities {
     /// `rest_y_for(x, y, z)` 按“该列在 y 附近的支撑顶”给静息高（生产为
     /// `MutableWorld::drop_rest_y(bx, bz, by)`，与物品掉落同源）。
     /// 返回本 tick 移动过的 id（同步层据此发 Teleport 0x23）。
+    /// P102 形态：不提供目标，敌对生物也按被动 hash 游走（开关关时行为逐字节不变）。
     pub fn tick_with_support<F: FnMut(f64, f64, f64) -> f64>(
         &mut self,
-        mut rest_y_for: F,
+        rest_y_for: F,
     ) -> Vec<i32> {
+        self.tick_with_support_and_targets(rest_y_for, |_| None).0
+    }
+
+    /// P109 物理 tick + 敌对仇恨：在 [`Self::tick_with_support`] 的同一套“方向 →
+    /// 锚点钳制 → 支撑/重力”逻辑上，给 `Hostile` 生物加确定性追击方向：
+    /// `target_for(mob)` 返回 `Option<(目标坐标, 不透明目标键)>`，生产为最近玩家脚点
+    /// + conn_id（由网络层过滤距离/死亡）；只有近距离目标才覆盖 hash 方向。
+    /// 返回 `(移动 id 集合, 本 tick 接触攻击意图)`；伤害/发包交给网络层，本函数纯逻辑。
+    pub fn tick_with_support_and_targets<F, G>(
+        &mut self,
+        mut rest_y_for: F,
+        mut target_for: G,
+    ) -> (Vec<i32>, Vec<HostileAttack>)
+    where
+        F: FnMut(f64, f64, f64) -> f64,
+        G: FnMut(&MobEntity) -> Option<(f64, f64, f64, u64)>,
+    {
         let mut moved = Vec::new();
+        let mut attacks = Vec::new();
         for e in self.mobs.iter_mut() {
             // P107：载具无自主 AI/浮力/重力/轨道吸附，位置只由乘客移动包驱动，
             // 唯一 ticker 不推进它（也不改 chunk/moved），避免与 MoveVehicle 差集打架。
@@ -569,22 +716,59 @@ impl MobEntities {
                 continue;
             }
             e.age_ticks += 1;
+            e.attack_cooldown = e.attack_cooldown.saturating_sub(1);
             let old_pos = e.pos;
             let old_yaw = e.yaw;
+
+            // P109：击退速度分量在本拍叠加到水平位移，之后指数衰减（简化，无碰撞）。
+            let (kx, kz) = e.knockback;
+            let decay = |v: f64| {
+                let n = v * KNOCKBACK_DAMPING;
+                if n.abs() > KNOCKBACK_EPS { n } else { 0.0 }
+            };
+            e.knockback = (decay(kx), decay(kz));
+
+            // 目标只作用于敌对生物；非敌对（含开关关时的敌对）走原 hash 游走。
+            let target = if e.spec().is_some_and(|s| s.category == MobCategory::Hostile) {
+                target_for(e)
+                    .filter(|(tx, ty, tz, _)| hostile_in_aggro(e.pos, (*tx, *ty, *tz)))
+            } else {
+                None
+            };
+
             let block = e.age_ticks / WANDER_SWITCH_TICKS;
             let h = wander_hash(e.id, block);
             let idle = h % 4 == 0; // 约 25% 的时间块停步
             let (mut vx, mut vz) = (0.0, 0.0);
-            if !idle {
+            if let Some((tx, _ty, tz, key)) = target {
+                // 追击方向复用同一套 MC 朝向约定（yaw=0 朝 +Z，x=-sin、z=cos），
+                // 只是把 hash 给的 yaw 换成朝向目标的 yaw，速度换成 HOSTILE_CHASE_SPEED。
+                let yaw_deg = yaw_toward(e.pos, (tx, tz));
+                e.yaw = yaw_deg as f32;
+                let rad = yaw_deg.to_radians();
+                vx = -rad.sin() * HOSTILE_CHASE_SPEED;
+                vz = rad.cos() * HOSTILE_CHASE_SPEED;
+                // 接触 <1.5 格且冷却归零 → 产生一次攻击意图并重置 1s 冷却。
+                let flat = ((tx - e.pos.0).powi(2) + (tz - e.pos.2).powi(2)).sqrt();
+                if flat < HOSTILE_ATTACK_RANGE && e.attack_cooldown == 0 {
+                    attacks.push(HostileAttack {
+                        mob_id: e.id,
+                        target_key: key,
+                        damage: HOSTILE_ATTACK_DAMAGE,
+                        mob_pos: e.pos,
+                        yaw: e.yaw,
+                    });
+                    e.attack_cooldown = HOSTILE_ATTACK_COOLDOWN_TICKS;
+                }
+            } else if !idle {
                 let yaw_deg = ((h >> 16) % 360) as f64;
                 e.yaw = yaw_deg as f32;
-                // MC 朝向约定：yaw=0 朝 +Z，x=-sin(yaw)、z=cos(yaw)（与 look_dir 同源）。
                 let rad = yaw_deg.to_radians();
                 vx = -rad.sin() * WALK_SPEED;
                 vz = rad.cos() * WALK_SPEED;
             }
-            let mut nx = e.pos.0 + vx;
-            let mut nz = e.pos.2 + vz;
+            let mut nx = e.pos.0 + vx + kx;
+            let mut nz = e.pos.2 + vz + kz;
             // 锚点半径约束：水平超出 16 格钳回边界（拉回，不瞬移回中心）。
             let dx = nx - e.anchor.0;
             let dz = nz - e.anchor.2;
@@ -617,17 +801,17 @@ impl MobEntities {
                     e.on_ground = false;
                     e.vel.1 -= items::GRAVITY;
                     e.vel.1 *= items::DRAG;
-                    e.vel = (vx, e.vel.1, vz);
+                    e.vel = (vx + kx, e.vel.1, vz + kz);
                     e.pos.1 += e.vel.1;
                     if e.pos.1 <= rest {
                         e.pos.1 = rest;
-                        e.vel = (vx, 0.0, vz);
+                        e.vel = (vx + kx, 0.0, vz + kz);
                         e.on_ground = true;
                     }
                 } else {
                     // 地面行走或 ≤1 格上台阶：直接贴到支撑顶。
                     e.pos.1 = rest;
-                    e.vel = (vx, 0.0, vz);
+                    e.vel = (vx + kx, 0.0, vz + kz);
                     e.on_ground = true;
                 }
                 e.rest_y = rest;
@@ -647,7 +831,20 @@ impl MobEntities {
         for e in self.mobs.iter_mut() {
             e.moved = false;
         }
-        moved
+        (moved, attacks)
+    }
+
+    /// 设置击退速度分量（被玩家命中时由网络层调用；方向为攻击者 → 生物）。
+    pub fn knockback(&mut self, id: i32, dx: f64, dz: f64) -> bool {
+        let Some(e) = self.get_mut(id) else { return false };
+        let len = (dx * dx + dz * dz).sqrt();
+        if !len.is_finite() || len <= 0.0 {
+            return false;
+        }
+        const KNOCKBACK_SPEED: f64 = 0.5; // 格/tick 初速（理想化简化）
+        e.knockback = (dx / len * KNOCKBACK_SPEED, dz / len * KNOCKBACK_SPEED);
+        e.moved = true;
+        true
     }
 
     /// 静息在支撑上但支撑已被挖空的实体（与物品同口径，供诊断/未来优化；
@@ -792,10 +989,10 @@ mod tests {
             assert_eq!(s.category, MobCategory::Passive);
         }
         assert_eq!(spec_by_name("minecraft:pig").unwrap().name, "pig");
-        assert!(
-            spec_by_name("zombie").is_none(),
-            "hostile types are not in the MVP passive table"
-        );
+        // P109：敌对类型现在有独立规格表（与被动表分离，见 hostile_specs）。
+        let zombie = spec_by_name("zombie").expect("P109 hostile spec");
+        assert_eq!(zombie.category, MobCategory::Hostile);
+        assert!(passive_specs().iter().all(|s| s.category == MobCategory::Passive));
         assert!(spec_by_name("not_a_mob").is_none());
         // 掉落为简化确定性表（物品 id 来自 registry，不写死数字）。
         let pig = spec_by_name("pig").unwrap();
@@ -837,9 +1034,14 @@ mod tests {
         assert!(mobs
             .spawn(1000, pig_id(), (0.5, 65.0, 0.5), 65.0, false, None)
             .is_err());
+        // P109：僵尸是合法敌对规格，能生成（P102 这里只测重复 id 与未知类型）。
         let zombie = mc_registry::entity_id("zombie").unwrap() as i32;
         assert!(mobs
             .spawn(1001, zombie, (0.5, 65.0, 0.5), 65.0, false, None)
+            .is_ok());
+        assert_eq!(mobs.get(1001).unwrap().hp, 20.0);
+        assert!(mobs
+            .spawn(1002, i32::MAX, (0.5, 65.0, 0.5), 65.0, false, None)
             .is_err());
         let e = mobs.get(1000).unwrap();
         assert_eq!(e.hp, 10.0);
@@ -1055,5 +1257,146 @@ mod tests {
         let mut restored = MobEntities::new();
         restored.insert_restored(&MobRecord::decode(&rec.encode()).unwrap(), 65.0).unwrap();
         assert!(restored.get(2000).unwrap().is_vehicle());
+    }
+
+    fn zombie_id() -> i32 {
+        spec_by_name("zombie").unwrap().entity_type_id
+    }
+
+    #[test]
+    fn hostile_specs_come_from_registry_and_have_deterministic_drops() {
+        for (name, hp) in [("zombie", 20.0f32), ("skeleton", 16.0), ("spider", 16.0)] {
+            let s = hostile_spec_by_name(name).unwrap();
+            assert_eq!(s.category, MobCategory::Hostile, "{name}");
+            assert_eq!(s.max_hp, hp, "{name}");
+            assert_eq!(
+                Some(s.entity_type_id as u32),
+                mc_registry::entity_id(name),
+                "{name}"
+            );
+            assert!(spec_by_name(&format!("minecraft:{name}")).is_some());
+        }
+        assert!(hostile_spec_by_name("pig").is_none(), "passive stays passive");
+        assert!(hostile_spec_by_name("not_a_mob").is_none());
+        let z = hostile_spec_by_name("zombie").unwrap();
+        assert_eq!(
+            z.drop_items(),
+            vec![(
+                mc_registry::item_id("minecraft:rotten_flesh").unwrap() as i32,
+                2
+            )]
+        );
+        let sp = hostile_spec_by_name("spider").unwrap();
+        assert_eq!(
+            sp.drop_items(),
+            vec![
+                (mc_registry::item_id("minecraft:string").unwrap() as i32, 2),
+                (mc_registry::item_id("minecraft:spider_eye").unwrap() as i32, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn aggro_range_and_yaw_are_pure_and_deterministic() {
+        let mob = (0.0, 65.0, 0.0);
+        assert!(hostile_in_aggro(mob, (15.9, 65.0, 0.0)));
+        assert!(!hostile_in_aggro(mob, (16.0, 65.0, 0.0)), "radius is strict <16");
+        assert!(hostile_in_aggro(mob, (0.0, 80.9, 0.0)));
+        assert!(!hostile_in_aggro(mob, (0.0, 81.0, 0.0)), "vertical half-height 16");
+        assert!(!hostile_in_aggro(mob, (100.0, 65.0, 0.0)));
+        // yaw=0 → +Z（x=-sin、z=cos）；目标在 -X → yaw=+90°，+X → yaw=-90°。
+        assert!(yaw_toward(mob, (0.0, 5.0)).abs() < 1e-9);
+        assert!((yaw_toward(mob, (-5.0, 0.0)) - 90.0).abs() < 1e-9);
+        assert!((yaw_toward(mob, (5.0, 0.0)) + 90.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hostile_chases_target_attacks_on_contact_and_respects_cooldown() {
+        let mut mobs = MobEntities::new();
+        // 僵尸在原点，玩家 3 格外 → 仇恨追击（yaw 指向 +Z）。
+        mobs.spawn(1000, zombie_id(), (0.0, 65.0, 0.0), 65.0, false, None)
+            .unwrap();
+        let target = (0.0, 65.0, 3.0, 42u64);
+        let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| Some(target));
+        assert!(attacks.is_empty(), "3 blocks away is not contact yet");
+        let e = mobs.get(1000).unwrap();
+        assert!(e.yaw.abs() < 1e-6, "chase yaw should point at +Z target");
+        assert!(e.pos.2 > 0.0, "chase must move toward the player");
+        assert_eq!(e.attack_cooldown, 0);
+
+        // 把玩家挪到脚边（<1.5）→ 立刻攻击一次，随后 1s 冷却内不再攻击。
+        let near = (0.2, 65.0, 0.2, 42u64);
+        let mut hit_once = false;
+        for _ in 0..HOSTILE_ATTACK_COOLDOWN_TICKS as usize {
+            let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+            if !attacks.is_empty() {
+                assert!(!hit_once, "only one hit per cooldown window");
+                hit_once = true;
+                let a = attacks[0];
+                assert_eq!(a.mob_id, 1000);
+                assert_eq!(a.target_key, 42);
+                assert_eq!(a.damage, HOSTILE_ATTACK_DAMAGE);
+                assert!((a.mob_pos.0.abs() < 1.0 && a.mob_pos.2.abs() < 1.0), "attack source is mob");
+            }
+        }
+        assert!(hit_once, "contact must produce exactly one attack in 1s");
+
+        // 冷却走完 → 再打一次；目标移出仇恨范围 → 回退 hash 游走且不再攻击。
+        let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        assert_eq!(attacks.len(), 1, "cooldown expired, attack again");
+        let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| {
+            Some((1000.0, 65.0, 1000.0, 42u64))
+        });
+        assert!(attacks.is_empty());
+    }
+
+    #[test]
+    fn passive_mobs_ignore_targets_and_knockback_decays() {
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, pig_id(), (0.0, 65.0, 0.0), 65.0, false, None)
+            .unwrap();
+        // P102 不变性：给被动猪一个"玩家"目标也不追、不攻击。
+        let target = (0.2, 65.0, 0.2, 42u64);
+        for _ in 0..10 {
+            let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| Some(target));
+            assert!(attacks.is_empty(), "passive mobs never attack");
+        }
+        // 击退：速度分量被叠加到位移上，并按阻尼指数衰减到 0。
+        assert!(mobs.knockback(1000, 1.0, 0.0));
+        let before = mobs.get(1000).unwrap().pos;
+        mobs.tick_with_support(flat_rest);
+        let after = mobs.get(1000).unwrap().pos;
+        assert!(after.0 > before.0, "knockback pushes +X");
+        let k1 = mobs.get(1000).unwrap().knockback.0;
+        assert!(k1 > 0.0 && k1 < KNOCKBACK_SPEED_LIMIT, "knockback decays");
+        for _ in 0..24 {
+            mobs.tick_with_support(flat_rest);
+        }
+        assert_eq!(mobs.get(1000).unwrap().knockback, (0.0, 0.0));
+        assert!(!mobs.knockback(9999, 1.0, 0.0), "unknown id rejected");
+    }
+
+    const KNOCKBACK_SPEED_LIMIT: f64 = 0.5;
+
+    #[test]
+    fn hostile_death_drops_and_damage_still_use_pool_rules() {
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, zombie_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        // 手持档位伤害由 tools.rs 提供；池层只认 damage 数值（20 血 4 次铁剑 6 点）。
+        for _ in 0..3 {
+            assert!(!mobs.apply_damage(1000, 6.0).unwrap().died);
+        }
+        let out = mobs.apply_damage(1000, 6.0).unwrap();
+        assert!(out.died);
+        assert!(mobs.is_empty());
+        assert_eq!(
+            out.entity.death_drops(),
+            vec![(
+                mc_registry::item_id("minecraft:rotten_flesh").unwrap() as i32,
+                2
+            )]
+        );
+        assert_eq!(out.entity.death_xp(), 5);
     }
 }

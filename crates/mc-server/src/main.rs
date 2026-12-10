@@ -216,6 +216,8 @@ fn main() {
         // P107：生产入口开启载具（船/矿车：后台生成/骑乘/MoveVehicle/持久化；
         // 库默认关保持既有 e2e 包流，关时 Interact 只安全忽略）。
         .with_vehicles(true)
+        // P109：生产入口开启敌对 AI + 战斗受伤（库默认关，旧 e2e 包流不变）。
+        .with_hostile_combat(true)
         // P96：生产入口开启箱子容器（窗口 6/generic_9x3，27 槽按坐标共享 +
         // redb 落盘；库默认关保持既有 e2e 包流）。
         .with_chest_container(true)

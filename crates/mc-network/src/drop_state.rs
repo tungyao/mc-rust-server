@@ -25,6 +25,7 @@ mod gameplay;
 mod mob_effects;
 mod growth;
 mod mob; // P102：生物池接入（开关/队列/known/已同步位置/落盘恢复，sync 发包在 crate::mob_sync）
+mod hostile; // P109：敌对 AI tick（唯一 ticker 内）+ 玩家受伤结算/反馈包
 mod inventory;
 mod session_persist;
 mod sessions;
