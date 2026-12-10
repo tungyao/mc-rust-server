@@ -1,0 +1,22 @@
+{
+  "id": "p99-playerinfo-residuals",
+  "title": "Tab残留:真LATENCY(KeepAlive RTT)+DISPLAY_NAME+HAT/PRIORITY发包",
+  "status": "done",
+  "owner": "p99-playerinfo-residuals",
+  "priority": "p2",
+  "deps": [],
+  "branch": "p99-playerinfo-residuals",
+  "created": "2026-12-10T07:53:44+00:00",
+  "updated": "2026-12-10T08:27:27+00:00",
+  "detail": "Tab残留闭环:真RTT EMA LATENCY+DISPLAY_NAME/PRIORITY/HAT(0xFD七分支);578 passed;commit e62158c;INITIALIZE_CHAT/皮肤签名链仍不做",
+  "files": [
+    "mc-protocol/play_info.rs",
+    "mc-network/player_info.rs",
+    "broadcast/{hub",
+    "types}.rs",
+    "login_route/{login",
+    "mod}.rs",
+    "mc-network/lib.rs",
+    "mc-network/tests/player_info.rs"
+  ]
+}

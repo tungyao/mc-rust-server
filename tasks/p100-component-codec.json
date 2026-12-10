@@ -1,0 +1,16 @@
+{
+  "id": "p100-component-codec",
+  "title": "地基:Slot data component通用codec(注册表序+未知透传保留)+存档兼容",
+  "status": "done",
+  "owner": "p100-component-codec",
+  "priority": "p0",
+  "deps": [],
+  "branch": "p100-component-codec",
+  "created": "2026-12-10T07:53:44+00:00",
+  "updated": "2026-12-10T08:51:03+00:00",
+  "detail": "组件codec地基:122组件注册表+结构化/透传+存档v6/v5+掉落保真(potion金标准不变);91afb61;721+101测试;为p104/105/106留接口",
+  "files": [
+    "mc-protocol/play_components.rs",
+    "mc-world/inventory_components.rs"
+  ]
+}

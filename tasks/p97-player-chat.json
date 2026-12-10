@@ -1,0 +1,19 @@
+{
+  "id": "p97-player-chat",
+  "title": "B1玩家聊天闭环:C2S chat解析+PlayerChat广播(或记录的SystemChat回退)",
+  "status": "done",
+  "owner": "p97-player-chat",
+  "priority": "p1",
+  "deps": [],
+  "branch": "p97-player-chat",
+  "created": "2026-12-10T07:53:44+00:00",
+  "updated": "2026-12-10T08:30:47+00:00",
+  "detail": "玩家聊天闭环(路径B):C2S chat严格解析->SystemChat全服广播+节流+chatlog;/api/chatlog;5faec62;mc-protocol163/mc-network206全绿;p32真签名链仍缺",
+  "files": [
+    "mc-protocol/play_player_chat.rs",
+    "mc-network/tests/player_chat.rs",
+    "broadcast/*",
+    "login_route/mod.rs",
+    "mc-server/admin.rs"
+  ]
+}

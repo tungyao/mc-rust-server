@@ -1,0 +1,19 @@
+{
+  "id": "p102-mob-foundation",
+  "title": "C2生物地基:实体池+被动生物生成/同步/游走/击杀掉落",
+  "status": "done",
+  "owner": "p102-mob-foundation",
+  "priority": "p1",
+  "deps": [],
+  "branch": "p102-mob-foundation",
+  "created": "2026-12-10T07:53:45+00:00",
+  "updated": "2026-12-10T08:44:46+00:00",
+  "detail": "生物地基:被动生物池+确定性游走+AddEntity/Data同步+攻击击杀掉落+redb entities表+api/mobs;6442ec1;728+105测试;为p107/108/109留接口",
+  "files": [
+    "mc-world/mob.rs",
+    "store/mobs.rs",
+    "mc-network/mob_sync.rs",
+    "drop_state/mob.rs",
+    "mc-protocol/play_mob.rs"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "p107-vehicles",
+  "title": "C3载具:船/矿车实体+乘客移动",
+  "status": "doing",
+  "owner": "p107-vehicles",
+  "priority": "p3",
+  "deps": [
+    "p102-mob-foundation"
+  ],
+  "branch": "p107-vehicles",
+  "created": "2026-12-10T07:53:46+00:00",
+  "updated": "2026-12-10T09:02:22+00:00",
+  "detail": "",
+  "files": []
+}

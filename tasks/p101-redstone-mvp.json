@@ -1,0 +1,17 @@
+{
+  "id": "p101-redstone-mvp",
+  "title": "C4红石MVP:信号传播(线衰减/火把/方块源)+灯/门响应",
+  "status": "done",
+  "owner": "p101-redstone-mvp",
+  "priority": "p2",
+  "deps": [],
+  "branch": "p101-redstone-mvp",
+  "created": "2026-12-10T07:53:45+00:00",
+  "updated": "2026-12-10T08:35:11+00:00",
+  "detail": "红石MVP:线power态可视衰减/源/拉杆/灯门活塞+派生overlay重算+api/redstone;d52921d;657测试全绿",
+  "files": [
+    "mc-world/redstone.rs",
+    "mc-network/tests/play_redstone.rs",
+    "admin_redstone.rs"
+  ]
+}

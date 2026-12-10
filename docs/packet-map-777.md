@@ -509,3 +509,33 @@ block 系须带 blockstate + dust 系 color/scale 缺省红/1.0；未知 id/未�
 只含非空槽，全空零包），旧人收新人当前装备（一个多项包视距扇出，全空零包）；
 entity=对外 id（`player_visibility` 的 `next_player_entity_id`），item=真实 Slot
 快照（含数量/组分）。`BODY`/`SADDLE` 无生产发送方。真机第三人称目视回归待补跑（§5.78）。
+
+### §20 第一波缺口任务（P94–P103）包表增补（2026-12-10）
+
+> 来源均为 Pumpkin 源码（只读参照）+ minecraft.wiki 26.3 + 本地
+> `data/777/packets.json` 至少两方交叉；ID 一律走生成表 `packet_id()`，
+> 下面只记已上线的包与口径细节。实现见 HANDOFF §5.86。
+
+| 方向 | 包 | 777 ID | 本轮实现口径 |
+|---|---|---|---|
+| S2C | UpdateMobEffect（Entity Effect） | `135 = 0x87` | P94：entity VarInt + effect VarInt + amplifier VarInt + duration VarInt（-1 无限）+ flags i8（0x01 ambient / 0x02 粒子 / 0x04 图标 / 0x08 blend；本服恒 0x06）。26.3 无旧版尾随 bool。 |
+| S2C | RemoveMobEffect | `79 = 0x4F` | P94：entity VarInt + effect VarInt；到期/死亡/断线发。 |
+| C2S | chat_command | `7 = 0x07` | P95：单 String(32767) 无前导 `/`；执行 help/gamemode/time/weather/say/gamerule 子集，失败走 SystemChat 反馈。 |
+| C2S | command_suggestion | `15 = 0x0F` | P95：VarInt 事务 id + String(32500)（含 `/` 到光标；本版本无独立光标字段）。 |
+| S2C | command_suggestions | `15 = 0x0F` | P95：VarInt id + start/length + PrefixedArray{String + 可选 TextComponent tooltip}；按声明树字面量前缀补全。 |
+| C2S | chat | `9 = 0x09` | P97：严格解析 String(256)+timestamp i64+salt i64+可选 256B 签名+ack 3B+checksum；离线模式选 SystemChat 回退广播 `<名字> 文本`，真 PlayerChat 签名链仍缺（p32 blocked）。 |
+| S2C | player_chat / disguised_chat | `66 / 33` | P97：仅钉号备查，本服不下发（离线无 chat session 密钥，真包静默不显示风险不可控）。 |
+| C2S | place_recipe | `39 = 0x27` | P98：Window VarInt + Recipe VarInt + MakeAll bool；vanilla 整单语义，清格退包后逐格取料，结果槽由权威合成结算。 |
+| S2C | place_ghost_recipe | `64 = 0x40` | P98：Window VarInt + RecipeDisplay；缺料/放不下时先回幽灵预览。 |
+| S2C | update_recipes | `136 = 0x88` | P98：从空真形换成真内容 = 9 个 itemSets + 351 条 stonecutter（按 RecipePropertySet 注册序），Join 包序 0x88→0x4B→0x4D 不变。 |
+| S2C | player_info_update 扩展位 | `71 = 0x47` | P99：支持掩码从 `0x1D` 扩为 `0xFD`（ADD/UPDATE_GAME_MODE/LISTED/LATENCY/DISPLAY_NAME/PRIORITY/HAT）；Join 后补发 extras 0xE0 包（新人广播 + 旧人 unicast）。LATENCY 由 KeepAlive 回显 EMA 真 RTT（首包 0）；HAT 仅 Join 快照。INITIALIZE_CHAT(0x02) 与保留位仍整包拒绝。 |
+| C2S | container_close | `19 = 0x13` | P96：VarInt window_id；箱子窗口 6 关窗清 watching、内容按坐标留存；截断/未知忽略不断线。S2C 同名包 17 仅钉号未发。 |
+| S2C | update_advancements | `133 = 0x85` | P103：reset + added(PositionedAdvancement: holder + x/y f32) + removed + progress(map String→bool + Long BE epoch-ms) + show=true；Join 尾部全量 1866 条定义+已得进度，三类事件增量。frame task/challenge/goal=0/1/2，flags 0x01/0x02/0x04。wiki 仍把 X/Y 列在 display 内，26.3 反编译+Pumpkin 证实已移到 holder 后，按后者发。 |
+| C2S | attack / interact | `1 / 26` | P102：Attack 仅 entity VarInt；Interact = entity + hand + LpVec3 + sneak（26.x 无 type 枚举）；命中扣血/掉落走 mob 池，Interact 现为 p107/p108 的骑乘/交易入口。 |
+| S2C | add_entity / set_entity_data / remove_entities / entity_position_sync | `1 / 101 / 78 / 35` | P102：被动生物 Spawn/元数据/移除/位置同步，entity id 共用 `DropState::alloc_id()`。元数据 idx0 flags(Byte)、idx2 可选组件名、idx3/idx5 Boolean、idx9 Float hp、idx16 Boolean baby；无 size 字段（该字段是 Phantom 专属）。 |
+
+其它本轮口径：P100 的通用 data component patch 走现有 Slot 线格式（可信路径无长度前缀，
+未知/复杂类型整包拒绝；创造槽 C2S 用 delimited 带长度前缀逐条透传），组件注册表
+122 条（potion_contents=53 与既有 pin 一致）；P101 红石只改 blockstate（线 power 属性
+真实存在，可视衰减已做），无新包；P96 箱子菜单 `generic_9x3 = 2`（jar 注册序 +
+Pumpkin WindowType 双源），`block_entity_data 0x06` 因箱子 BlockEntityType id 无双源未发。

@@ -1,0 +1,15 @@
+{
+  "id": "p104-creative-slot",
+  "title": "B5创造槽:0x39解析+创造背包",
+  "status": "doing",
+  "owner": "p104-creative-slot",
+  "priority": "p2",
+  "deps": [
+    "p100-component-codec"
+  ],
+  "branch": "p104-creative-slot",
+  "created": "2026-12-10T07:53:46+00:00",
+  "updated": "2026-12-10T09:02:22+00:00",
+  "detail": "",
+  "files": []
+}

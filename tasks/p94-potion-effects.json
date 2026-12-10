@@ -1,0 +1,21 @@
+{
+  "id": "p94-potion-effects",
+  "title": "B12药水效果闭环:喝药生效+UpdateMobEffect/RemoveMobEffect",
+  "status": "done",
+  "owner": "p94-potion-effects",
+  "priority": "p1",
+  "deps": [],
+  "branch": "p94-potion-effects",
+  "created": "2026-12-10T07:53:43+00:00",
+  "updated": "2026-12-10T08:33:43+00:00",
+  "detail": "喝药闭环:UpdateMobEffect0x87/RemoveMobEffect0x4F三方真值+46种holder映射+regen/poison周期+唯一ticker;api/effects;734+105测试;commit 7659ec3;持久化/ui残留",
+  "files": [
+    "mc-world/potion_effects.rs",
+    "mc-protocol/play_mob_effect.rs",
+    "mc-network/potion_effects.rs",
+    "drop_state/mob_effects.rs",
+    "login_route/potion_drink.rs",
+    "tests/potion_effects.rs",
+    "admin_potion_effects.rs"
+  ]
+}

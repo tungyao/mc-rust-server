@@ -1,0 +1,15 @@
+{
+  "id": "p108-merchant-trade",
+  "title": "B14村民交易:merchant_offers+交易会话",
+  "status": "doing",
+  "owner": "p108-merchant-trade",
+  "priority": "p3",
+  "deps": [
+    "p102-mob-foundation"
+  ],
+  "branch": "p108-merchant-trade",
+  "created": "2026-12-10T07:53:46+00:00",
+  "updated": "2026-12-10T09:02:23+00:00",
+  "detail": "",
+  "files": []
+}

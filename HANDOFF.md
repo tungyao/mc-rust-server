@@ -1,14 +1,14 @@
 # 交接文档：Rust 自研 MC 服务器（只兼容 Java 26.3 / protocol 777 / data 5023）
 
-> 更新日期：2026-11-30；分支 `main` @ `92b9e26`（P75 燃料全量；`cargo test --workspace` **640 passed / 0 failed**，其中 `--exclude mc-server` 560 + `mc-server` 80；并行跑偶发 p27 timing flake，单跑即过）。
+> 更新日期：2026-12-10；分支 `main` @ `2ef5a9a`（P93 配方书真格式；`cargo test --workspace --exclude mc-server` **709 passed / 0 failed** + `cargo test -p mc-server` **101 passed / 0 failed**；6 个 `gen --check` 全一致；并行跑偶发 p27 timing flake，单跑即过）。
 > **P57–P75 已合入**：P57 写死（工作台常开/玩法全开/后台控制面删除，`open_screen` 无名 tag 真值修）、P58 子集语义、
 > P59 1185 全量配方、P60 形状+拖拽三段式、P61 点击一致性、P62 重生闭环+P62.1 区块重发、P63 木板、P64 通用方块物品、
 > P65 jar 直提、P66 真进服 bot、P67 切石机 351、P68 炉子全家、P69 锻造/酿造/特殊、P70 会话保留+营火共享、
 > P71 A批收尾、P73 C批特殊原版化、P74 B返工（potion_contents 组分 53+真载荷+真 holder）、P75 燃料 wiki 全量。
 > **交接快照见 §1.1（当前能力 / 开关 / 真机优先级 / 未完成项），真机清单见 `docs/real-machine-checklist.md`。**
 > `tasks/` + `tasks/events.jsonl` 是任务真相源（见 `tasks/README.md`），本文件保留能力/验证记录。
-> `p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**（等真实 777 聊天包抓包，用户明确要求暂缓；
-> `p68-furnace-family` 空占位已关闭，被 `p68-furnace` 替代）。
+> `p30–p93` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**（残留的 PlayerChat 签名链；SystemChat 路径已由 P78 解掉；
+> `p68-furnace-family` 空占位已关闭，被 `p68-furnace` 替代）。P76–P93（harness 稳定、背包组分、聊天/天气/批量方块/玩家列表/飞行/配方书/挖掘动画/Tab/记分板/命令声明/音效粒子/装备同步、broadcast 与 drop_state 拆分、配方书空书两轮修复 + 砍树 620ms 卡顿根治 + P93 真格式全量 1185）均已合入，见 §5.64–§5.85。
 > P19–P28（Q 扔/拆目录/广播/种植/面板/种树/种田/Q 视角飞+三补丁）均已合入；P28 之后除 P18 早期真机外的新增玩法，
 > 已由 P66 真进服 bot + P67–P75 live 回归逐批实测（stone/furnace/smithing/brewing/special/session_persist/campfire 全 PASS live），
 > 不再是“未做真机复验”，见 §5 各条。
@@ -51,8 +51,8 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 ### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main` @ `92b9e26`（P75，已提交；`origin/main` 停在 `fe623fb`，P75 待 push）；
-`cargo test --workspace` **640 passed / 0 failed**（`--exclude mc-server` 560 + `mc-server` 80；并行跑偶发 p27 flake，单跑即过）；
+**仓库状态**：`main` @ `86b34c0`（P94–P103 第一波全合，已提交；`origin/main` 停在 P74 `fe623fb`，P75 起 30+ 提交待 push）；
+`cargo test --workspace --exclude mc-server` + `cargo test -p mc-server` 全绿（合入 10 个任务后重跑；并行跑偶发 p27 flake，单跑即过）；
 `cargo check --workspace --tests`、`scripts/check_budget.sh`（仅 mod.rs/crafting.rs 旧 WARN）、
 `node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
 任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
@@ -2810,15 +2810,42 @@ python scripts/gen_furnace.py --check && python scripts/gen_recipes.py --check &
   0x40、具名 Tag（需标签名表）、`ItemStack` 非空补丁均不做；真机四页非空 + 绿书默认展开
   + 进服不断线待用户补跑（通过即关闭）。
 
+## 5.86 第一波缺口任务 P94–P103 合入（2026-12-10，10 个任务全绿）
+
+> 派发模型：每任务独立 worktree + 分支（`tasks/p94–p103`），agent 禁改 tasks/HANDOFF/MEMORY/packet-map；
+> 主线逐个 `git merge --no-ff` 并解决 shared 文件冲突（`login_route/mod.rs`、`config.rs`、
+> `packets/mod.rs`、`handshake_route.rs`、`drop_state/*`、`mc-server/main.rs`、`mc-world/lib.rs/store.rs`）。
+> 合并后 `cargo test --workspace --exclude mc-server` 与 `cargo test -p mc-server` **全绿**
+> （P100 与 P98 的 Slot 新字段兼容在合入时补齐：place_recipe、recipe_book e2e、chest e2e）。
+
+| 任务 | 提交 | 能力 / 口径 | 关键残留 |
+|---|---|---|---|
+| P94 药水效果 | `7659ec3` | `UpdateMobEffect 0x87` / `RemoveMobEffect 0x4F` 三方真值；46 种 holder→效果/时长映射；regen/poison 周期、坠落减伤、瞬时回血；唯一 ticker；`GET /api/effects` + `POST /api/effect(-clear)` | 效果不落盘（内存）；喷溅/滞留/蓄饮/玻璃瓶返还未做；admin-ui 卡片未重建 |
+| P95 命令执行 | `6a0ef18` | C2S `chat_command 0x07` 执行 help/gamemode/time/weather/say/gamerule 子集 + `command_suggestion/s 0x0F` 字面量补全；SystemChat 反馈；logic 侧复用 hub/world_time 权威 | give/op 不在声明树；gamerule 不落盘且无玩法效果；非字面量补全空 |
+| P96 箱子容器 | `6d2ae8d9` | 普通/陷阱/铜箱家族右键开窗口 6（menu `generic_9x3=2`，27 槽），按坐标全服共享（营火口径），redb `chest|x,y,z` 直写；关窗/断线清 watching；破坏 spill 全部内容 | 双格箱不合并 54；末影箱不做；`block_entity_data 0x06` 无双源未发；观看者不实时同步 |
+| P97 玩家聊天 | `5faec62` | C2S `chat 0x09` 严格解析→校验/per-conn 1000ms 节流→SystemChat `<名字> 文本` 全服广播（离线路径 B）；200 条环形聊天日志 + `GET /api/chatlog` | 真 PlayerChat 签名链/INITIALIZE_CHAT/密钥交换仍缺（p32 保持 blocked）；DisguisedChat RAW chat_type 未验 |
+| P98 配方书残留 | `b7017d7` | `UpdateRecipes 0x88` 真内容（9 itemSets + 351 stonecutter）；C2S `place_recipe 0x27`/S2C `place_ghost_recipe 0x40` 整单语义；28 组具名 Tag；1185 分布 exact pin 不变 | 炉子/切石/锻造菜单无 display id；多标签重叠极端分配差异；真机目视待补 |
+| P99 Tab 残留 | `e62158c` | PlayerInfoUpdate 掩码 `0x1D`→`0xFD`；真 LATENCY（KeepAlive 回显 EMA，首包 0）、DISPLAY_NAME、PRIORITY、HAT（Join 快照）；join extras 0xE0 包 | HAT 穿脱不更新；皮肤/INITIALIZE_CHAT 不做；全仓 fmt 未统一 |
+| P100 组件地基 | `91afb61` | 122 组件注册表双源；结构化 41 单值 + enchantments/damage 等、可信 NBT 验边界、delimited 未知透传；legacy .dat v6 / redb v5，potion 金标准逐字节不变 | 容器会话内部栈仍 `(id,count[,potion])`；damage/enchantments 仅 codec+存储，无玩法（交 P105/P106） |
+| P101 红石 MVP | `d52921d` | 线 power blockstate 可视衰减（15…1,0）、红石块/火把/拉杆源、灯/门/活塞响应、固体一跳弱供电；派生 overlay 不落盘、编辑时增量重算、重启等价；`GET /api/redstone` | 中继器/比较器/观察者/按钮脉冲/火把 burnout/bfs>4096 残留 |
+| P102 生物地基 | `6442ec1` | 被动生物池 + 确定性游走/锚点、AddEntity/Data/Remove/PositionSync、Attack 击杀掉落+XP、redb `entities` 表、`GET/POST /api/mobs`；entity id 共用分配器 | HurtAnimation/DamageEvent/击退归 P109；喂食/繁殖/交易入口归 P108；骑乘归 P107 |
+| P103 成就同步 | `3e6e8d8` | `UpdateAdvancements 0x85` Join 全量 1866 条（Pumpkin 提取 + `gen_advancements.py --check`）+ 背包/放置/死亡三类增量；redb 独立 `advancements` 表 | recipe_crafted/unlocked 未挂；死亡无凶手归因；公告/奖励未发；面板未接 |
+
+**第二波（2026-12-10 派发，todo→doing）**：p104 创造槽、p105 工具耐久、p106 附魔台
+（依赖 p100 已合）；p107 载具、p108 村民交易、p109 敌对战斗（依赖 p102 已合）；
+p110 包级残留收尾。完成后同样逐个合并并跑全量回归。
+
 ## 8. Git 状态 / 提交注意
 
-- **P75 已提交未 push**：`main` @ `92b9e26` 超前 `origin/main`（`fe623fb`）1 个提交；
+- **P75 起未 push**：`main` @ `86b34c0`（第一波 10 任务全合；后续还有测试兼容修复提交）超前 `origin/main`（`fe623fb`）30+ 个提交；
   下轮 push 前先确认 live 服无新 world 脏数据。不提交：
   `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
-- 当前分支 `main` @ `92b9e26`（P75 燃料全量；640 passed）；P19–P75 均已合入，历史提交见
+- 当前分支 `main` @ `86b34c0`（P94–P103 第一波全合；全量 workspace + mc-server 全绿）；P19–P103 均已合入，历史提交见
   `git log` / `tasks/events.jsonl`；任务真相源是 `tasks/*.json` + `events.jsonl`（见 `tasks/README.md`）。
-  近期关键提交：P71 `48cfa63`、P73 `05dad90`、P74 `fe623fb`、P75 `92b9e26`；
-  更早：P70 `3c26889`、P69 `e41160a`、P68 `8ef4a18`、P67 `2d68ccd`。
+  近期关键提交：P84 `7ea6259`、P85 `f9b8b51`、P86 `2ebfa2c`、P87 `46c01f9`、P88 `6d71dd0`、P89 `dd457f8`、
+  P90 `e496ab7`、P91 `a372e78`、P92 `be68ab1`、P93 `2ef5a9a`；更早 P70 `3c26889`、P75 `92b9e26`。
+- 2026-12-10 新派发：p94–p103 第一波 10 个任务（药水效果/命令执行/箱子/聊天/配方书残留/Tab 残留/组件 codec/红石/生物地基/成就），
+  每任务独立 worktree+分支；p104–p110 排队待地基（p100/p102）合入后再派。合并 shared 文件冲突由主会话统一解决。
 - 历史：P18 代码 `cf821df`（协议）/`9109cd9`（掉落表+实体+背包）/`34af0cd`（net 接线+e2e）、文档 `f693d73`（基线 `7a0dca7`）；P17 代码 `c5c57af`/`db8f666`/`1fc0a45`/`4de7bbe`、文档 `3744455`/`7a0dca7`（基线 `97c241b`）；P16.1 代码 `561cc7e`、文档 `fc91291`；P16 代码 `2d8c89d`、文档 `4b4cb08`/`b83a096`（基线 `ceec052`）；P15 代码 `7f44b20`、文档 `0df9b40`（基线 `12bdaa4`）；P14 `1e47e69`/`12bdaa4`（基线 `c3bd992`）；P13 `02d31ee`/`0aaf8ed`。
 - P18 注意：`DropState` 进 `NetConfig`/`PlayOptions`（`handshake_route` 透传）；`decide_*` 仍在 net 线程（ECS 无写通道，实体/背包同步同理，见 §5.1）；50ms tick 是读超时驱动，不改变 10s 半开语义；背包键 P51 起是**稳定 UUID 主键 + username 兼容镜像**（旧档 `.bak` 迁移，见 §5.35；§5.10 的原描述已过时）；临时 Java 实测工具/冒烟 ps1/测试世界只放 Temp、不提交；冒烟服 `C:\Users\qwe\AppData\Local\Temp\p18smoke` 不在仓库。
 - P17 注意：`autosave_system` 必须排在 `player_removal_system` 之前（断线登记靠 `PendingPlayerRemoval` 非空触发，唯一删除点会 drain 它）；`decide_*` 在 net 线程做判定是刻意设计（ECS 无写通道），见 §5.1；脚本客户端 `live_edit.py` 只放 Temp、不提交。

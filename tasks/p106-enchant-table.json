@@ -1,0 +1,15 @@
+{
+  "id": "p106-enchant-table",
+  "title": "B11残留:附魔台GUI+真附魔组件",
+  "status": "doing",
+  "owner": "p106-enchant-table",
+  "priority": "p2",
+  "deps": [
+    "p100-component-codec"
+  ],
+  "branch": "p106-enchant-table",
+  "created": "2026-12-10T07:53:46+00:00",
+  "updated": "2026-12-10T09:02:22+00:00",
+  "detail": "",
+  "files": []
+}

@@ -1,0 +1,15 @@
+{
+  "id": "p105-tool-durability",
+  "title": "B7残留:工具耐久+挖掘速度计时",
+  "status": "doing",
+  "owner": "p105-tool-durability",
+  "priority": "p2",
+  "deps": [
+    "p100-component-codec"
+  ],
+  "branch": "p105-tool-durability",
+  "created": "2026-12-10T07:53:46+00:00",
+  "updated": "2026-12-10T09:02:22+00:00",
+  "detail": "",
+  "files": []
+}

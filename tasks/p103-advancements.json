@@ -1,0 +1,19 @@
+{
+  "id": "p103-advancements",
+  "title": "B13成就:UpdateAdvancements 0x85定义下发+触发进度",
+  "status": "done",
+  "owner": "p103-advancements",
+  "priority": "p2",
+  "deps": [],
+  "branch": "p103-advancements",
+  "created": "2026-12-10T07:53:45+00:00",
+  "updated": "2026-12-10T08:48:21+00:00",
+  "detail": "成就同步:UpdateAdvancements0x85全量1866定义+三类触发增量+redb advancements表+gen_advancements;3e6e8d8;721+101测试",
+  "files": [
+    "mc-protocol/play_advancements.rs",
+    "mc-network/advancements.rs",
+    "mc-network/advancements_data.rs",
+    "scripts/gen_advancements.py",
+    "data/777/full/advancements.json"
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "p109-hostile-combat",
+  "title": "C2二期:敌对生物AI+玩家战斗受伤",
+  "status": "doing",
+  "owner": "p109-hostile-combat",
+  "priority": "p2",
+  "deps": [
+    "p102-mob-foundation"
+  ],
+  "branch": "p109-hostile-combat",
+  "created": "2026-12-10T07:53:46+00:00",
+  "updated": "2026-12-10T09:02:23+00:00",
+  "detail": "",
+  "files": []
+}

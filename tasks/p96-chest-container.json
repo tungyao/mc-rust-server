@@ -1,0 +1,18 @@
+{
+  "id": "p96-chest-container",
+  "title": "B9箱子容器:开箱存取+会话持久+破坏掉内容",
+  "status": "done",
+  "owner": "p96-chest-container",
+  "priority": "p1",
+  "deps": [],
+  "branch": "p96-chest-container",
+  "created": "2026-12-10T07:53:43+00:00",
+  "updated": "2026-12-10T08:56:25+00:00",
+  "detail": "箱子容器:27槽共享窗口6+redb按坐标持久+关窗/破坏spill+api无(窗口);6d2ae8d9;643测试全绿;双格箱/0x06/末影箱不做",
+  "files": [
+    "mc-network/login_route/chest.rs",
+    "mc-network/tests/chest_container_e2e.rs",
+    "mc-world/drops.rs",
+    "store/p54.rs"
+  ]
+}

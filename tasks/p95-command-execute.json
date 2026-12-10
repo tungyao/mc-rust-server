@@ -1,0 +1,18 @@
+{
+  "id": "p95-command-execute",
+  "title": "B15命令执行+补全响应:chat_command执行+command_suggestions",
+  "status": "done",
+  "owner": "p95-command-execute",
+  "priority": "p1",
+  "deps": [],
+  "branch": "p95-command-execute",
+  "created": "2026-12-10T07:53:43+00:00",
+  "updated": "2026-12-10T08:28:43+00:00",
+  "detail": "命令真执行+补全响应:help/gamemode/time/weather/say/gamerule+7 literal补全,C2S chat_command/suggestion双源;594 passed;commit 6a0ef18",
+  "files": [
+    "mc-protocol/play_command_execute.rs",
+    "mc-commands/parse.rs",
+    "mc-network/login_route/command_exec.rs",
+    "mc-network/tests/command_execute.rs"
+  ]
+}

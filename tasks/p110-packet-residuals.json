@@ -1,0 +1,13 @@
+{
+  "id": "p110-packet-residuals",
+  "title": "包级残留收尾:Explode 0x24+ResetScore 0x50+天气渐变+复杂粒子按需",
+  "status": "doing",
+  "owner": "p110-packet-residuals",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p110-packet-residuals",
+  "created": "2026-12-10T07:53:46+00:00",
+  "updated": "2026-12-10T09:02:23+00:00",
+  "detail": "",
+  "files": []
+}

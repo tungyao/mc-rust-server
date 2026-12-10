@@ -1,0 +1,18 @@
+{
+  "id": "p98-recipe-residuals",
+  "title": "配方书残留:place_ghost_recipe 0x40+UpdateRecipes真内容+具名Tag",
+  "status": "done",
+  "owner": "p98-recipe-residuals",
+  "priority": "p2",
+  "deps": [],
+  "branch": "p98-recipe-residuals",
+  "created": "2026-12-10T07:53:44+00:00",
+  "updated": "2026-12-10T08:37:13+00:00",
+  "detail": "配方书残留:UpdateRecipes真内容(9集+351切石)+C2S place_recipe0x27/S2C ghost0x40+28组具名Tag;1185分布不变;b7017d7;722+101测试",
+  "files": [
+    "mc-protocol/play_recipe_book.rs",
+    "play_update_recipes.rs",
+    "login_route/place_recipe.rs",
+    "tests/recipe_book.rs"
+  ]
+}
