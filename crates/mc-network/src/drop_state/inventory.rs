@@ -154,6 +154,9 @@ impl DropState {
                 (inv.persisted_gamemode(), inv.persisted_tool_enchant()),
             );
         self.lock_invs().insert(conn_id, inv);
+        // P114：随背包一起恢复活跃效果（旧档无记录为空；过期按全局 tick 差不恢复）。
+        // 身份须在 tags/uuids 登记之后取——本函数前段已插入二者。
+        self.restore_mob_effects(conn_id);
         self.lock_known().insert(conn_id, HashSet::new());
         let _ = (filled, held);
         (filled, held)
@@ -213,7 +216,9 @@ impl DropState {
         self.exhaustions.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.orb_synced.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.pending_settings.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
-        // P94：活跃药水效果只存内存，断线即失效（不落盘，见 mob_effects 头部残留）。
+        // P114：断线刷盘点——先落活跃效果快照（剩余时长 + 当前全局 tick），
+        // 再清运行时表（tags 已摘除，故显式传 user_tag 作镜像键）。
+        self.persist_mob_effects(conn_id, Some(user_tag));
         self.mob_effects.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         if let Some(mut inv) = self.lock_invs().remove(&conn_id) {
             inv.stow_cursor();
@@ -232,6 +237,8 @@ impl DropState {
         if let Some(inv) = self.lock_invs().get(&conn_id) {
             self.persist_inventory(conn_id, user_tag, inv);
         }
+        // P114：与背包同一既有刷盘点落效果快照（喝药/进食/拾取后即时生效）。
+        self.persist_mob_effects(conn_id, Some(user_tag));
     }
 
     /// 60s 周期/退出时把全部在线背包 + XP 刷到当前后端（redb 模式一次一人一事务）。
@@ -246,6 +253,8 @@ impl DropState {
             for (conn_id, inv) in invs.iter() {
                 if let Some(tag) = tags.get(conn_id) {
                     self.persist_inventory(*conn_id, tag, inv);
+                    // P114：60s 周期/停服全量同点落效果（tag 已在手，不再锁 tags）。
+                    self.persist_mob_effects(*conn_id, Some(tag));
                 }
             }
         }

@@ -1,10 +1,14 @@
 //! drop_state/mob_effects: P94 活跃药水效果的服务端状态与唯一 ticker 推进
 //!（只兼容 26.3/777）。
 //!
-//! - 状态只存内存（`DropState::mob_effects`，per-conn）：**不落 players 存档**
-//!   （legacy `.dat` v1-v5 / redb `players` v1-v4 格式一字不改，旧档兼容读不变），
-//!   断线即由 `unload_inventory` 清除、重进无效果，服务端重启同样失效。残留：
-//!   效果跨重连/重启持久化后续按 players 存档加字段（须兼容 v1-v4）时补齐。
+//! - 状态以内存（`DropState::mob_effects`，per-conn）为运行时真相源；P114 起
+//!   随既有刷盘时机落盘到 redb 独立 `mob_effects` 表（不改 `players` 记录
+//!   v1–v5 / legacy `.dat` v1–v6 布局，旧库缺表/缺键默认无效果）：刷盘点即
+//!   背包既有刷盘点——`save_inventory`（拾取/进食/喝药等即时刷盘）、
+//!   `save_all_inventories`（60s 周期 + 停服全量）、断线 `unload_inventory`；
+//!   登录 `load_inventory` 按存盘 tick 扣离线时长恢复（过期不恢复，见
+//!   `mc_world::potion_effects::restored_effects`）。legacy 无 redb 模式退化为
+//!   进程内身份键内存兜底（同进程重连可恢复，重启失效，见 `mob_effect_mem`）。
 //! - 推进只在全服唯一 50ms ticker 的 `physics_tick` 内（`tick_mob_effects`，
 //!   开关关时跳过）；连接侧（饮用/后台施加）只登记状态并立即发 UpdateMobEffect，
 //!   **绝不**在连接侧递减剩余时长（P18.1 R1：连接侧绝不 tick）。
@@ -47,6 +51,94 @@ impl DropState {
 
     pub fn potion_effects_enabled(&self) -> bool {
         self.potion_effects_enabled.load(Ordering::Relaxed)
+    }
+
+    /// P114：本连接的效果存档身份（稳定 UUID 主键在前、用户名镜像在后），
+    /// 与背包/成就同口径；各锁只顺序取快照、从不嵌套持有（避免锁序倒置）。
+    /// `user_tag` 已知时（如 `save_all_inventories` 持 tags 锁内）免再锁 tags。
+    fn mob_effect_identities(&self, conn_id: u64, user_tag: Option<&str>) -> Vec<String> {
+        let uuid = self.lock_uuids().get(&conn_id).cloned();
+        let tag = match user_tag {
+            Some(t) => Some(t.to_string()),
+            None => self.player_tag(conn_id),
+        };
+        let mut out = Vec::new();
+        for id in uuid.into_iter().chain(tag) {
+            if !id.is_empty() && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// P114：把当前活跃效果快照落盘（redb `mob_effects` 表或 legacy 内存兜底，
+    /// 双键镜像）。只在既有背包刷盘点调用（见模块头）；无身份（未 Join）时 no-op。
+    /// 空快照同样写入（计数 0），使清除/到期在下个刷盘点覆盖旧快照。
+    pub(crate) fn persist_mob_effects(&self, conn_id: u64, user_tag: Option<&str>) {
+        let identities = self.mob_effect_identities(conn_id, user_tag);
+        if identities.is_empty() {
+            return;
+        }
+        let snapshot = self.active_effects(conn_id);
+        let saved_tick = self.tick_count.load(Ordering::Relaxed);
+        if let Some(store) = &self.store {
+            for identity in &identities {
+                if let Err(e) = store.save_mob_effects(identity, saved_tick, &snapshot) {
+                    tracing::warn!("redb mob_effects write failed identity={identity} ({e})");
+                }
+            }
+        } else {
+            let mut mem = self.mob_effect_mem.lock().unwrap_or_else(|p| p.into_inner());
+            for identity in identities {
+                mem.insert(identity, (saved_tick, snapshot.clone()));
+            }
+        }
+    }
+
+    /// P114：登录时恢复已存效果（UUID 主键优先、用户名镜像兜底），按全局 tick
+    /// 差扣离线时长、过期不恢复；无记录（旧档）为空。恢复结果写入运行时表
+    /// （调用方 `load_inventory` 后经 `active_effects` 读到并发包）。
+    pub(crate) fn restore_mob_effects(&self, conn_id: u64) -> Vec<ActiveMobEffect> {
+        let identities = self.mob_effect_identities(conn_id, None);
+        let mut stored: Option<(u64, Vec<ActiveMobEffect>)> = None;
+        if let Some(store) = &self.store {
+            for identity in &identities {
+                match store.load_mob_effects(identity) {
+                    Ok(Some(found)) => {
+                        stored = Some(found);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        tracing::warn!("redb mob_effects load failed identity={identity} ({e})");
+                    }
+                }
+            }
+        } else {
+            let mem = self.mob_effect_mem.lock().unwrap_or_else(|p| p.into_inner());
+            for identity in &identities {
+                if let Some(found) = mem.get(identity) {
+                    stored = Some(found.clone());
+                    break;
+                }
+            }
+        }
+        let now = self.tick_count.load(Ordering::Relaxed);
+        let restored = match stored {
+            Some((saved_tick, effects)) => {
+                mc_world::potion_effects::restored_effects(saved_tick, effects, now)
+            }
+            None => Vec::new(),
+        };
+        {
+            let mut map = self.lock_effects();
+            if restored.is_empty() {
+                map.remove(&conn_id);
+            } else {
+                map.insert(conn_id, restored.clone());
+            }
+        }
+        restored
     }
 
     /// 登记/合并一条效果（不发包；发包由调用方用 `crate::potion_effects` 完成）。
@@ -333,6 +425,64 @@ mod tests {
         ds.apply_survival(5, |s| s.health = 20.0);
         let after = ds.apply_fall(5, 10.0).unwrap();
         assert_eq!(after.health, 14.0);
+    }
+
+    #[test]
+    fn p114_effects_persist_across_redb_restart_and_expire_offline() {
+        use std::sync::Arc;
+        let dir = std::env::temp_dir().join(format!("mc-p114-ds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let seed = 114;
+        let uuid = "22222222-2222-4222-8222-222222222222";
+        let store = Arc::new(mc_world::store::WorldStore::open(&dir, seed).unwrap());
+        // 第一进程：登录 -> 施加 strength(3600)/speed(50) -> 断线刷盘（既有落点）。
+        let ds1 = DropState::with_store(dir.clone(), seed, Some(Arc::clone(&store)));
+        ds1.load_inventory_with_uuid(1, "Alice", uuid);
+        ds1.apply_mob_effect(1, EFFECT_STRENGTH, 0, 3600, EFFECT_FLAGS_POTION).unwrap();
+        ds1.apply_mob_effect(1, EFFECT_SPEED, 0, 50, EFFECT_FLAGS_POTION).unwrap();
+        ds1.unload_inventory(1, "Alice");
+        assert!(ds1.active_effects(1).is_empty(), "unload must clear runtime table");
+        // 重启（新 DropState 同 store）：直接重进应全额恢复（tick 基线同为 0）。
+        drop(ds1);
+        let ds2 = DropState::with_store(dir.clone(), seed, Some(Arc::clone(&store)));
+        ds2.load_inventory_with_uuid(2, "Alice", uuid);
+        let back = ds2.active_effects(2);
+        assert_eq!(back.len(), 2, "both effects must survive redb restart: {back:?}");
+        assert_eq!(back[0].remaining, 50);
+        assert_eq!(back[1].remaining, 3600);
+        // 断线 30 ticks（服务端在线、全局 tick 推进）后重进：剩余同步扣减。
+        ds2.unload_inventory(2, "Alice");
+        ds2.tick_count.fetch_add(30, std::sync::atomic::Ordering::Relaxed);
+        ds2.load_inventory_with_uuid(3, "Alice", uuid);
+        let back = ds2.active_effects(3);
+        assert_eq!(back[0].remaining, 20, "speed must lose 30 offline ticks");
+        assert_eq!(back[1].remaining, 3570, "strength must lose 30 offline ticks");
+        // 再离线 100 ticks：speed(20) 过期不恢复，strength 仍剩 3470。
+        ds2.unload_inventory(3, "Alice");
+        ds2.tick_count.fetch_add(100, std::sync::atomic::Ordering::Relaxed);
+        ds2.load_inventory_with_uuid(4, "Alice", uuid);
+        let back = ds2.active_effects(4);
+        assert_eq!(back.len(), 1, "expired speed must not restore: {back:?}");
+        assert_eq!((back[0].effect_id, back[0].remaining), (EFFECT_STRENGTH, 3470));
+        // 从未有过效果的旧档身份：无记录为空（兼容），不断线。
+        ds2.load_inventory_with_uuid(9, "OldTimer", "33333333-3333-4333-8333-333333333333");
+        assert!(ds2.active_effects(9).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn p114_legacy_memory_fallback_restores_within_same_process() {
+        let ds = test_drops("legacy-persist");
+        let uuid = "44444444-4444-4444-8444-444444444444";
+        ds.load_inventory_with_uuid(1, "Bob", uuid);
+        ds.apply_mob_effect(1, EFFECT_STRENGTH, 0, 3600, EFFECT_FLAGS_POTION).unwrap();
+        ds.save_inventory(1, "Bob"); // 既有即时刷盘点同落快照
+        ds.unload_inventory(1, "Bob");
+        ds.load_inventory_with_uuid(2, "Bob", uuid);
+        let back = ds.active_effects(2);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].effect_id, EFFECT_STRENGTH);
     }
 
     #[test]

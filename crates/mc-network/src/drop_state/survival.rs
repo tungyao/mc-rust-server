@@ -195,6 +195,8 @@ impl DropState {
         // P94：死亡清效果（vanilla data_kept=0；Respawn 后客户端为新实体，不补发
         // RemoveMobEffect——与连接侧重生回城包序一同生效，见 mob_effects 头部）。
         self.clear_mob_effects(conn_id);
+        // P114：死亡清效果同步落空快照（防断线/停服刷盘前崩溃后重登复活旧效果）。
+        self.persist_mob_effects(conn_id, None);
         // P53 A2：复活回满状态时疲劳度也归零（与背包存档同步）。
         self.exhaustions
             .lock()

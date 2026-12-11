@@ -54,6 +54,11 @@ const BLOCK_ENTITIES: TableDefinition<&str, &[u8]> = TableDefinition::new("block
 /// value = 编码条目（见 `encode_advancements`）；旧库缺表视为空，
 /// 不递增 SCHEMA_VERSION（与 P53 `stats` / P54 `block_entities` 同先例）。
 const ADVANCEMENTS: TableDefinition<&str, &[u8]> = TableDefinition::new("advancements");
+/// P114：per-player 活跃药水效果表（独立于 `players` 记录，不改其 v1–v5 布局）。
+/// key = 身份（稳定 UUID 主键 / 用户名镜像键，与 `stats` 表同口径），
+/// value = 效果快照（见 `p114::encode_mob_effects`）；旧库缺表视为空，
+/// 不递增 SCHEMA_VERSION（与 P53 `stats` / P103 `advancements` 同先例）。
+const MOB_EFFECTS: TableDefinition<&str, &[u8]> = TableDefinition::new("mob_effects");
 
 /// stat_id 是本服内部口径（不占用客户端 stat 注册表，也不发包）。
 pub mod stat_id {
@@ -169,6 +174,7 @@ pub struct TimerRecord {
 mod mobs; // P102：redb `entities` 表（活体生物；旧库缺表按空）
 mod p54;
 mod p103;
+mod p114; // P114：redb `mob_effects` 表（活跃药水效果；旧库缺表按空）
 pub use p54::{
     brew_session_key, campfire_state_key, chest_state_key, craft_container_key, enchant_session_key,
     furnace_session_key, smith_session_key, stone_session_key, CraftSnapshot,
@@ -595,6 +601,7 @@ impl WorldStore {
             let _ = tx.open_table(STATS)?;
             let _ = tx.open_table(BLOCK_ENTITIES)?;
             let _ = tx.open_table(ADVANCEMENTS)?;
+            let _ = tx.open_table(MOB_EFFECTS)?;
             let v = SCHEMA_VERSION.to_be_bytes();
             meta_put(&tx, META_SCHEMA, v.as_slice())?;
             let s = seed.to_be_bytes();

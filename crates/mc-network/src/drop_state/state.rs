@@ -153,8 +153,8 @@ pub struct DropState {
     pub(super) pending_settings: Mutex<HashMap<u64, (u8, u8)>>,
     /// legacy（无 redb）模式的内存统计兜底；redb 模式真相源是 `stats` 表。
     pub(super) stats_mem: Mutex<HashMap<(String, u32, u32), u64>>,
-    /// P94：per-conn 活跃药水效果（conn_id -> 效果列表）。只存内存（不落 players
-    /// 存档，断线/重启即失效，见 `drop_state::mob_effects` 头部残留声明）；
+    /// P94：per-conn 活跃药水效果（conn_id -> 效果列表）。P114 起随背包既有
+    /// 刷盘点落 redb `mob_effects` 表、登录恢复（见 `drop_state::mob_effects`）；
     /// 推进只由唯一 ticker 的 `tick_mob_effects` 做，连接侧绝不 tick。
     pub(super) mob_effects: Mutex<HashMap<u64, Vec<mc_world::potion_effects::ActiveMobEffect>>>,
     /// P94：药水效果开关（库默认关，`serve` 按 NetConfig 注入；关时 ticker 不推进、
@@ -163,6 +163,9 @@ pub struct DropState {
     /// P112：红石时序推进开关（库默认关，`serve` 按 NetConfig.redstone 注入；
     /// 关时唯一 ticker 不推进中继器/脉冲、不在 tick 同步容器信号，旧行为不变）。
     pub(super) redstone_enabled: AtomicBool,
+    /// P114：legacy（无 redb）模式效果快照内存兜底（身份键，与 advancements 同口径；
+    /// redb 模式真相源是 `mob_effects` 表，legacy 仅同进程重连可恢复）。
+    pub(super) mob_effect_mem: Mutex<HashMap<String, (u64, Vec<mc_world::potion_effects::ActiveMobEffect>)>>,
     // --- P108 交易：开关 / per-conn 村民会话 / (村民 entity_id, 下标) → 可变状态 ---
     pub(super) trading_enabled: AtomicBool,
     pub(super) trade_sessions: Mutex<HashMap<u64, i32>>,
@@ -271,6 +274,7 @@ impl DropState {
             mob_effects: Mutex::new(HashMap::new()),
             potion_effects_enabled: AtomicBool::new(false),
             redstone_enabled: AtomicBool::new(false),
+            mob_effect_mem: Mutex::new(HashMap::new()),
             trading_enabled: AtomicBool::new(false),
             trade_sessions: Mutex::new(HashMap::new()),
             trade_runtime: Mutex::new(HashMap::new()),
