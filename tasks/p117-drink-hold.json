@@ -1,0 +1,13 @@
+{
+  "id": "p117-drink-hold",
+  "title": "p117 蓄饮:RELEASE_USE_ITEM双源确认+喝药举起等待状态机(P114残留)",
+  "status": "todo",
+  "owner": "subagent-p117",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p117-drink-hold",
+  "created": "2026-12-11T08:17:26+00:00",
+  "updated": "2026-12-11T08:17:26+00:00",
+  "detail": "",
+  "files": []
+}

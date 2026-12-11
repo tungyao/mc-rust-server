@@ -1,0 +1,13 @@
+{
+  "id": "p118-enchant-container-data",
+  "title": "p118 附魔GUI:ContainerData同步3行所需等级让客户端灰显(P113残留)",
+  "status": "todo",
+  "owner": "subagent-p118",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p118-enchant-container-data",
+  "created": "2026-12-11T08:17:26+00:00",
+  "updated": "2026-12-11T08:17:26+00:00",
+  "detail": "",
+  "files": []
+}

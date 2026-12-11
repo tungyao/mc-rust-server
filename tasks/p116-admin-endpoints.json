@@ -1,0 +1,13 @@
+{
+  "id": "p116-admin-endpoints",
+  "title": "p116 后台端点残留:GET /api/advancements+mob-spawn支持category=villager+面板卡片并重建内嵌包",
+  "status": "todo",
+  "owner": "subagent-p116",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p116-admin-endpoints",
+  "created": "2026-12-11T08:17:26+00:00",
+  "updated": "2026-12-11T08:17:26+00:00",
+  "detail": "",
+  "files": []
+}
