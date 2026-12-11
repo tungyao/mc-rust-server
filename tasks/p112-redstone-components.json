@@ -1,13 +1,17 @@
 {
   "id": "p112-redstone-components",
   "title": "p112 红石补全:中继器/比较器/观察者/按钮脉冲/火把burnout(P101残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p112",
   "priority": "p3",
   "deps": [],
   "branch": "p112-redstone-components",
   "created": "2026-12-11T06:30:13+00:00",
-  "updated": "2026-12-11T06:30:13+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-11T06:53:37+00:00",
+  "detail": "红石补全:中继器1-4延迟+锁定/比较器比较减法+容器满载信号/观察者2tick脉冲/按钮20-30tick/火把burnout>8次60t熄160t;状态全查blocks.json+properties顺序;唯一ticker推进时序不落盘;6154f54;world295+network270(合并后复验)",
+  "files": [
+    "mc-world/redstone.rs",
+    "mc-network/login_route/block_edit.rs",
+    "drop_state/tick.rs"
+  ]
 }
