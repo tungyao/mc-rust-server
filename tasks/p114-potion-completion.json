@@ -1,13 +1,17 @@
 {
   "id": "p114-potion-completion",
   "title": "p114 药水补全:效果落盘+玻璃瓶返还+喷溅药水(P94残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p114",
   "priority": "p3",
   "deps": [],
   "branch": "p114-potion-completion",
   "created": "2026-12-11T06:30:13+00:00",
-  "updated": "2026-12-11T06:30:13+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-11T06:55:38+00:00",
+  "detail": "药水补全:mob_effects独立redb表落盘恢复(旧档兼容不升SCHEMA_VERSION)+喝药返玻璃瓶(满包脚下掉落)+喷溅药水落地4格衰减施加(复用P88粒子音效);蓄饮因RELEASE_USE_ITEM序号无双源未做,滞留云缺实体模型;b6edfcb;world298+network274+potion9(合并后)",
+  "files": [
+    "mc-world/store/p114.rs",
+    "mc-network/potion_effects.rs",
+    "drop_state/mob_effects.rs"
+  ]
 }
