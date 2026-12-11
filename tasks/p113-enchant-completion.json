@@ -1,13 +1,18 @@
 {
   "id": "p113-enchant-completion",
   "title": "p113 附魔补全:书架power+3槽候选+protection/unbreaking真效果(P106残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p113",
   "priority": "p3",
   "deps": [],
   "branch": "p113-enchant-completion",
   "created": "2026-12-11T06:30:13+00:00",
-  "updated": "2026-12-11T06:30:13+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-11T06:52:10+00:00",
+  "detail": "附魔补全:书架power(具名常量待真机校准,仅普通bookshelf)+3槽候选(本服简化公式,lapis=level口径)+protection减伤接敌对/坠落+unbreaking种子判定接P105耐久+附魔会话redb落盘;6ccec6c;world286+network269+server47单测,e2e3+1+3;GUI ContainerData渲染仍缺",
+  "files": [
+    "mc-world/enchanting.rs",
+    "mc-world/tool_durability.rs",
+    "mc-network/login_route/enchanting.rs",
+    "drop_state/session_persist.rs"
+  ]
 }
