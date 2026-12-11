@@ -119,6 +119,10 @@ pub struct EnchantSession {
     pub power: i32,
     /// 选中的候选行（0..=2）；未选为 None。
     pub selected: Option<usize>,
+    /// P118：上次已同步的 ContainerData 10 值（0x13 差量用）；
+    /// `None` = 从未同步（开窗全量发）。不落盘（纯函数重算），
+    /// 随会话删除（关窗/断线）自然消失，不残留。
+    pub last_data: Option<[i16; mc_world::enchanting::CONTAINER_DATA_COUNT]>,
 }
 
 /// P69 锻造会话：右键锻造台后按连接登记；槽 template/base/addition。

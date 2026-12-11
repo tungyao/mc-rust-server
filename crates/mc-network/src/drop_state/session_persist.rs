@@ -479,7 +479,8 @@ fn decode_enchant(b: &[u8]) -> Option<EnchantSession> {
     } else {
         Some((sel_code - 1) as usize)
     };
-    Some(EnchantSession { x, y, z, input, lapis, power, selected })
+    // last_data 不落盘：恢复后为 None，开窗全量重发（P118）。
+    Some(EnchantSession { x, y, z, input, lapis, power, selected, last_data: None })
 }
 
 // ---------------------------------------------------------------------------
@@ -1060,6 +1061,7 @@ impl DropState {
                     .unwrap_or(0)
                     .clamp(0, mc_world::enchanting::MAX_BOOKSHELF_POWER),
                 selected: None,
+                last_data: None,
             },
         );
     }
@@ -1777,14 +1779,16 @@ mod tests {
             lapis: Some((mc_world::enchanting::LAPIS_ITEM_ID, 5)),
             power: 12,
             selected: Some(2),
+            last_data: Some([1, 2, 3, 777, 13, 34, 13, 2, 1, 3]),
         };
         let d = decode_enchant(&encode_enchant(&s, 42)).expect("roundtrip");
         assert_eq!((d.x, d.y, d.z), (1, 64, -2));
         assert_eq!(d.input, Some(input), "input stack incl. components must survive");
         assert_eq!(d.lapis, s.lapis);
         assert_eq!((d.power, d.selected), (12, Some(2)));
+        assert_eq!(d.last_data, None, "P118: synced container data must not persist");
         // 空输入 + 无选行往返。
-        let empty = EnchantSession { x: 0, y: 64, z: 0, input: None, lapis: Some((1014, 1)), power: 0, selected: None };
+        let empty = EnchantSession { x: 0, y: 64, z: 0, input: None, lapis: Some((1014, 1)), power: 0, selected: None, last_data: None };
         let d2 = decode_enchant(&encode_enchant(&empty, 1)).expect("empty roundtrip");
         assert_eq!((d2.input, d2.selected), (None, None));
         // 截断拒绝。

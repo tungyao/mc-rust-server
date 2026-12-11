@@ -11,6 +11,18 @@
 //! 包型）按所选行结算；不可负担行预览为空、取走无操作。
 //! 书架 power 由连接层在开窗/每次点击前按世界刷新进会话
 //! （`refresh_enchant_power_from_world`），候选等级由 power 驱动。
+//!
+//! P118 ContainerData（S2C 0x13，与炉子 P68 同包同编码，复用
+//! `packets::SetContainerData`）：属性双源核对见
+//! `mc_world::enchanting::container_data_values`（wiki Set Container
+//! Property 表 + 26.3 `EnchantmentMenu` 的 addDataSlot 顺序，10 个属性）。
+//! 开窗全量发 10 个；点击/选行/取结果后只发与会话 `last_data` 相比
+//! 变化的属性（输入/青金石/power/经验经既有路径变化时一并由差分捕获）。
+//! 与结果槽预览的关系：0x13 只让客户端按 vanilla 规则自理灰显
+//! （xp < cost 或 lapis < 行号+1，其中 lapis 门槛是 vanilla 的
+//! 1/2/3，与本服 lapis_cost=required_level 口径不同，故灰显仅供参考）；
+//! 服务端仍以「不可负担预览空、取走无操作」为权威（P113 不变）。
+//! 开关 `enchant_table` 关时连接层不进入本模块任何路径，零包不变。
 
 use crate::broadcast::QueuedPacket;
 use crate::drop_state::DropState;
@@ -111,6 +123,56 @@ pub fn build_enchant_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> 
     Some(body)
 }
 
+/// P118：会话当前 10 个 ContainerData 属性值（无会话/无背包时 None）。
+/// 与结果槽预览同一输入口径：会话 input/lapis/power + 玩家等级 + 世界种子。
+pub fn build_enchant_data_values(
+    ds: &DropState,
+    conn: u64,
+) -> Option<[i16; enchanting::CONTAINER_DATA_COUNT]> {
+    let session = ds.enchant_session(conn)?;
+    let player_level = ds.with_inventory(conn, |inv| inv.xp_level())?;
+    Some(enchanting::container_data_values(
+        session.input.as_ref(),
+        session.lapis.map(|(_, c)| c).unwrap_or(0),
+        player_level,
+        ds.seed(),
+        session.power,
+    ))
+}
+
+/// P118：组 ContainerData（0x13）包。`full=true` 发全部 10 个属性
+/// （开窗）；否则与会话 `last_data` 比对只发变化项（无变化发零包）。
+/// 发送后把 `last_data` 更新为当前值；会话不存在时发零包。
+/// 复用炉子（P68）同一发送形态：`SetContainerData{window_id=13,..}`。
+pub fn build_enchant_data_packets(
+    ds: &DropState,
+    conn: u64,
+    full: bool,
+) -> Vec<QueuedPacket> {
+    let Some(values) = build_enchant_data_values(ds, conn) else {
+        return Vec::new();
+    };
+    let prev = ds.enchant_session(conn).and_then(|s| s.last_data);
+    let mut out = Vec::new();
+    for (i, v) in values.iter().enumerate() {
+        if full || prev.map(|p| p[i] != *v).unwrap_or(true) {
+            let mut body = Vec::new();
+            packets::SetContainerData {
+                window_id: enchanting::WINDOW_ID,
+                property: i as i16,
+                value: *v,
+            }
+            .encode_body(&mut body);
+            out.push(QueuedPacket {
+                id: packets::PLAY_SET_CONTAINER_DATA_S2C_ID,
+                body,
+            });
+        }
+    }
+    ds.with_enchant(conn, |s| s.last_data = Some(values));
+    out
+}
+
 /// Open Screen 0x3c 包体（menu=13）。
 pub fn build_open_screen_body(menu_id: i32) -> Vec<u8> {
     let mut body = Vec::new();
@@ -123,7 +185,8 @@ pub fn build_open_screen_body(menu_id: i32) -> Vec<u8> {
     body
 }
 
-/// 打开附魔台 GUI：登记会话 -> `Open Screen(0x3c)` + `Content(0x12)`。
+/// 打开附魔台 GUI：登记会话 -> `Open Screen(0x3c)` + `Content(0x12)`
+/// + P118 全量 `SetContainerData(0x13)` ×10。
 /// 旧入口（power=None 保留既有/置 0），供无世界上下文的调用与单测。
 pub fn open_enchant_gui(
     ds: &DropState,
@@ -132,7 +195,7 @@ pub fn open_enchant_gui(
     y: i32,
     z: i32,
     menu_id: i32,
-) -> Option<[QueuedPacket; 2]> {
+) -> Option<Vec<QueuedPacket>> {
     open_enchant_gui_with_power(ds, conn, x, y, z, menu_id, None)
 }
 
@@ -145,13 +208,13 @@ pub fn open_enchant_gui_with_power(
     z: i32,
     menu_id: i32,
     power: Option<i32>,
-) -> Option<[QueuedPacket; 2]> {
+) -> Option<Vec<QueuedPacket>> {
     if ds.with_inventory(conn, |_| ()).is_none() {
         return None;
     }
     ds.open_enchant_with_power(conn, x, y, z, power);
     let content = build_enchant_content_body(ds, conn)?;
-    Some([
+    let mut out = vec![
         QueuedPacket {
             id: packets::PLAY_OPEN_SCREEN_S2C_ID,
             body: build_open_screen_body(menu_id),
@@ -160,7 +223,9 @@ pub fn open_enchant_gui_with_power(
             id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
             body: content,
         },
-    ])
+    ];
+    out.extend(build_enchant_data_packets(ds, conn, true));
+    Some(out)
 }
 
 /// 组件感知的「光标 <-> 会话槽」拾取（左键整栈交换 / 右键放 1 或拿半）。
@@ -377,6 +442,12 @@ mod tests {
             open_enchant_gui(&ds, conn, 0, 64, 0, enchanting::ENCHANTMENT_MENU_TYPE_ID).unwrap();
         assert_eq!(pkts[0].id, packets::PLAY_OPEN_SCREEN_S2C_ID);
         assert_eq!(pkts[1].id, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID);
+        // P118：开窗再全量发 10 个 ContainerData(0x13)。
+        assert_eq!(pkts.len(), 2 + enchanting::CONTAINER_DATA_COUNT);
+        assert!(
+            pkts[2..].iter().all(|p| p.id == packets::PLAY_SET_CONTAINER_DATA_S2C_ID),
+            "packets after content must all be container data"
+        );
         let open = packets::OpenScreen::decode_body(&pkts[0].body).unwrap().0;
         assert_eq!((open.window_id, open.menu_type), (13, 13));
         let content = packets::SetContainerContent::decode_body(&pkts[1].body)
@@ -604,6 +675,182 @@ mod tests {
         assert_eq!(
             content0.slots[enchanting::RESULT_SLOT as usize].enchantments(),
             Some(vec![(want0.def.holder, want0.level)])
+        );
+    }
+
+    // --- P118: ContainerData 同步 ---
+
+    fn decode_data_props(pkts: &[QueuedPacket]) -> Vec<(i16, i16)> {
+        pkts.iter()
+            .filter(|p| p.id == packets::PLAY_SET_CONTAINER_DATA_S2C_ID)
+            .map(|p| {
+                let d = packets::SetContainerData::decode_body(&p.body).unwrap().0;
+                assert_eq!(d.window_id, enchanting::WINDOW_ID);
+                (d.property, d.value)
+            })
+            .collect()
+    }
+
+    fn apply_props(state: &mut [i16; enchanting::CONTAINER_DATA_COUNT], props: &[(i16, i16)]) {
+        for &(prop, value) in props {
+            state[prop as usize] = value;
+        }
+    }
+
+    /// P118：开窗全量 10 属性与候选一致；进料后差分只发变化项，
+    /// 客户端逐项应用差分后与纯函数候选值完全一致。
+    #[test]
+    fn open_sends_full_container_data_and_diff_tracks_candidates() {
+        let ds = state();
+        let conn = 19u64;
+        ds.load_inventory(conn, "EnchantDataFull");
+        let pick = mc_world::tools::PICKAXES[3].item_id;
+        ds.with_inventory(conn, |inv| {
+            inv.set_total_xp(mc_world::xp::xp_for_level(10));
+            inv.set_slot(9, Some((pick, 1)));
+            inv.set_slot(10, Some((enchanting::LAPIS_ITEM_ID, 3)));
+        });
+        let pkts =
+            open_enchant_gui(&ds, conn, 0, 64, 0, enchanting::ENCHANTMENT_MENU_TYPE_ID).unwrap();
+        let full = decode_data_props(&pkts);
+        assert_eq!(full.len(), enchanting::CONTAINER_DATA_COUNT);
+        let props: Vec<i16> = full.iter().map(|(p, _)| *p).collect();
+        assert_eq!(props, (0..10).collect::<Vec<i16>>(), "full send must be properties 0..9 in order");
+        let mut client = [0i16; enchanting::CONTAINER_DATA_COUNT];
+        apply_props(&mut client, &full);
+        // 空输入：costs=0、clue/level=-1、种子=world seed 低 16 位（777）。
+        assert_eq!(client, [0, 0, 0, ds.seed() as i16, -1, -1, -1, -1, -1, -1]);
+        assert_eq!(ds.enchant_session(conn).unwrap().last_data, Some(client));
+
+        // SHIFT 进铁镐、再进青金石：每步差分不得重发未变化属性。
+        let click = |slot| packets::ContainerClick {
+            container_id: enchanting::WINDOW_ID,
+            state_id: 1,
+            slot,
+            button: 0,
+            click_type: packets::CLICK_QUICK_MOVE,
+        };
+        for slot in [3i16, 4] {
+            assert_eq!(apply_click(&ds, conn, &click(slot)), (true, false));
+            let diff = build_enchant_data_packets(&ds, conn, false);
+            let props = decode_data_props(&diff);
+            for &(prop, value) in &props {
+                assert_ne!(value, client[prop as usize], "unchanged property {prop} must not resend");
+            }
+            apply_props(&mut client, &props);
+        }
+        let stack = mc_world::inventory_components::StackWithComponents {
+            item_id: pick,
+            count: 1,
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new(),
+        };
+        let expected = enchanting::container_data_values(Some(&stack), 3, 10, ds.seed(), 0);
+        assert_eq!(client, expected, "client state after diffs must equal candidate-derived values");
+        assert_eq!(&client[enchanting::DATA_PROP_COST_BASE..enchanting::DATA_PROP_COST_BASE + 3], &[1, 2, 3]);
+        for (i, c) in enchanting::candidates(pick, ds.seed(), 10, 3, 0).iter().enumerate() {
+            let c = c.unwrap();
+            assert_eq!(client[enchanting::DATA_PROP_CLUE_BASE + i] as i32, c.def.holder);
+            assert_eq!(client[enchanting::DATA_PROP_LEVEL_BASE + i] as i32, c.level);
+        }
+        // 无变化再同步必须零包。
+        assert!(build_enchant_data_packets(&ds, conn, false).is_empty());
+    }
+
+    /// P118：改青金石后差分只发变化项；power 刷新同样只发变化项。
+    #[test]
+    fn lapis_and_power_change_emit_only_changed_properties() {
+        let ds = state();
+        let conn = 21u64;
+        ds.load_inventory(conn, "EnchantDataDiff");
+        ds.open_enchant(conn, 0, 64, 0);
+        ds.with_inventory(conn, |inv| inv.set_total_xp(mc_world::xp::xp_for_level(10)));
+        let pick = mc_world::tools::PICKAXES[3].item_id;
+        let stack = mc_world::inventory_components::StackWithComponents {
+            item_id: pick,
+            count: 1,
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new(),
+        };
+        ds.with_enchant(conn, |s| {
+            s.input = Some(stack.clone());
+            s.lapis = Some((enchanting::LAPIS_ITEM_ID, 3));
+        });
+        let base = build_enchant_data_values(&ds, conn).unwrap();
+        ds.with_enchant(conn, |s| s.last_data = Some(base));
+        // 扫描一个与 lapis=3 候选值确实不同的青金石数（候选哈希含 lapis）。
+        let (new_lapis, new_values) = (0..64i32)
+            .find_map(|l| {
+                let v = enchanting::container_data_values(Some(&stack), l, 10, ds.seed(), 0);
+                (v != base).then_some((l, v))
+            })
+            .expect("some lapis count must change the candidates");
+        ds.with_enchant(conn, |s| s.lapis = Some((enchanting::LAPIS_ITEM_ID, new_lapis)));
+        let changed: Vec<i16> = (0..enchanting::CONTAINER_DATA_COUNT)
+            .filter(|&i| new_values[i] != base[i])
+            .map(|i| i as i16)
+            .collect();
+        assert!(!changed.is_empty());
+        let emitted = decode_data_props(&build_enchant_data_packets(&ds, conn, false));
+        let emitted_props: Vec<i16> = emitted.iter().map(|(p, _)| *p).collect();
+        assert_eq!(emitted_props, changed, "diff must contain exactly the changed properties");
+        for (prop, value) in &emitted {
+            assert_eq!(*value, new_values[*prop as usize]);
+        }
+        assert!(
+            build_enchant_data_packets(&ds, conn, false).is_empty(),
+            "no further change must emit zero packets"
+        );
+        // power 刷新（0 -> 15）后同样只发变化项（集合以纯函数为准）。
+        assert!(ds.refresh_enchant_power(conn, 15));
+        let powered = enchanting::container_data_values(Some(&stack), new_lapis, 10, ds.seed(), 15);
+        let changed15: Vec<i16> = (0..enchanting::CONTAINER_DATA_COUNT)
+            .filter(|&i| powered[i] != new_values[i])
+            .map(|i| i as i16)
+            .collect();
+        let emitted15 = decode_data_props(&build_enchant_data_packets(&ds, conn, false));
+        assert_eq!(
+            emitted15.iter().map(|(p, _)| *p).collect::<Vec<i16>>(),
+            changed15,
+            "power change must diff against last synced values"
+        );
+    }
+
+    /// P118：不可负担行仍上报 costs/clue（客户端灰显依据），
+    /// 服务端预览空兜底不变（两层关系见模块头）。
+    #[test]
+    fn unaffordable_row_still_reports_costs_while_preview_stays_empty() {
+        let ds = state();
+        let conn = 23u64;
+        ds.load_inventory(conn, "EnchantDataUnaffordable");
+        ds.open_enchant(conn, 0, 64, 0);
+        ds.with_inventory(conn, |inv| inv.set_total_xp(mc_world::xp::xp_for_level(10)));
+        ds.with_enchant(conn, |s| {
+            s.input = Some(mc_world::inventory_components::StackWithComponents {
+                item_id: mc_world::tools::PICKAXES[3].item_id,
+                count: 1,
+                potion: None,
+                components: Vec::new(),
+                removed: Vec::new(),
+            });
+            s.lapis = Some((enchanting::LAPIS_ITEM_ID, 1));
+            s.selected = Some(2);
+        });
+        let values = build_enchant_data_values(&ds, conn).unwrap();
+        assert_eq!(&values[enchanting::DATA_PROP_COST_BASE..enchanting::DATA_PROP_COST_BASE + 3], &[1, 2, 3]);
+        assert!(values[enchanting::DATA_PROP_CLUE_BASE..enchanting::DATA_PROP_CLUE_BASE + 3]
+            .iter()
+            .all(|c| *c >= 0));
+        let content =
+            packets::SetContainerContent::decode_body(&build_enchant_content_body(&ds, conn).unwrap())
+                .unwrap()
+                .0;
+        assert_eq!(
+            content.slots[enchanting::RESULT_SLOT as usize],
+            packets::Slot::empty(),
+            "authoritative server fallback: unaffordable selected row previews nothing"
         );
     }
 

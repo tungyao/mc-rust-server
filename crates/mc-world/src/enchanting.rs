@@ -81,6 +81,24 @@ pub const MAX_BOOKSHELF_POWER: i32 = 15;
 /// 经典 3 行候选的行数。
 pub const CANDIDATE_SLOTS: usize = 3;
 
+/// P118 ContainerData 属性总数（S2C 0x13 `container_set_data`，menu=13）。
+///
+/// 双源（26.3）：wiki Java Edition protocol「Set Container Property」
+/// Enchantment Table 表（属性 0–9）与 26.3 反编译 `EnchantmentMenu`
+/// 构造器 `addDataSlot` 顺序（costs[0..3]、enchantmentSeed、
+/// enchantClue[0..3]、levelClue[0..3]）逐项一致，共 10 个，
+/// 不是「3 行等级 + 种子」的 4 个。
+pub const CONTAINER_DATA_COUNT: usize = 10;
+/// 属性 0/1/2：三行所需玩家等级（costs，上→下）。
+pub const DATA_PROP_COST_BASE: usize = 0;
+/// 属性 3：enchantment seed（线格式为 Short，int 种子截断低 16 位；
+/// 客户端仅用它初始化 SGA 附魔名伪字，见 `EnchantmentNames.initSeed`）。
+pub const DATA_PROP_SEED: usize = 3;
+/// 属性 4/5/6：三行 hover 显示的附魔 holder id（enchantClue，无则 -1）。
+pub const DATA_PROP_CLUE_BASE: usize = 4;
+/// 属性 7/8/9：三行 hover 显示的附魔等级（levelClue，无则 -1）。
+pub const DATA_PROP_LEVEL_BASE: usize = 7;
+
 /// 该 blockstate 是否为普通书架（贡献 power）。
 /// 现只认 `minecraft:bookshelf`；chiseled_bookshelf 等贡献与否是真机校准点，
 /// 确认前不计数（其多状态区间见 `mc_registry::BLOCK_STATES`）。
@@ -496,6 +514,54 @@ pub fn result_for_at_slot(
         return None;
     }
     Some(outcome_for_candidate(input, &cand, power))
+}
+
+/// P118：算附魔菜单（menu=13）10 个 ContainerData 属性的当前值（纯函数，
+/// 线格式 ShortBE 的值域；编码复用 mc-protocol `SetContainerData` 0x13）。
+///
+/// 语义与 vanilla `EnchantmentMenu.slotsChanged` 对齐到本服候选口径：
+/// - 无输入/不可附魔：costs=0、clue/level=-1（种子属性仍发，vanilla
+///   种子 DataSlot 在构造时即登记，与输入无关）。
+/// - 有候选：cost = 该行 `required_level`（P113 公式不动）；若
+///   `cost < 行号+1` 按 vanilla 归零（本服 required 恒 ≥ 行号+1，
+///   该分支只作口径对齐），cost>0 时 clue=holder id、level=候选等级。
+/// - 种子属性 = `seed` 截断低 16 位（与炉子等同包的 Short 值一致）；
+///   本服候选由 world seed 哈希驱动，故发该截断值。
+/// 不可负担（等级/青金石不足）不影响这 10 个值：costs/clue 仍照发，
+/// 灰显由客户端按 vanilla 规则（xp < cost 或 lapis < 行号+1）自理，
+/// 服务端仍以结果槽预览空/取走无操作为权威兜底（见 mc-network 接线）。
+pub fn container_data_values(
+    input: Option<&StackWithComponents>,
+    lapis: i32,
+    player_level: i32,
+    seed: i64,
+    power: i32,
+) -> [i16; CONTAINER_DATA_COUNT] {
+    let mut v = [0i16; CONTAINER_DATA_COUNT];
+    v[DATA_PROP_SEED] = seed as i16;
+    for i in DATA_PROP_CLUE_BASE..CONTAINER_DATA_COUNT {
+        v[i] = -1;
+    }
+    let Some(input) = input else { return v };
+    if input.count < 1 || input.item_id <= 0 {
+        return v;
+    }
+    for (slot, cand) in candidates(input.item_id, seed, player_level, lapis, power)
+        .iter()
+        .enumerate()
+    {
+        let Some(c) = cand else { continue };
+        let mut cost = c.required_level;
+        if cost < slot as i32 + 1 {
+            cost = 0;
+        }
+        v[DATA_PROP_COST_BASE + slot] = cost.clamp(0, i16::MAX as i32) as i16;
+        if cost > 0 {
+            v[DATA_PROP_CLUE_BASE + slot] = c.def.holder.clamp(-1, i16::MAX as i32) as i16;
+            v[DATA_PROP_LEVEL_BASE + slot] = c.level.clamp(0, i16::MAX as i32) as i16;
+        }
+    }
+    v
 }
 
 /// 最高可负担行结果（GUI 默认口径；不可负担任何行时 `None`）。
@@ -989,6 +1055,77 @@ mod tests {
         // 输入未变（纯函数）。
         assert_eq!(input.count, 1);
         assert!(input.components.is_empty());
+    }
+
+    // --- P118: ContainerData 10 属性 ---
+
+    #[test]
+    fn container_data_empty_input_zeroes_costs_and_clues_but_keeps_seed() {
+        let v = container_data_values(None, 0, 10, 777, 0);
+        assert_eq!(v, [0, 0, 0, 777, -1, -1, -1, -1, -1, -1]);
+        // 种子截断低 16 位（Short 线格式）。
+        assert_eq!(container_data_values(None, 0, 0, 0x1234_5678, 0)[DATA_PROP_SEED], 0x5678);
+        // 不可附魔输入（书）与空输入同口径。
+        let book = crate::registry_id(mc_registry::ITEMS, "minecraft:book") as i32;
+        let st = StackWithComponents {
+            item_id: book,
+            count: 1,
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new(),
+        };
+        assert_eq!(container_data_values(Some(&st), 3, 10, 777, 0), v);
+    }
+
+    #[test]
+    fn container_data_matches_candidates_at_power0_and_power15() {
+        let pick = PICKAXES[3].item_id;
+        let st = StackWithComponents {
+            item_id: pick,
+            count: 1,
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new(),
+        };
+        for power in [0, 15] {
+            let v = container_data_values(Some(&st), 64, 30, 777, power);
+            let cs = candidates(pick, 777, 30, 64, power);
+            for i in 0..3 {
+                let c = cs[i].unwrap();
+                assert_eq!(v[DATA_PROP_COST_BASE + i] as i32, c.required_level, "power={power} row={i}");
+                assert_eq!(v[DATA_PROP_CLUE_BASE + i] as i32, c.def.holder, "power={power} row={i}");
+                assert_eq!(v[DATA_PROP_LEVEL_BASE + i] as i32, c.level, "power={power} row={i}");
+            }
+        }
+        // power=0 时 costs 恰 [1,2,3]。
+        let v0 = container_data_values(Some(&st), 3, 10, 777, 0);
+        assert_eq!(&v0[DATA_PROP_COST_BASE..DATA_PROP_COST_BASE + 3], &[1, 2, 3]);
+    }
+
+    #[test]
+    fn container_data_present_even_when_unaffordable() {
+        // 等级/青金石不足时 costs/clue 仍照发（灰显由客户端按 cost 与
+        // lapis 槽自理）；服务端权威兜底是预览空，不在此裁剪。
+        let pick = PICKAXES[3].item_id;
+        let st = StackWithComponents {
+            item_id: pick,
+            count: 1,
+            potion: None,
+            components: Vec::new(),
+            removed: Vec::new(),
+        };
+        let broke = container_data_values(Some(&st), 0, 0, 777, 0);
+        let rich = container_data_values(Some(&st), 3, 10, 777, 0);
+        assert_eq!(&broke[DATA_PROP_COST_BASE..DATA_PROP_COST_BASE + 3], &[1, 2, 3]);
+        assert!(
+            broke[DATA_PROP_CLUE_BASE..DATA_PROP_CLUE_BASE + 3]
+                .iter()
+                .all(|c| *c >= 0),
+            "clues remain visible for hover even when unaffordable: {broke:?}"
+        );
+        // 10 属性恒定：种子属性不随输入/afford 变化（同 seed）。
+        assert_eq!(broke[DATA_PROP_SEED], rich[DATA_PROP_SEED]);
+        assert_eq!(CONTAINER_DATA_COUNT, 10);
     }
 
     // --- P113: protection ---
