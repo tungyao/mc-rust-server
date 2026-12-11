@@ -58,6 +58,12 @@ const dashboardTemplate = `
         <span class="muted">P110 渐变等级（仅服务端 state 展示，0x27 仍二值 snap）：</span>
         <code>{{ weatherLevelsText }}</code>
       </div>
+      <div class="row">
+        <span class="label">GET 状态</span>
+        <n-button size="tiny" @click="refreshTimeWeatherGet">刷新 /api/time + /api/weather</n-button>
+        <span class="muted">{{ timeWeatherGetMsg }}</span>
+      </div>
+      <pre class="kv">{{ timeWeatherGetText }}</pre>
     </n-card>
 
     <n-card size="small" title="存档运维（P54 A5）">
@@ -270,6 +276,34 @@ const dashboardTemplate = `
       </n-table>
     </n-card>
 
+    <n-card size="small" title="工具耐久 / 修理（P105）">
+      <n-alert type="info" :show-icon="false">
+        每次成功挖掘扣 1 点耐久（工具上限取自 26.3 客户端全量表），耗尽即消失；
+        挖速门槛以客户端方块硬度 + 项目档位速度系数估算，徒手/非工具仍走现行规则。
+      </n-alert>
+      <div class="row">
+        <span class="label">玩家</span>
+        <n-select v-model:value="toolUser" :options="userOptions" filterable clearable
+                  placeholder="选择在线玩家" size="small" style="width: 200px" />
+        <span class="label">背包槽</span>
+        <n-input-number v-model:value="repairSlot" :min="0" :max="45" size="small" style="width: 100px" />
+        <n-button type="primary" size="small" :disabled="!toolUser" @click="repairTool">修满耐久</n-button>
+        <span class="muted">{{ repairMsg }}</span>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>玩家</th><th>槽</th><th>物品</th><th>当前耐久</th><th>最大耐久</th></tr></thead>
+        <tbody>
+          <tr v-for="d in durabilityRows" :key="d.conn_id">
+            <td>{{ d.username }}</td><td>{{ d.slot }}</td>
+            <td>{{ d.item }} #{{ d.item_id }}</td>
+            <td>{{ d.damage }}</td><td>{{ d.max_damage }}</td>
+          </tr>
+          <tr v-if="!durabilityRows.length"><td colspan="5" class="muted">当前无手持可损耗工具的在线玩家</td></tr>
+        </tbody>
+      </n-table>
+      <template #footer><span class="muted">读 /api/tools.durability；修满走 POST /api/repair（落盘 + 全量背包单播），槽号为背包索引 0..45（快捷栏 36..45）。</span></template>
+    </n-card>
+
     <n-card size="small" title="配方浏览（P47，2×2 / 3×3 共用 283 条）">
       <div class="row">
         <span class="label">分类</span>
@@ -325,10 +359,289 @@ const dashboardTemplate = `
       <template #footer><span class="muted">敌对生物需 category=hostile；AI/攻击受 NetConfig 开关控制，库默认关、生产开。</span></template>
     </n-card>
 
-    <n-card size="small" title="广播">
-      <n-alert type="warning" :show-icon="false">
-        未实现：777 system_chat 包体无抓包真值，不猜字节（见计划 §6.4）。接口返回 501。
+    <n-card size="small" title="载具（P107）">
+      <div class="row">
+        <span class="label">开关</span>
+        <n-tag :type="vehicles?.enabled ? 'success' : 'default'" size="small" :bordered="false">
+          {{ vehicles?.enabled ? '已启用' : '未启用' }}
+        </n-tag>
+        <span class="label">计数</span><code>{{ vehicles?.count ?? 0 }}</code>
+        <span class="label">待落子</span><code>{{ vehicles?.pending ?? 0 }}</code>
+        <n-button size="tiny" @click="refreshVehicles">刷新</n-button>
+        <span class="muted">{{ vehicleMsg }}</span>
+      </div>
+      <div class="row">
+        <span class="label">类型</span>
+        <n-select v-model:value="vehicleType" :options="vehicleTypeOptions" size="small" style="width: 150px" />
+        <span class="label">指定坐标</span>
+        <n-select v-model:value="vehicleUsePos" :options="boolOptions" size="small" style="width: 90px" />
+        <span class="label">x/y/z</span>
+        <n-input-number v-model:value="vehicleX" size="small" style="width: 90px" />
+        <n-input-number v-model:value="vehicleY" size="small" style="width: 90px" />
+        <n-input-number v-model:value="vehicleZ" size="small" style="width: 90px" />
+        <n-button type="primary" size="small" :loading="vehicleBusy" @click="spawnVehicle">生成载具</n-button>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>id</th><th>类型</th><th>entity_type_id</th><th>位置</th><th>yaw</th><th>pitch</th><th>乘客 conn</th></tr></thead>
+        <tbody>
+          <tr v-for="v in vehicleRows" :key="v.id">
+            <td>{{ v.id }}</td><td>{{ v.type }}</td><td>{{ v.entity_type_id }}</td>
+            <td>{{ fmtPos(v.pos) }}</td><td>{{ fmtNum(v.yaw) }}</td><td>{{ fmtNum(v.pitch) }}</td>
+            <td>{{ v.passenger ?? '—' }}</td>
+          </tr>
+          <tr v-if="!vehicleRows.length"><td colspan="7" class="muted">当前无载具（生成只入队，ticker 落子后出现在这里）</td></tr>
+        </tbody>
+      </n-table>
+      <template #footer><span class="muted">GET /api/vehicles（5s 轮询）+ POST /api/vehicle-spawn {type, pos?}；boat 映射 oak_boat，缺省出生点旁；开关关时生成 400、列表 enabled=false。</span></template>
+    </n-card>
+
+    <n-card size="small" title="交易（P108 村民）">
+      <div class="row">
+        <span class="label">开关</span>
+        <n-tag :type="trades?.enabled ? 'success' : 'default'" size="small" :bordered="false">
+          {{ trades?.enabled ? '已启用' : '未启用' }}
+        </n-tag>
+        <span class="label">window</span><code>{{ trades?.window_id ?? '—' }}</code>
+        <span class="label">menu_type</span><code>{{ trades?.menu_type ?? '—' }}</code>
+        <n-button size="tiny" @click="refreshTrades">刷新</n-button>
+        <span class="muted">{{ tradeMsg }}</span>
+      </div>
+      <div class="row">
+        <span class="label">玩家（username）</span>
+        <n-select v-model:value="tradeUser" :options="usernameOptions" filterable clearable
+                  placeholder="选择在线玩家" size="small" style="width: 200px" />
+        <span class="label">村民</span>
+        <n-select v-model:value="tradeVillager" :options="villagerOptions" filterable clearable
+                  placeholder="选择村民 entity_id" size="small" style="width: 220px" />
+        <n-button type="primary" size="small" :disabled="!tradeUser || tradeVillager === null" @click="openTrade">开交易窗</n-button>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>村民 id</th><th>自定义名</th><th>报价 #</th><th>成本 A</th><th>成本 B</th><th>产出</th><th>uses/max</th><th>库存</th><th>缺货</th><th>villager_xp</th></tr></thead>
+        <tbody>
+          <tr v-for="r in tradeRows" :key="r.villager_id + '-' + r.index">
+            <td>{{ r.villager_id }}</td><td>{{ r.custom_name || '—' }}</td><td>{{ r.index }}</td>
+            <td>{{ fmtItemRef(r.cost_a) }}</td>
+            <td>{{ r.cost_b ? fmtItemRef(r.cost_b) : '—' }}</td>
+            <td>{{ fmtItemRef(r.output) }}</td>
+            <td>{{ r.uses }} / {{ r.max_uses }}</td><td>{{ r.stock }}</td>
+            <td>{{ r.out_of_stock ? '是' : '否' }}</td><td>{{ r.xp }}</td>
+          </tr>
+          <tr v-if="!tradeRows.length"><td colspan="10" class="muted">当前无村民（池内无 villager 实体时报价为空）</td></tr>
+        </tbody>
+      </n-table>
+      <template #footer><span class="muted">GET /api/trades（5s 轮询；无 ok 字段，enabled 在顶层）+ POST /api/trade-open {username, entity_id}（只入队开窗；需要在线 username，不是 UUID）。若下拉为空说明池内暂无村民。</span></template>
+    </n-card>
+
+    <n-card size="small" title="红石（P101，只读）">
+      <div class="row">
+        <span class="label">通电格</span><code>{{ redstone?.powered_count ?? 0 }}</code>
+        <span class="label">样本上限</span><code>{{ redstone?.sample_limit ?? 0 }}</code>
+        <n-button size="tiny" @click="refreshRedstone">刷新</n-button>
+        <span class="muted">{{ redstoneMsg }}</span>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>位置 pos</th><th>signal</th><th>block_id</th></tr></thead>
+        <tbody>
+          <tr v-for="(s, i) in redstoneRows" :key="i">
+            <td>{{ fmtPos(s.pos) }}</td><td>{{ s.signal }}</td><td>{{ s.block_id }}</td>
+          </tr>
+          <tr v-if="!redstoneRows.length"><td colspan="3" class="muted">当前无通电红石格样本</td></tr>
+        </tbody>
+      </n-table>
+      <template #footer><span class="muted">GET /api/redstone（5s 轮询，只读，无 POST）：powered_count + 按坐标序前 N 个样本。</span></template>
+    </n-card>
+
+    <n-card size="small" title="药水效果（P94）">
+      <div class="row">
+        <span class="label">玩家</span>
+        <n-select v-model:value="effectUser" :options="userOptions" filterable clearable
+                  placeholder="选择在线玩家" size="small" style="width: 200px" />
+        <span class="label">效果</span>
+        <n-input v-model:value="effectName" placeholder="minecraft:speed / speed / 数字 id" size="small" style="width: 200px" />
+        <span class="label">时长 tick</span>
+        <n-input-number v-model:value="effectDuration" :min="-1" :max="72000" size="small" style="width: 120px" />
+        <span class="label">等级 amplifier</span>
+        <n-input-number v-model:value="effectAmplifier" :min="0" :max="255" size="small" style="width: 110px" />
+        <n-button type="primary" size="small" :disabled="!effectUser" @click="applyEffect">施加</n-button>
+      </div>
+      <div class="row">
+        <span class="label">清除（留空清全部）</span>
+        <n-input v-model:value="effectClearName" placeholder="留空=全部" size="small" style="width: 200px" />
+        <n-button size="small" type="error" secondary :disabled="!effectUser" @click="clearEffect">清除效果</n-button>
+        <span class="muted">{{ effectMsg }}</span>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>玩家</th><th>效果</th><th>effect_id</th><th>amplifier</th><th>duration</th><th>剩余</th><th>flags</th></tr></thead>
+        <tbody>
+          <tr v-for="r in effectRows" :key="r.conn_id + '-' + r.effect_id">
+            <td>{{ r.username }}</td><td>{{ r.effect }}</td><td>{{ r.effect_id }}</td>
+            <td>{{ r.amplifier }}</td><td>{{ r.duration_ticks }}</td><td>{{ r.remaining_ticks }}</td><td>{{ r.flags }}</td>
+          </tr>
+          <tr v-if="!effectRows.length"><td colspan="7" class="muted">在线玩家当前无活跃药水效果</td></tr>
+        </tbody>
+      </n-table>
+      <template #footer><span class="muted">GET /api/effects（5s 轮询）+ POST /api/effect {uuid, effect, duration_ticks?, amplifier?} + POST /api/effect-clear {uuid, effect?}；时长缺省 3600、-1 为无限。</span></template>
+    </n-card>
+
+    <n-card size="small" title="广播 / 聊天日志（P78 / P97）">
+      <n-alert type="info" :show-icon="false">
+        SystemChat 全服广播：纯文本 ≤256 字符，overlay=true 为快捷栏；服务端默认 1000ms 节流，过快返回 429。
+        /api/say 与 /api/broadcast 共用同一 handler（别名）。
       </n-alert>
+      <div class="row">
+        <span class="label">文本</span>
+        <n-input v-model:value="sayText" placeholder="广播文本（≤256 字符）" clearable size="small" style="width: 320px" />
+        <span class="label">overlay</span>
+        <n-select v-model:value="sayOverlay" :options="boolOptions" size="small" style="width: 90px" />
+        <n-button type="primary" size="small" :disabled="!sayText" @click="sendSay('/api/say')">发送 /api/say</n-button>
+        <n-button size="small" :disabled="!sayText" @click="sendSay('/api/broadcast')">发送 /api/broadcast</n-button>
+        <span class="muted">{{ sayMsg }}</span>
+      </div>
+      <div class="row">
+        <span class="label">聊天日志</span>
+        <n-button size="tiny" @click="refreshChatlog">刷新</n-button>
+        <span class="muted">{{ chatlogMsg }}</span>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>ts_ms</th><th>发送者</th><th>来源</th><th>文本</th></tr></thead>
+        <tbody>
+          <tr v-for="(m, i) in chatlogRows" :key="i">
+            <td>{{ m.ts_ms }}</td><td>{{ m.sender }}</td><td>{{ m.source }}</td><td>{{ m.text }}</td>
+          </tr>
+          <tr v-if="!chatlogRows.length"><td colspan="4" class="muted">聊天日志为空</td></tr>
+        </tbody>
+      </n-table>
+      <template #footer><span class="muted">GET /api/chatlog（5s 轮询，老→新）；/api/say 成功后以 sender=server、source=say 入日志。</span></template>
+    </n-card>
+
+    <n-card size="small" title="Tab / 队伍（P85）">
+      <div class="row">
+        <span class="label">在线</span><code>{{ tabInfo?.online ?? online.length }}</code>
+        <n-button size="tiny" @click="loadTab">读取 /api/tab</n-button>
+        <span class="muted">{{ tabMsg }}</span>
+      </div>
+      <div class="row">
+        <span class="label">header</span>
+        <n-input v-model:value="tabHeader" placeholder="{online} 将替换为在线数" size="small" style="width: 280px" />
+        <span class="label">footer</span>
+        <n-input v-model:value="tabFooter" placeholder="{online} 将替换为在线数" size="small" style="width: 280px" />
+        <n-button type="primary" size="small" @click="saveTab">保存并重发</n-button>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>队伍</th><th>显示名</th><th>前缀</th><th>后缀</th><th>不可见名牌</th><th>碰撞</th><th>颜色</th><th>flags</th><th>成员</th></tr></thead>
+        <tbody>
+          <tr v-for="t in teamRows" :key="t.name">
+            <td>{{ t.name }}</td><td>{{ t.display_name }}</td><td>{{ t.prefix || '—' }}</td><td>{{ t.suffix || '—' }}</td>
+            <td>{{ t.nametag_visibility }}</td><td>{{ t.collision_rule }}</td><td>{{ t.color ?? '—' }}</td>
+            <td>{{ t.friendly_flags }}</td><td>{{ (t.members || []).join(', ') || '—' }}</td>
+          </tr>
+          <tr v-if="!teamRows.length"><td colspan="9" class="muted">暂无队伍快照</td></tr>
+        </tbody>
+      </n-table>
+      <div class="row">
+        <span class="label">新队伍</span>
+        <n-input v-model:value="teamName" placeholder="name（1..16）" size="small" style="width: 130px" />
+        <n-input v-model:value="teamDisplay" placeholder="display_name（留空用队名）" size="small" style="width: 170px" />
+        <n-input v-model:value="teamPrefix" placeholder="prefix" size="small" style="width: 110px" />
+        <n-input v-model:value="teamSuffix" placeholder="suffix" size="small" style="width: 110px" />
+        <n-input v-model:value="teamMembersText" placeholder="初始成员逗号分隔（可空）" size="small" style="width: 200px" />
+        <n-button size="small" type="primary" :disabled="!teamName" @click="createTeam">建队</n-button>
+        <n-button size="tiny" @click="refreshTeams">刷新队伍</n-button>
+      </div>
+      <div class="row">
+        <span class="label">成员增减</span>
+        <n-select v-model:value="teamMemberTeam" :options="teamOptions" filterable clearable placeholder="选择队伍" size="small" style="width: 160px" />
+        <n-input v-model:value="teamMemberPlayer" placeholder="玩家名" size="small" style="width: 150px" />
+        <n-select v-model:value="teamMemberAction" :options="teamActionOptions" size="small" style="width: 110px" />
+        <n-button size="small" :disabled="!teamMemberTeam || !teamMemberPlayer" @click="changeTeamMember">应用</n-button>
+        <span class="muted">{{ teamMsg }}</span>
+      </div>
+      <template #footer><span class="muted">GET|POST /api/tab、GET|POST /api/teams（可见性/碰撞缺省 always、color 缺省省略）、POST /api/teams/members {team, player, action=add|remove}。</span></template>
+    </n-card>
+
+    <n-card size="small" title="记分板（P86）">
+      <div class="row">
+        <span class="label">榜数</span><code>{{ scoreboard?.count ?? 0 }}</code>
+        <n-button size="tiny" @click="refreshScoreboard">刷新</n-button>
+        <span class="muted">{{ scoreboardMsg }}</span>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>榜 name</th><th>显示名</th><th>render_type</th><th>分数 player=value</th></tr></thead>
+        <tbody>
+          <tr v-for="o in objectiveRows" :key="o.name">
+            <td>{{ o.name }}</td><td>{{ o.display_name }}</td><td>{{ o.render_type }}</td>
+            <td>{{ fmtScores(o.scores) }}</td>
+          </tr>
+          <tr v-if="!objectiveRows.length"><td colspan="4" class="muted">暂无记分板榜</td></tr>
+        </tbody>
+      </n-table>
+      <div class="row">
+        <span class="label">槽位 displays</span>
+        <code v-for="d in displayRows" :key="d.slot" style="margin-right:8px">{{ d.slot }}: {{ d.objective || '（空）' }}</code>
+        <span v-if="!displayRows.length" class="muted">无</span>
+      </div>
+      <div class="row">
+        <span class="label">新榜</span>
+        <n-input v-model:value="sbName" placeholder="name（1..16）" size="small" style="width: 130px" />
+        <n-input v-model:value="sbDisplay" placeholder="display_name（留空用 name）" size="small" style="width: 180px" />
+        <n-select v-model:value="sbRender" :options="renderOptions" size="small" style="width: 120px" />
+        <n-button size="small" type="primary" :disabled="!sbName" @click="createObjective">建榜</n-button>
+        <span class="label">删榜</span>
+        <n-input v-model:value="sbRemoveName" placeholder="name" size="small" style="width: 130px" />
+        <n-button size="small" type="error" secondary :disabled="!sbRemoveName" @click="removeObjective">删榜</n-button>
+      </div>
+      <div class="row">
+        <span class="label">设槽</span>
+        <n-input-number v-model:value="sbSlot" :min="0" :max="18" size="small" style="width: 90px" />
+        <n-input v-model:value="sbDisplayObjective" placeholder="objective（留空清槽）" size="small" style="width: 180px" />
+        <n-button size="small" @click="setDisplay">设槽</n-button>
+        <span class="label">分数</span>
+        <n-input v-model:value="sbScoreObjective" placeholder="objective" size="small" style="width: 130px" />
+        <n-input v-model:value="sbScorePlayer" placeholder="player" size="small" style="width: 130px" />
+        <n-input-number v-model:value="sbScoreValue" size="small" style="width: 110px" />
+        <n-button size="small" type="primary" @click="setScore">设分</n-button>
+      </div>
+      <template #footer><span class="muted">GET /api/scoreboard + POST /api/scoreboard/objectives、/api/scoreboard/objectives/remove、/api/scoreboard/display、/api/scoreboard/scores；删分见下方 P110 卡（/api/scoreboard/scores/reset）。</span></template>
+    </n-card>
+
+    <n-card size="small" title="音效 / 粒子（P88）">
+      <div class="row">
+        <span class="label">音效名</span>
+        <n-input v-model:value="soundName" placeholder="minecraft:entity.player.levelup 或数字 id" size="small" style="width: 280px" />
+        <span class="label">category</span>
+        <n-input-number v-model:value="soundCategory" :min="0" :max="10" size="small" style="width: 90px" />
+        <span class="label">volume</span>
+        <n-input-number v-model:value="soundVolume" :min="0" :step="0.1" size="small" style="width: 90px" />
+        <span class="label">pitch</span>
+        <n-input-number v-model:value="soundPitch" :min="0" :step="0.1" size="small" style="width: 90px" />
+      </div>
+      <div class="row">
+        <span class="label">音效坐标 x/y/z</span>
+        <n-input-number v-model:value="soundX" size="small" style="width: 90px" />
+        <n-input-number v-model:value="soundY" size="small" style="width: 90px" />
+        <n-input-number v-model:value="soundZ" size="small" style="width: 90px" />
+        <n-button size="small" type="primary" :disabled="!soundName" @click="playSound">播放音效</n-button>
+        <span class="muted">{{ soundMsg }}</span>
+      </div>
+      <div class="row">
+        <span class="label">粒子 id</span>
+        <n-input-number v-model:value="particleId" :min="0" size="small" style="width: 110px" />
+        <span class="label">坐标 x/y/z</span>
+        <n-input-number v-model:value="particleX" size="small" style="width: 90px" />
+        <n-input-number v-model:value="particleY" size="small" style="width: 90px" />
+        <n-input-number v-model:value="particleZ" size="small" style="width: 90px" />
+        <span class="label">count</span>
+        <n-input-number v-model:value="particleCount" :min="1" :max="1000" size="small" style="width: 90px" />
+      </div>
+      <div class="row">
+        <span class="label">可选 blockstate/color/scale</span>
+        <n-input-number v-model:value="particleBlockstate" :min="0" clearable placeholder="blockstate" size="small" style="width: 120px" />
+        <n-input-number v-model:value="particleColor" clearable placeholder="color" size="small" style="width: 130px" />
+        <n-input-number v-model:value="particleScale" :step="0.1" clearable placeholder="scale" size="small" style="width: 110px" />
+        <n-button size="small" type="primary" @click="playParticles">发粒子</n-button>
+        <span class="muted">{{ particleMsg }}</span>
+      </div>
+      <template #footer><span class="muted">POST /api/effects/sound {sound, category?, x, y, z, volume?, pitch?} 与 POST /api/effects/particles {particle, x, y, z, count?, blockstate?, color?, scale?}，按方块视距扇出；爆炸在下方 P110 卡。</span></template>
     </n-card>
 
     <n-card size="small" title="P110 包级残留（删分 / 爆炸）">
@@ -396,6 +709,9 @@ export const Dashboard = {
         label: p.uuid ? `${p.username} · ${shortUuid(p)}` : p.username,
         value: playerId(p),
       })));
+    // P108 trade-open 只收 username（不是 uuid），单独一份用户名选项。
+    const usernameOptions = computed(() =>
+      online.value.map(p => ({ label: p.username, value: p.username })));
     const categoryOptions = computed(() => {
       const cats = [...new Set(catalog.value.map(i => i.category))].sort();
       return [{ label: '全部', value: '' }, ...cats.map(c => ({ label: c, value: c }))];
@@ -450,6 +766,10 @@ export const Dashboard = {
     const toolUser = ref(null);
     const toolEnchant = ref('none');
     const toolMsg = ref('');
+    // P105（从内嵌旧包移植）：/api/tools.durability 快照 + POST /api/repair 修满。
+    const durabilityRows = ref([]);
+    const repairSlot = ref(36);
+    const repairMsg = ref('');
     // P106：真附魔组件（/api/enchant）——与连接级调试开关分开。
     const realEnchantOptions = [
       { label: '时运', value: 'fortune' },
@@ -526,7 +846,10 @@ export const Dashboard = {
       ({ label: `${t.tier} · ${t.name}`, value: t.tier })));
     const toolOptions = computed(() => (toolCatalog.value?.tools || [])
       .filter(t => toolTier.value === null || t.tier === toolTier.value)
-      .map(t => ({ label: `${t.name} (tier ${t.tier}, #${t.item_id})`, value: t.item })));
+      .map(t => ({
+        label: `${t.name} (tier ${t.tier}, #${t.item_id}, max_damage ${t.max_damage ?? '—'})`,
+        value: t.item,
+      })));
     const toolBlocks = computed(() => toolCatalog.value?.blocks || []);
     const recipeCatOptions = computed(() => {
       const cats = [...new Set(recipes.value.map(r => r.category))].sort();
@@ -584,12 +907,26 @@ export const Dashboard = {
     async function loadTools() {
       try {
         toolCatalog.value = await jget('/api/tools');
+        durabilityRows.value = toolCatalog.value?.durability || [];
         if (toolCatalog.value?.ok && !selectedTool.value) {
           selectedTool.value = toolCatalog.value.tools[0]?.item || null;
         }
       } catch (e) {
         toolMsg.value = 'tools load failed: ' + e;
       }
+    }
+    async function repairTool() {
+      if (!toolUser.value) { message.warning('请选择在线玩家'); return; }
+      try {
+        const r = await jpost('/api/repair', { uuid: toolUser.value, slot: Number(repairSlot.value) });
+        repairMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('耐久已修满');
+        else message.error('修理失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        repairMsg.value = 'repair failed: ' + e;
+        message.error(repairMsg.value);
+      }
+      await loadTools();
     }
     async function loadRecipes() {
       try {
@@ -906,27 +1243,483 @@ export const Dashboard = {
       }
     }
 
+    // ---- P111 后台收口：以下卡片字段均逐个对 handler 的 JSON 返回结构（不编造） ----
+
+    // GET /api/time + GET /api/weather（只读展示；POST 已在上方时间/天气卡）
+    const timeGet = ref(null);
+    const weatherGet = ref(null);
+    const timeWeatherGetMsg = ref('');
+    const timeWeatherGetText = computed(() => JSON.stringify(
+      { time: timeGet.value, weather: weatherGet.value }, null, 2));
+    async function refreshTimeWeatherGet() {
+      try {
+        timeGet.value = await jget('/api/time');
+        weatherGet.value = await jget('/api/weather');
+        timeWeatherGetMsg.value = '';
+      } catch (e) {
+        timeWeatherGetMsg.value = 'fetch failed: ' + e;
+      }
+    }
+
+    // P107 载具：GET /api/vehicles {ok,enabled,count,pending,vehicles[{id,type,entity_type_id,pos,yaw,pitch,passenger}]}
+    // POST /api/vehicle-spawn {type,pos?} -> {ok,queued,type,entity_type_id,anchor}
+    const vehicles = ref(null);
+    const vehicleRows = computed(() => vehicles.value?.vehicles || []);
+    const vehicleType = ref('boat');
+    const vehicleTypeOptions = [
+      { label: 'boat（oak_boat）', value: 'boat' },
+      { label: 'oak_boat', value: 'oak_boat' },
+      { label: 'minecart 矿车', value: 'minecart' },
+    ];
+    const vehicleUsePos = ref(false);
+    const vehicleX = ref(0);
+    const vehicleY = ref(64);
+    const vehicleZ = ref(0);
+    const vehicleMsg = ref('');
+    const vehicleBusy = ref(false);
+    async function refreshVehicles() {
+      try {
+        vehicles.value = await jget('/api/vehicles');
+      } catch (e) {
+        vehicleMsg.value = 'fetch failed: ' + e;
+      }
+    }
+    async function spawnVehicle() {
+      vehicleBusy.value = true;
+      try {
+        const body = { type: vehicleType.value };
+        if (vehicleUsePos.value) {
+          body.pos = [Number(vehicleX.value), Number(vehicleY.value), Number(vehicleZ.value)];
+        }
+        const r = await jpost('/api/vehicle-spawn', body);
+        vehicleMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('载具已入队，等待 ticker 落子');
+        else message.error('生成失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        vehicleMsg.value = 'fetch failed: ' + e;
+        message.error(vehicleMsg.value);
+      } finally {
+        vehicleBusy.value = false;
+        await refreshVehicles();
+      }
+    }
+
+    // P108 交易：GET /api/trades {enabled,window_id,menu_type,villagers[{id,entity_type_id,pos,custom_name,offers[...]}]}（无 ok）
+    // POST /api/trade-open {username,entity_id} -> {ok,queued,username,entity_id,conn_id}
+    const trades = ref(null);
+    const tradeMsg = ref('');
+    const tradeUser = ref(null);
+    const tradeVillager = ref(null);
+    const villagerOptions = computed(() => (trades.value?.villagers || []).map(v => ({
+      label: `${v.custom_name || 'villager'} #${v.id}`,
+      value: v.id,
+    })));
+    const tradeRows = computed(() => (trades.value?.villagers || []).flatMap(v =>
+      (v.offers || []).map(o => ({ ...o, villager_id: v.id, custom_name: v.custom_name }))));
+    function fmtItemRef(refObj) {
+      if (!refObj) return '—';
+      const hit = catalog.value.find(it => String(it.id) === String(refObj.item_id));
+      const name = hit ? hit.name : `#${refObj.item_id}`;
+      return `${name} ×${refObj.count}`;
+    }
+    async function refreshTrades() {
+      try {
+        trades.value = await jget('/api/trades');
+      } catch (e) {
+        tradeMsg.value = 'fetch failed: ' + e;
+      }
+    }
+    async function openTrade() {
+      if (!tradeUser.value || tradeVillager.value === null) {
+        message.warning('请选择在线玩家与村民');
+        return;
+      }
+      try {
+        const r = await jpost('/api/trade-open', {
+          username: tradeUser.value, entity_id: Number(tradeVillager.value),
+        });
+        tradeMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('交易窗已入队');
+        else message.error('开窗失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        tradeMsg.value = 'fetch failed: ' + e;
+        message.error(tradeMsg.value);
+      }
+      await refreshTrades();
+    }
+
+    // P101 红石：GET /api/redstone {ok,powered_count,sample_limit,samples[{pos,signal,block_id}]}（只读）
+    const redstone = ref(null);
+    const redstoneRows = computed(() => redstone.value?.samples || []);
+    const redstoneMsg = ref('');
+    async function refreshRedstone() {
+      try {
+        redstone.value = await jget('/api/redstone');
+      } catch (e) {
+        redstoneMsg.value = 'fetch failed: ' + e;
+      }
+    }
+
+    // P94 药水效果：GET /api/effects {ok,online[{conn_id,username,uuid,effects[{effect_id,effect,amplifier,duration_ticks,remaining_ticks,flags}]}],count}
+    // POST /api/effect {uuid,effect,duration_ticks?,amplifier?} / POST /api/effect-clear {uuid,effect?}
+    const effectsData = ref(null);
+    const effectRows = computed(() => (effectsData.value?.online || []).flatMap(p =>
+      (p.effects || []).map(e => ({ ...e, conn_id: p.conn_id, username: p.username }))));
+    const effectUser = ref(null);
+    const effectName = ref('minecraft:speed');
+    const effectDuration = ref(3600);
+    const effectAmplifier = ref(0);
+    const effectClearName = ref('');
+    const effectMsg = ref('');
+    async function refreshEffects() {
+      try {
+        effectsData.value = await jget('/api/effects');
+      } catch (e) {
+        effectMsg.value = 'fetch failed: ' + e;
+      }
+    }
+    async function applyEffect() {
+      if (!effectUser.value) { message.warning('请选择在线玩家'); return; }
+      try {
+        const r = await jpost('/api/effect', {
+          uuid: effectUser.value,
+          effect: effectName.value,
+          duration_ticks: Number(effectDuration.value),
+          amplifier: Number(effectAmplifier.value),
+        });
+        effectMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('效果已施加');
+        else message.error('施加失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        effectMsg.value = 'fetch failed: ' + e;
+        message.error(effectMsg.value);
+      }
+      await refreshEffects();
+    }
+    async function clearEffect() {
+      if (!effectUser.value) { message.warning('请选择在线玩家'); return; }
+      try {
+        const body = { uuid: effectUser.value };
+        if (effectClearName.value.trim()) body.effect = effectClearName.value.trim();
+        const r = await jpost('/api/effect-clear', body);
+        effectMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('效果已清除');
+        else message.error('清除失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        effectMsg.value = 'fetch failed: ' + e;
+        message.error(effectMsg.value);
+      }
+      await refreshEffects();
+    }
+
+    // P78 广播 + P97 聊天日志：POST /api/say 与 /api/broadcast（同 handler）{text,overlay?} -> {ok,sent,text,overlay}
+    // GET /api/chatlog {ok,messages[{ts_ms,sender,text,source}]}
+    const sayText = ref('');
+    const sayOverlay = ref(false);
+    const sayMsg = ref('');
+    const chatlog = ref(null);
+    const chatlogRows = computed(() => chatlog.value?.messages || []);
+    const chatlogMsg = ref('');
+    async function refreshChatlog() {
+      try {
+        chatlog.value = await jget('/api/chatlog');
+      } catch (e) {
+        chatlogMsg.value = 'fetch failed: ' + e;
+      }
+    }
+    async function sendSay(path) {
+      if (!sayText.value.trim()) { message.warning('请输入广播文本'); return; }
+      try {
+        const r = await jpost(path, { text: sayText.value, overlay: !!sayOverlay.value });
+        sayMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('广播已发送');
+        else message.error('发送失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        sayMsg.value = 'fetch failed: ' + e;
+        message.error(sayMsg.value);
+      }
+      await refreshChatlog();
+    }
+
+    // P85 Tab/队伍：GET /api/tab {ok,header,footer,online}、POST /api/tab {header?,footer?}
+    // GET /api/teams {ok,count,teams[{name,display_name,prefix,suffix,nametag_visibility,collision_rule,color,friendly_flags,members}]}
+    // POST /api/teams {name,display_name?,prefix?,suffix?,nametag_visibility?,collision_rule?,color?,friendly_flags?,members?}
+    // POST /api/teams/members {team,player,action} -> {ok,team,player,action,added|removed,sent}
+    const tabInfo = ref(null);
+    const tabHeader = ref('');
+    const tabFooter = ref('');
+    const tabMsg = ref('');
+    const teamsData = ref(null);
+    const teamRows = computed(() => teamsData.value?.teams || []);
+    const teamOptions = computed(() => teamRows.value.map(t => ({ label: t.name, value: t.name })));
+    const teamName = ref('');
+    const teamDisplay = ref('');
+    const teamPrefix = ref('');
+    const teamSuffix = ref('');
+    const teamMembersText = ref('');
+    const teamMemberTeam = ref(null);
+    const teamMemberPlayer = ref('');
+    const teamMemberAction = ref('add');
+    const teamActionOptions = [
+      { label: '加入 add', value: 'add' },
+      { label: '移出 remove', value: 'remove' },
+    ];
+    const teamMsg = ref('');
+    async function loadTab() {
+      try {
+        tabInfo.value = await jget('/api/tab');
+        if (tabInfo.value && tabInfo.value.ok) {
+          tabHeader.value = tabInfo.value.header || '';
+          tabFooter.value = tabInfo.value.footer || '';
+        }
+      } catch (e) {
+        tabMsg.value = 'fetch failed: ' + e;
+      }
+    }
+    async function saveTab() {
+      try {
+        const r = await jpost('/api/tab', { header: tabHeader.value, footer: tabFooter.value });
+        tabMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('Tab 文案已保存并重发');
+        else message.error('保存失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        tabMsg.value = 'fetch failed: ' + e;
+        message.error(tabMsg.value);
+      }
+      await loadTab();
+    }
+    async function refreshTeams() {
+      try {
+        teamsData.value = await jget('/api/teams');
+      } catch (e) {
+        teamMsg.value = 'fetch failed: ' + e;
+      }
+    }
+    async function createTeam() {
+      if (!teamName.value.trim()) { message.warning('请填写队伍名'); return; }
+      try {
+        const body = { name: teamName.value.trim() };
+        if (teamDisplay.value.trim()) body.display_name = teamDisplay.value.trim();
+        if (teamPrefix.value) body.prefix = teamPrefix.value;
+        if (teamSuffix.value) body.suffix = teamSuffix.value;
+        const members = teamMembersText.value.split(',').map(s => s.trim()).filter(Boolean);
+        if (members.length) body.members = members;
+        const r = await jpost('/api/teams', body);
+        teamMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('队伍已创建');
+        else message.error('建队失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        teamMsg.value = 'fetch failed: ' + e;
+        message.error(teamMsg.value);
+      }
+      await refreshTeams();
+    }
+    async function changeTeamMember() {
+      if (!teamMemberTeam.value || !teamMemberPlayer.value.trim()) {
+        message.warning('请选择队伍并填写玩家名');
+        return;
+      }
+      try {
+        const r = await jpost('/api/teams/members', {
+          team: teamMemberTeam.value,
+          player: teamMemberPlayer.value.trim(),
+          action: teamMemberAction.value,
+        });
+        teamMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('队伍成员已更新');
+        else message.error('更新失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        teamMsg.value = 'fetch failed: ' + e;
+        message.error(teamMsg.value);
+      }
+      await refreshTeams();
+    }
+
+    // P86 记分板：GET /api/scoreboard {ok,count,objectives[{name,display_name,render_type,scores[{player,value}]}],displays[{slot,objective}]}
+    // POST objectives/objectives-remove/display/scores（reset 已在 P110 卡）
+    const scoreboard = ref(null);
+    const objectiveRows = computed(() => scoreboard.value?.objectives || []);
+    const displayRows = computed(() => scoreboard.value?.displays || []);
+    const sbName = ref('');
+    const sbDisplay = ref('');
+    const sbRender = ref(0);
+    const renderOptions = [
+      { label: '整数 0', value: 0 },
+      { label: '红心 1', value: 1 },
+    ];
+    const sbRemoveName = ref('');
+    const sbSlot = ref(1);
+    const sbDisplayObjective = ref('');
+    const sbScoreObjective = ref('');
+    const sbScorePlayer = ref('');
+    const sbScoreValue = ref(0);
+    const scoreboardMsg = ref('');
+    function fmtScores(scores) {
+      const list = scores || [];
+      return list.length ? list.map(s => `${s.player}=${s.value}`).join(', ') : '—';
+    }
+    async function refreshScoreboard() {
+      try {
+        scoreboard.value = await jget('/api/scoreboard');
+      } catch (e) {
+        scoreboardMsg.value = 'fetch failed: ' + e;
+      }
+    }
+    async function createObjective() {
+      if (!sbName.value.trim()) { message.warning('请填写榜名'); return; }
+      try {
+        const body = { name: sbName.value.trim(), render_type: Number(sbRender.value) };
+        if (sbDisplay.value.trim()) body.display_name = sbDisplay.value.trim();
+        const r = await jpost('/api/scoreboard/objectives', body);
+        scoreboardMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('记分板已创建');
+        else message.error('建榜失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        scoreboardMsg.value = 'fetch failed: ' + e;
+        message.error(scoreboardMsg.value);
+      }
+      await refreshScoreboard();
+    }
+    async function removeObjective() {
+      if (!sbRemoveName.value.trim()) { message.warning('请填写要删除的榜名'); return; }
+      try {
+        const r = await jpost('/api/scoreboard/objectives/remove', { name: sbRemoveName.value.trim() });
+        scoreboardMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('记分板已删除');
+        else message.error('删榜失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        scoreboardMsg.value = 'fetch failed: ' + e;
+        message.error(scoreboardMsg.value);
+      }
+      await refreshScoreboard();
+    }
+    async function setDisplay() {
+      try {
+        const r = await jpost('/api/scoreboard/display', {
+          slot: Number(sbSlot.value), objective: sbDisplayObjective.value,
+        });
+        scoreboardMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('槽位已设置');
+        else message.error('设槽失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        scoreboardMsg.value = 'fetch failed: ' + e;
+        message.error(scoreboardMsg.value);
+      }
+      await refreshScoreboard();
+    }
+    async function setScore() {
+      if (!sbScoreObjective.value.trim() || !sbScorePlayer.value.trim()) {
+        message.warning('请填写榜名与玩家名');
+        return;
+      }
+      try {
+        const r = await jpost('/api/scoreboard/scores', {
+          objective: sbScoreObjective.value.trim(),
+          player: sbScorePlayer.value.trim(),
+          value: Number(sbScoreValue.value),
+        });
+        scoreboardMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('分数已设置');
+        else message.error('设分失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        scoreboardMsg.value = 'fetch failed: ' + e;
+        message.error(scoreboardMsg.value);
+      }
+      await refreshScoreboard();
+    }
+
+    // P88 音效/粒子：POST /api/effects/sound {sound,category?,x,y,z,volume?,pitch?} -> {ok,sent}
+    // POST /api/effects/particles {particle,x,y,z,count?,blockstate?,color?,scale?} -> {ok,sent}
+    const soundName = ref('minecraft:entity.player.levelup');
+    const soundCategory = ref(7);
+    const soundVolume = ref(1);
+    const soundPitch = ref(1);
+    const soundX = ref(0);
+    const soundY = ref(64);
+    const soundZ = ref(0);
+    const soundMsg = ref('');
+    const particleId = ref(21);
+    const particleX = ref(0);
+    const particleY = ref(64);
+    const particleZ = ref(0);
+    const particleCount = ref(10);
+    const particleBlockstate = ref(null);
+    const particleColor = ref(null);
+    const particleScale = ref(null);
+    const particleMsg = ref('');
+    async function playSound() {
+      if (!soundName.value.trim()) { message.warning('请填写音效名'); return; }
+      try {
+        const r = await jpost('/api/effects/sound', {
+          sound: soundName.value.trim(),
+          category: Number(soundCategory.value),
+          x: Number(soundX.value), y: Number(soundY.value), z: Number(soundZ.value),
+          volume: Number(soundVolume.value), pitch: Number(soundPitch.value),
+        });
+        soundMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('音效已发送');
+        else message.error('发送失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        soundMsg.value = 'fetch failed: ' + e;
+        message.error(soundMsg.value);
+      }
+    }
+    async function playParticles() {
+      try {
+        const body = {
+          particle: Number(particleId.value),
+          x: Number(particleX.value), y: Number(particleY.value), z: Number(particleZ.value),
+          count: Number(particleCount.value),
+        };
+        if (particleBlockstate.value !== null && particleBlockstate.value !== undefined) {
+          body.blockstate = Number(particleBlockstate.value);
+        }
+        if (particleColor.value !== null && particleColor.value !== undefined) {
+          body.color = Number(particleColor.value);
+        }
+        if (particleScale.value !== null && particleScale.value !== undefined) {
+          body.scale = Number(particleScale.value);
+        }
+        const r = await jpost('/api/effects/particles', body);
+        particleMsg.value = 'HTTP ' + r.status + ' ' + JSON.stringify(r.body);
+        if (r.status === 200 && r.body.ok) message.success('粒子已发送');
+        else message.error('发送失败：' + JSON.stringify(r.body));
+      } catch (e) {
+        particleMsg.value = 'fetch failed: ' + e;
+        message.error(particleMsg.value);
+      }
+    }
+
     const timers = [];
     onMounted(async () => {
       await Promise.all([
         loadItems(), refreshWorld(), refreshOnline(),
         loadTools(), loadRecipes(), loadCraft9(), refreshMobs(),
+        refreshVehicles(), refreshTrades(), refreshRedstone(), refreshEffects(),
+        refreshChatlog(), loadTab(), refreshTeams(), refreshScoreboard(),
+        refreshTimeWeatherGet(),
       ]);
       timers.push(setInterval(refreshWorld, 5000));
       timers.push(setInterval(refreshOnline, 2000));
       timers.push(setInterval(loadCraft9, 2000));
       timers.push(setInterval(refreshMobs, 2000));
+      timers.push(setInterval(refreshVehicles, 5000));
+      timers.push(setInterval(refreshTrades, 5000));
+      timers.push(setInterval(refreshRedstone, 5000));
+      timers.push(setInterval(refreshEffects, 5000));
+      timers.push(setInterval(refreshChatlog, 5000));
     });
     onBeforeUnmount(() => timers.forEach(clearInterval));
 
     return {
       world, worldText, online, saving, saveMsg, fmtPos, fmtNum, fmtSurvival, shortUuid, kick, saveNow,
-      userOptions, giveUser, giveCount, giveCat, giveQuery, categoryOptions,
+      userOptions, usernameOptions, giveUser, giveCount, giveCat, giveQuery, categoryOptions,
       selectedItem, filteredItems, visibleItems, giveHint, giveMsg, giveItem,
       invUser, invCat, invQuery, invSlots, invEmptySlots, invHint, showInv,
       gamemodeOptions, modeBusy, setMode,
       toolTier, tierOptions, selectedTool, toolOptions, toolUser, toolEnchant,
       enchantOptions, toolMsg, toolBlocks, giveTool, applyToolEnchant,
+      durabilityRows, repairSlot, repairMsg, repairTool,
       realEnchantOptions, realEnchantUser, realEnchantSlot, realEnchantKind,
       realEnchantLevel, realEnchantMsg, applyRealEnchant,
       recipeCat, recipeCatOptions, recipeQuery, recipes, filteredRecipes,
@@ -943,6 +1736,26 @@ export const Dashboard = {
       statUser, statFrom, statTo, statRows, statMsg, loadStats,
       mobs, mobText, mobType, mobTypeOptions, mobCategory, mobCategoryOptions,
       mobNear, mobMsg, mobBusy, spawnMob, killAllMobs,
+      timeGet, weatherGet, timeWeatherGetMsg, timeWeatherGetText, refreshTimeWeatherGet,
+      vehicles, vehicleRows, vehicleType, vehicleTypeOptions, vehicleUsePos,
+      vehicleX, vehicleY, vehicleZ, vehicleMsg, vehicleBusy, refreshVehicles, spawnVehicle,
+      trades, tradeMsg, tradeUser, tradeVillager, villagerOptions, tradeRows, fmtItemRef,
+      refreshTrades, openTrade,
+      redstone, redstoneRows, redstoneMsg, refreshRedstone,
+      effectsData, effectRows, effectUser, effectName, effectDuration, effectAmplifier,
+      effectClearName, effectMsg, refreshEffects, applyEffect, clearEffect,
+      sayText, sayOverlay, sayMsg, sendSay,
+      chatlog, chatlogRows, chatlogMsg, refreshChatlog,
+      tabInfo, tabHeader, tabFooter, tabMsg, loadTab, saveTab,
+      teamsData, teamRows, teamOptions, teamName, teamDisplay, teamPrefix, teamSuffix,
+      teamMembersText, teamMemberTeam, teamMemberPlayer, teamMemberAction, teamActionOptions,
+      teamMsg, refreshTeams, createTeam, changeTeamMember,
+      scoreboard, objectiveRows, displayRows, sbName, sbDisplay, sbRender, renderOptions,
+      sbRemoveName, sbSlot, sbDisplayObjective, sbScoreObjective, sbScorePlayer, sbScoreValue,
+      scoreboardMsg, fmtScores, refreshScoreboard, createObjective, removeObjective, setDisplay, setScore,
+      soundName, soundCategory, soundVolume, soundPitch, soundX, soundY, soundZ, soundMsg, playSound,
+      particleId, particleX, particleY, particleZ, particleCount,
+      particleBlockstate, particleColor, particleScale, particleMsg, playParticles,
     };
   },
 };
