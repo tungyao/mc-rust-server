@@ -66,6 +66,17 @@ pub const PLAYER_ACTION_DROP_ALL_ITEMS: i32 = 4;
 /// Player Action Status：扔 1 个手持（26.3 `DROP_ITEM` ordinal 5；
 /// 原版 Q 发这个；空手时只 ack，不落子不断线）。
 pub const PLAYER_ACTION_DROP_ITEM: i32 = 5;
+/// Player Action Status：松开右键/释放使用中物品（26.3 `RELEASE_USE_ITEM`
+/// ordinal **6**；P117 双源确认：Pumpkin `player_action.rs` 明示「26.3 在
+/// action 1 插入 CHANGE_DESTROY_DIRECTION、其后全部 +1，内部旧编号
+/// ReleaseItemInUse=5 经 `status_from_version` 映射为 26.3 线上 6」，
+/// 与 vanilla 26.3 反编译枚举声明序（START/CHANGE/ABORT/STOP/DROP_ALL/
+/// DROP_ITEM/**RELEASE_USE_ITEM**/SWAP/STAB，`readEnum` 按 ordinal 编码）
+/// 及 mineflayer pc26.3「javap 26.3 server jar」对照表（release ≤26.2=5、
+/// 26.3=6）三方一致。minecraft.wiki 协议表仍标 5 是未纳入 CHANGE 的旧表
+/// （其 1..=4 亦与本仓 jar 口径不符），不作 26.3 真值。松开右键时客户端
+/// 发此包（位置 0/0/0、face -Y、sequence 恒 0），vanilla 服务端不回 Ack。
+pub const PLAYER_ACTION_RELEASE_USE_ITEM: i32 = 6;
 
 /// 方块坐标 pack：26 位 x + 26 位 z + 12 位 y（见 wiki Data types/Position）。
 /// `((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)`。
@@ -728,6 +739,8 @@ mod tests {
         // Q 扔物同包：DROP_ALL_ITEMS=4（Ctrl+Q 整组）、DROP_ITEM=5（Q 单个），见 P19。
         assert_eq!(PLAYER_ACTION_DROP_ALL_ITEMS, 4);
         assert_eq!(PLAYER_ACTION_DROP_ITEM, 5);
+        // P117：RELEASE_USE_ITEM=6（Pumpkin 26.3 移位映射 + vanilla 枚举序双源，见常量注）。
+        assert_eq!(PLAYER_ACTION_RELEASE_USE_ITEM, 6);
     }
 
     #[test]

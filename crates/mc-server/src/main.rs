@@ -207,6 +207,9 @@ fn main() {
         // P94：生产入口开启药水效果（喝药 UpdateMobEffect + 到期 RemoveMobEffect；
         // 后台 /api/effect 手动施加；旧 e2e 默认关闭）。
         .with_potion_effects(true)
+        // P117：生产入口开启蓄饮（满 32 ticks 由唯一 ticker 结算；库默认关闭，
+        // 旧 e2e 包流不变；回退即关此开关（同时保留 potion_effects 即时路））。
+        .with_drink_hold(true)
         // P101：生产入口开启红石信号 MVP（库默认关；关时红石方块仍可放挖、灯门无响应）。
         .with_redstone(true)
         // P102：生产入口开启生物同步与攻击结算（库默认关，旧 e2e 包流不变；

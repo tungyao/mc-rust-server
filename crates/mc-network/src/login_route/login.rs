@@ -98,6 +98,9 @@ pub struct PlayOptions {
     /// P94 药水效果（喝药 UpdateMobEffect + 到期 RemoveMobEffect）开关：
     /// 默认关闭保持既有 e2e 包流，生产入口显式打开。
     pub potion_effects: bool,
+    /// P117 蓄饮开关：默认关闭（既有即时喝药包流逐字节不变），生产入口显式打开。
+    /// 需同时开 `potion_effects`。
+    pub drink_hold: bool,
     /// P102 生物同步开关（默认关闭，旧包流不变；关闭时攻击/交互包安全忽略）。
     pub with_mobs: bool,
     /// P108 村民交易开关（默认关闭；关闭时 Interact/select_trade 安全忽略）。
@@ -171,6 +174,7 @@ impl PlayOptions {
             sound_particles: false,
             equipment: false,
             potion_effects: false,
+            drink_hold: false,
             redstone: false,
             with_mobs: false,
             with_trading: false,
@@ -325,6 +329,12 @@ impl PlayOptions {
     /// P94：打开药水效果（喝药上效果 + 到期移除；默认关闭，旧包流不变）。
     pub fn with_potion_effects(mut self, enabled: bool) -> Self {
         self.potion_effects = enabled;
+        self
+    }
+
+    /// P117：打开蓄饮（满 32 ticks 由唯一 ticker 结算；默认关闭，旧包流不变）。
+    pub fn with_drink_hold(mut self, enabled: bool) -> Self {
+        self.drink_hold = enabled;
         self
     }
 

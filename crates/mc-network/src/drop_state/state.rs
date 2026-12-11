@@ -7,7 +7,7 @@
 use super::creative::CreativeSlotState;
 use super::sessions::{
     BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, CropEntry, DragState,
-    EnchantSession, FurnaceSession, PlantEntry, SmithSession, StoneSession,
+    EnchantSession, FurnaceSession, PendingDrink, PlantEntry, SmithSession, StoneSession,
 };
 use crate::broadcast::BroadcastHub;
 use crate::chunk_cache::ChunkCache;
@@ -161,6 +161,13 @@ pub struct DropState {
     /// P94：药水效果开关（库默认关，`serve` 按 NetConfig 注入；关时 ticker 不推进、
     /// 饮用路径不生效，旧 e2e 包流逐字节不变）。
     pub(super) potion_effects_enabled: AtomicBool,
+    /// P117 蓄饮开关（库默认关，`serve` 按 NetConfig.drink_hold 注入；关时
+    /// Use Item 走既有即时喝药路径逐字节不变、ticker 不登记到期结算）。
+    /// 与 `potion_effects` 并联：蓄饮只挂在药水效果路径之上。
+    pub(super) drink_hold_enabled: AtomicBool,
+    /// P117 蓄饮进行态：conn_id → PendingDrink（纯内存会话，断线即清；
+    /// 到期结算只由唯一 ticker 推进，连接侧只登记/取消，绝不倒计时）。
+    pub(super) pending_drinks: Mutex<HashMap<u64, PendingDrink>>,
     /// P112：红石时序推进开关（库默认关，`serve` 按 NetConfig.redstone 注入；
     /// 关时唯一 ticker 不推进中继器/脉冲、不在 tick 同步容器信号，旧行为不变）。
     pub(super) redstone_enabled: AtomicBool,
@@ -274,6 +281,8 @@ impl DropState {
             stats_mem: Mutex::new(HashMap::new()),
             mob_effects: Mutex::new(HashMap::new()),
             potion_effects_enabled: AtomicBool::new(false),
+            drink_hold_enabled: AtomicBool::new(false),
+            pending_drinks: Mutex::new(HashMap::new()),
             redstone_enabled: AtomicBool::new(false),
             mob_effect_mem: Mutex::new(HashMap::new()),
             trading_enabled: AtomicBool::new(false),

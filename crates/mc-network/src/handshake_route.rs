@@ -77,6 +77,7 @@ pub async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
                 sound_particles: config.sound_particles,
                 equipment: config.equipment,
                 potion_effects: config.potion_effects,
+                drink_hold: config.drink_hold,
                 redstone: config.redstone,
                 with_mobs: config.with_mobs,
                 with_trading: config.with_trading,
