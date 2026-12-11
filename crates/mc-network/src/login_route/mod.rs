@@ -266,6 +266,20 @@ async fn open_enchant_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(true)
 }
 
+/// P118：发附魔窗 ContainerData 差分（0x13，只发变化属性；无会话/无变化零包）。
+/// 调用点在内容全量（0x12）之后、经验同步（0x69）之前，与开窗全量同形态。
+/// 开关 `opts.enchant_table` 关时调用方不进入附魔路径，零包不变。
+async fn write_enchant_data_diff<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+) -> io::Result<()> {
+    for pkt in enchanting::build_enchant_data_packets(ds, opts.conn_id, false) {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(())
+}
+
 /// P69：右键酿造台 -> 打开窗口 7（menu=11），同序 0x3c + 0x12。
 async fn open_brewing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
@@ -2698,6 +2712,14 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                             break;
                                         }
                                     }
+                                    // P118：内容之后差分发变化的 ContainerData 属性
+                                    // （输入/青金石/power/经验变化一并捕获，与预览同源重算）。
+                                    if let Err(e) =
+                                        write_enchant_data_diff(stream, opts, ds).await
+                                    {
+                                        debug!("play uuid={} enchant container-data sync failed ({e}), closing", profile.uuid);
+                                        break;
+                                    }
                                     if xp {
                                         if let Err(e) = send_experience(stream, opts, ds).await {
                                             debug!("play uuid={} enchant xp sync failed ({e}), closing", profile.uuid);
@@ -2999,6 +3021,14 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                             debug!("play uuid={} enchant button sync failed ({e}), closing", profile.uuid);
                                             break;
                                         }
+                                    }
+                                    // P118：选行后差分（选行本身不改变 10 属性；
+                                    // power 刷新若改变候选则在此一并发出）。
+                                    if let Err(e) =
+                                        write_enchant_data_diff(stream, opts, ds).await
+                                    {
+                                        debug!("play uuid={} enchant button container-data sync failed ({e}), closing", profile.uuid);
+                                        break;
                                     }
                                 }
                             }

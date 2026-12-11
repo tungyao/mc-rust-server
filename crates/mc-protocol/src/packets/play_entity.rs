@@ -1325,6 +1325,44 @@ mod tests {
         assert_eq!(EXPERIENCE_ORB_ENTITY_TYPE_ID, 50);
     }
 
+    /// P118/P68：`container_set_data`(0x13) 金标准字节 + 往返。
+    /// 线格式（wiki Set Container Property）：WindowID VarInt +
+    /// Property ShortBE + Value ShortBE；附魔窗 window=13、属性 0..=9，
+    /// 负值（无 clue 时 -1）走 two's complement ShortBE。
+    #[test]
+    fn set_container_data_golden_bytes_and_roundtrip() {
+        let cases: &[(SetContainerData, &[u8])] = &[
+            (
+                SetContainerData { window_id: 13, property: 0, value: 1 },
+                &[0x0d, 0x00, 0x00, 0x00, 0x01],
+            ),
+            (
+                SetContainerData { window_id: 13, property: 9, value: -1 },
+                &[0x0d, 0x00, 0x09, 0xff, 0xff],
+            ),
+            (
+                SetContainerData { window_id: 13, property: 3, value: 0x5678 },
+                &[0x0d, 0x00, 0x03, 0x56, 0x78],
+            ),
+            (
+                // 炉子窗号沿用同一编码形态（P68），值域含进度 >255。
+                SetContainerData { window_id: 3, property: 2, value: 300 },
+                &[0x03, 0x00, 0x02, 0x01, 0x2c],
+            ),
+        ];
+        for (pkt, golden) in cases {
+            let mut body = Vec::new();
+            pkt.encode_body(&mut body);
+            assert_eq!(body.as_slice(), *golden, "golden bytes for {pkt:?}");
+            let (decoded, used) = SetContainerData::decode_body(&body).unwrap();
+            assert_eq!(decoded, *pkt);
+            assert_eq!(used, golden.len());
+        }
+        // 包号双查：生成表常量即 0x13（data/777 packets.json container_set_data=19）。
+        assert_eq!(PLAY_SET_CONTAINER_DATA_S2C_ID, 19);
+        assert_eq!(PLAY_SET_CONTAINER_DATA_S2C_ID, 0x13);
+    }
+
     /// P55 B6：`open_screen` 包体按官方 26.3 客户端 jar 逆向断言（菜单 ID 已确认；
     /// 2026-11-27 真机 `10 bytes extra` 校准标题为**无名** StringTag）。
     #[test]
