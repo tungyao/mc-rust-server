@@ -270,3 +270,9 @@
 - [2026-12-10 12:01 UTC] agent=p105-tool-durability task=p105-tool-durability status=done detail=工具耐久+速度门:max_damage从26.3 items.json生成+damage组件单槽同步+耐久耗尽清槽+START/STOP时长门槛;api/tools+repair;406cac0;854+117测试 files=mc-world/tool_durability.rs,mc-registry/build.rs
 - [2026-12-10 12:10 UTC] agent=p109-hostile-combat task=p109-hostile-combat status=done detail=敌对战斗:HurtAnimation0x2B/DamageEvent0x19双源+僵尸骷髅蜘蛛仇恨AI+玩家受伤/反击/掉落+api/mob-spawn hostile;b7b50f8;858+115测试 files=mc-protocol/play_combat.rs,mc-network/drop_state/hostile.rs,tests/hostile_combat_e2e.rs
 - [2026-12-10 12:20 UTC] agent=p106-enchant-table task=p106-enchant-table status=done detail=附魔台:菜单13真值+registry_21.bin 43附魔+4条附魔写组件+青金石/经验消耗+api/enchant;c7eb4929;854+118测试;无书架/3槽候选 files=mc-world/enchanting.rs,mc-network/login_route/enchanting.rs,mc-server/admin_enchant.rs
+- [2026-12-11 06:30 UTC] agent=subagent-p111 task=p111-admin-panel status=todo detail=p111 后台面板收口:补vehicles/trades/redstone/effects/chatlog卡片+重建内嵌admin_page.html files=
+- [2026-12-11 06:30 UTC] agent=subagent-p112 task=p112-redstone-components status=todo detail=p112 红石补全:中继器/比较器/观察者/按钮脉冲/火把burnout(P101残留) files=
+- [2026-12-11 06:30 UTC] agent=subagent-p113 task=p113-enchant-completion status=todo detail=p113 附魔补全:书架power+3槽候选+protection/unbreaking真效果(P106残留) files=
+- [2026-12-11 06:30 UTC] agent=subagent-p114 task=p114-potion-completion status=todo detail=p114 药水补全:效果落盘+玻璃瓶返还+喷溅药水(P94残留) files=
+- [2026-12-11 06:30 UTC] agent=subagent-p115 task=p115-chest-residuals status=todo detail=p115 箱子残留:0x06双源核实+双格箱54槽+观看者同步(P96残留) files=
+- [2026-12-11 06:36 UTC] agent=subagent-p111 task=p111-admin-panel status=done detail=后台面板收口:补vehicles/trades/redstone/effects/chatlog/tab/teams/scoreboard/sound粒子卡片+repair内嵌卡移植回源码+重建admin_page.html(49端点,丢失0)+check-offline通过;aad6c39;mc-server140测试;advancements端点仍不存在(仅记录) files=admin-ui/src/Dashboard.js,crates/mc-server/src/admin_page.html
