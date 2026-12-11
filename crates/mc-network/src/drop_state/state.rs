@@ -6,8 +6,8 @@
 
 use super::creative::CreativeSlotState;
 use super::sessions::{
-    BrewSession, CampfireSession, ChestSession, Craft9Session, CropEntry, DragState, EnchantSession,
-    FurnaceSession, PlantEntry, SmithSession, StoneSession,
+    BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, CropEntry, DragState,
+    EnchantSession, FurnaceSession, PlantEntry, SmithSession, StoneSession,
 };
 use crate::broadcast::BroadcastHub;
 use crate::chunk_cache::ChunkCache;
@@ -127,8 +127,9 @@ pub struct DropState {
     /// P96 箱子共享格：全服唯一，按方块 pos 键（多人同看同取，断线不丢）。
     /// 谁在看哪箱另记 `chest_watch`（断线只清观看关系，不清共享格）。
     pub(super) chest: Mutex<HashMap<(i32, i32, i32), ChestSession>>,
-    /// P96 箱子观看关系：conn_id → 箱子 pos（断线/关窗清理）。
-    pub(super) chest_watch: Mutex<HashMap<u64, (i32, i32, i32)>>,
+    /// P96/P115 箱子观看关系：conn_id → 布局（first 必填、second 仅双格；
+    /// 断线/关窗清理。P115 前为 conn → 单 pos，双格观看经此扩展）。
+    pub(super) chest_watch: Mutex<HashMap<u64, ChestWatch>>,
     /// P69 锻造/酿造会话（P70 起断线落盘 + 重进恢复，瓶内类型一并落盘）。
     pub(super) smith: Mutex<HashMap<u64, SmithSession>>,
     pub(super) brew: Mutex<HashMap<u64, BrewSession>>,

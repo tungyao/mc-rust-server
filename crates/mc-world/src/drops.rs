@@ -137,6 +137,194 @@ pub fn is_chest_block(block_id: u16) -> bool {
             | WAXED_OXIDIZED_COPPER_CHEST_BLOCK_ID
     )
 }
+
+// ---------------------------------------------------------------------------
+// P115 双格箱（仅普通箱 minecraft:chest）：状态解码 + 配对布局。
+//
+// 状态口径（26.3 vanilla ChestBlock，双源）：
+// - 属性序 FACING, TYPE, WATERLOGGED（vanilla `createBlockStateDefinition`），
+//   状态枚举按 facing 最慢、type 居中、waterlogged 最快排列（与仓库 cocoa
+//   facing 解码同链）；`data/777/full/blocks.json` chest 共 24 态连续排列。
+// - facing 值序 = HorizontalDirectionalBlock 的 [NORTH, SOUTH, WEST, EAST]
+//   （Direction 枚举序过滤水平项），与本仓 `cocoa_of` 的 0=N/1=S/2=W/3=E 一致。
+// - TYPE 值序 SINGLE, LEFT, RIGHT；Boolean 值序 true, false。
+//   校验锚点：default_state（5544）= NORTH/SINGLE/false → 索引 0*6+0*2+1 = 1
+//   = 首态 5543 + 1，与生成表一致（单测锁定）。
+// - 配对（vanilla ChestBlock.getChestType / getConnectedDirection）：
+//   LEFT 的伙伴在 facing 顺时针侧、RIGHT 的伙伴在逆时针侧，伙伴 facing 必须
+//   与自身一致；DoubleBlockCombiner 中 RIGHT = FIRST（占双格窗口前 27 槽）、
+//   LEFT = SECOND（后 27 槽）。本服放置只写 default_state（NORTH/SINGLE，
+//   见 blockitems 简化口径），故 SINGLE/SINGLE 同 facing 横向相邻也按上规则
+//   折算成对（顺时针邻格优先，与 vanilla 放置时 getChestType 的检查顺序一致）。
+// - 陷阱箱/铜箱按任务口径不合并（vanilla 陷阱箱其实也会配对，此处有意偏离，
+//   见 mc-network chest 头注）；`plain_chest_state` 对它们返回 None。
+// ---------------------------------------------------------------------------
+
+/// 普通箱首个 blockstate（5543，编译期查生成表 `BLOCK_STATES`）。
+pub const CHEST_FIRST_STATE_ID: u16 =
+    crate::state_index_id(mc_registry::BLOCK_STATES, "minecraft:chest", 0);
+/// 普通箱状态总数（facing 4 × type 3 × waterlogged 2）。
+pub const CHEST_STATE_COUNT: u16 = 24;
+/// facing 索引（0=NORTH, 1=SOUTH, 2=WEST, 3=EAST）。
+pub const CHEST_FACING_NORTH: u8 = 0;
+pub const CHEST_FACING_SOUTH: u8 = 1;
+pub const CHEST_FACING_WEST: u8 = 2;
+pub const CHEST_FACING_EAST: u8 = 3;
+
+/// 双格半身（vanilla `ChestType`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChestHalf {
+    Single,
+    Left,
+    Right,
+}
+
+/// 普通箱某一状态解码（waterlogged 仅供完整性，配对判定忽略）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlainChestState {
+    pub facing: u8,
+    pub half: ChestHalf,
+    pub waterlogged: bool,
+}
+
+/// 普通箱 blockstate → (facing, half, waterlogged)；非普通箱任意状态返回 None。
+pub fn plain_chest_state(block_id: u16) -> Option<PlainChestState> {
+    let idx = block_id.checked_sub(CHEST_FIRST_STATE_ID)?;
+    if idx >= CHEST_STATE_COUNT {
+        return None;
+    }
+    let half = match (idx % 6) / 2 {
+        0 => ChestHalf::Single,
+        1 => ChestHalf::Left,
+        _ => ChestHalf::Right,
+    };
+    Some(PlainChestState {
+        facing: (idx / 6) as u8,
+        half,
+        // Boolean 值序 true 在前（锚点见模块注释）：偶数索引为 true。
+        waterlogged: idx % 2 == 0,
+    })
+}
+
+/// (facing, half, waterlogged) → 普通箱 blockstate（与 `plain_chest_state` 互逆）。
+pub fn plain_chest_state_id(facing: u8, half: ChestHalf, waterlogged: bool) -> u16 {
+    let half_idx = match half {
+        ChestHalf::Single => 0u16,
+        ChestHalf::Left => 1,
+        ChestHalf::Right => 2,
+    };
+    CHEST_FIRST_STATE_ID + (facing % 4) as u16 * 6 + half_idx * 2 + u16::from(!waterlogged)
+}
+
+/// 是否普通箱的任一状态（陷阱/铜箱不在内；与只认 default 的 `is_chest_block` 分工：
+/// 开窗/破坏入口仍用 `is_chest_block`，本函数只供配对判定与未来放置转向）。
+pub fn is_plain_chest_state(block_id: u16) -> bool {
+    plain_chest_state(block_id).is_some()
+}
+
+/// 打开箱子时的布局：单格（pos 本身）或双格（first = vanilla FIRST 半身）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChestLayout {
+    Single((i32, i32, i32)),
+    Double {
+        /// vanilla FIRST（RIGHT 半身，占窗口前 27 槽）。
+        first: (i32, i32, i32),
+        /// vanilla SECOND（LEFT 半身，占窗口后 27 槽）。
+        second: (i32, i32, i32),
+    },
+}
+
+impl ChestLayout {
+    /// 布局内箱子位置（双格为 [first, second]）。
+    pub fn positions(self) -> Vec<(i32, i32, i32)> {
+        match self {
+            ChestLayout::Single(p) => vec![p],
+            ChestLayout::Double { first, second } => vec![first, second],
+        }
+    }
+
+    pub fn is_double(self) -> bool {
+        matches!(self, ChestLayout::Double { .. })
+    }
+}
+
+/// facing 顺时针（俯视，vanilla `Direction.getClockWise(Y)`）：N→E→S→W→N。
+fn chest_facing_clockwise(facing: u8) -> u8 {
+    [CHEST_FACING_EAST, CHEST_FACING_WEST, CHEST_FACING_NORTH, CHEST_FACING_SOUTH]
+        [(facing % 4) as usize]
+}
+
+/// facing 逆时针：N→W→S→E→N。
+fn chest_facing_counterclockwise(facing: u8) -> u8 {
+    [CHEST_FACING_WEST, CHEST_FACING_EAST, CHEST_FACING_SOUTH, CHEST_FACING_NORTH]
+        [(facing % 4) as usize]
+}
+
+/// facing 方向一步（NORTH=-Z、SOUTH=+Z、WEST=-X、EAST=+X）。
+fn chest_facing_step(facing: u8) -> (i32, i32) {
+    match facing % 4 {
+        CHEST_FACING_NORTH => (0, -1),
+        CHEST_FACING_SOUTH => (0, 1),
+        CHEST_FACING_WEST => (-1, 0),
+        _ => (1, 0),
+    }
+}
+
+/// 计算点击普通箱时的单/双布局（规则见上方模块注释）。
+/// `get_block` 按坐标查 blockstate；被点不是普通箱返回 None（调用方按单箱处理，
+/// 如陷阱/铜箱）。伙伴必须同 facing；严格 LEFT/RIGHT 只认对应相反半身，
+/// SINGLE 则顺时针邻格优先（SINGLE 或 RIGHT）、其次逆时针（SINGLE 或 LEFT）。
+pub fn chest_layout_at<F>(
+    get_block: F,
+    pos: (i32, i32, i32),
+    block_id: u16,
+) -> Option<ChestLayout>
+where
+    F: Fn((i32, i32, i32)) -> u16,
+{
+    let me = plain_chest_state(block_id)?;
+    let shift = |dir: u8| {
+        let (dx, dz) = chest_facing_step(dir);
+        (pos.0 + dx, pos.1, pos.2 + dz)
+    };
+    // 同 facing 的普通箱邻居（无 / 非普通箱 / facing 不同均 None）。
+    let neighbor = |p: (i32, i32, i32)| {
+        plain_chest_state(get_block(p)).filter(|s| s.facing == me.facing)
+    };
+    let cw_pos = shift(chest_facing_clockwise(me.facing));
+    let ccw_pos = shift(chest_facing_counterclockwise(me.facing));
+    let layout = match me.half {
+        ChestHalf::Left => {
+            if neighbor(cw_pos).map(|s| s.half) == Some(ChestHalf::Right) {
+                ChestLayout::Double { first: cw_pos, second: pos }
+            } else {
+                ChestLayout::Single(pos)
+            }
+        }
+        ChestHalf::Right => {
+            if neighbor(ccw_pos).map(|s| s.half) == Some(ChestHalf::Left) {
+                ChestLayout::Double { first: pos, second: ccw_pos }
+            } else {
+                ChestLayout::Single(pos)
+            }
+        }
+        ChestHalf::Single => {
+            if matches!(neighbor(cw_pos).map(|s| s.half), Some(ChestHalf::Single | ChestHalf::Right)) {
+                // 顺时针邻格是伙伴：本箱为 LEFT（SECOND），邻格为 FIRST。
+                ChestLayout::Double { first: cw_pos, second: pos }
+            } else if matches!(
+                neighbor(ccw_pos).map(|s| s.half),
+                Some(ChestHalf::Single | ChestHalf::Left)
+            ) {
+                // 逆时针邻格是伙伴：本箱为 RIGHT（FIRST），邻格为 SECOND。
+                ChestLayout::Double { first: pos, second: ccw_pos }
+            } else {
+                ChestLayout::Single(pos)
+            }
+        }
+    };
+    Some(layout)
+}
 /// P69 酿造相关物品（bot 投喂 + 会话燃料/试剂判定，ID 随 codegen 漂移）。
 pub const ITEM_POTION: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:potion") as i32;
 pub const ITEM_SPLASH_POTION: i32 =
@@ -644,6 +832,114 @@ mod tests {
         assert!(!is_chest_block(ender), "ender chest is per-player: intentionally excluded");
         assert!(!is_chest_block(crate::AIR_BLOCK_ID));
         assert!(!is_chest_block(FURNACE_BLOCK_ID));
+    }
+
+    #[test]
+    fn p115_plain_chest_state_decode_matches_blocks_json() {
+        // 首态与总数锁自生成表；default = NORTH/SINGLE/false（索引 1）。
+        assert_eq!(CHEST_FIRST_STATE_ID, 5543);
+        assert_eq!(CHEST_FIRST_STATE_ID + 1, CHEST_BLOCK_ID);
+        assert_eq!(
+            plain_chest_state(CHEST_BLOCK_ID),
+            Some(PlainChestState { facing: CHEST_FACING_NORTH, half: ChestHalf::Single, waterlogged: false })
+        );
+        // 24 态编解码互逆且互不重复。
+        let mut seen = std::collections::HashSet::new();
+        for facing in 0..4u8 {
+            for half in [ChestHalf::Single, ChestHalf::Left, ChestHalf::Right] {
+                for waterlogged in [false, true] {
+                    let id = plain_chest_state_id(facing, half, waterlogged);
+                    assert!(seen.insert(id), "duplicate state id {id}");
+                    assert_eq!(
+                        plain_chest_state(id),
+                        Some(PlainChestState { facing, half, waterlogged })
+                    );
+                    assert!(is_plain_chest_state(id));
+                }
+            }
+        }
+        assert_eq!(seen.len(), 24);
+        // 陷阱/铜箱/末影箱的 default 都不是普通箱状态。
+        for b in [TRAPPED_CHEST_BLOCK_ID, COPPER_CHEST_BLOCK_ID, EXPOSED_COPPER_CHEST_BLOCK_ID] {
+            assert_eq!(plain_chest_state(b), None, "block {b} must not decode as plain chest");
+        }
+        let ender = crate::registry_id(mc_registry::BLOCKS, "minecraft:ender_chest") as u16;
+        assert_eq!(plain_chest_state(ender), None);
+        assert_eq!(plain_chest_state(CHEST_FIRST_STATE_ID - 1), None);
+        assert_eq!(plain_chest_state(CHEST_FIRST_STATE_ID + CHEST_STATE_COUNT), None);
+    }
+
+    fn layout_of(
+        blocks: &[(i32, i32, i32, u16)],
+        pos: (i32, i32, i32),
+    ) -> Option<ChestLayout> {
+        let get = |p: (i32, i32, i32)| {
+            blocks
+                .iter()
+                .find(|b| (b.0, b.1, b.2) == p)
+                .map(|b| b.3)
+                .unwrap_or(crate::AIR_BLOCK_ID)
+        };
+        let id = get(pos);
+        chest_layout_at(get, pos, id)
+    }
+
+    #[test]
+    fn p115_double_chest_layout_vanilla_rules() {
+        let n = plain_chest_state_id(CHEST_FACING_NORTH, ChestHalf::Single, false);
+        let s = plain_chest_state_id(CHEST_FACING_SOUTH, ChestHalf::Single, false);
+        let w = plain_chest_state_id(CHEST_FACING_WEST, ChestHalf::Single, false);
+        let e = plain_chest_state_id(CHEST_FACING_EAST, ChestHalf::Single, false);
+        // 朝北双格沿 X：点击任一半，布局一致且 FIRST 在东（+X）。
+        let pair_n = [(0, 64, 0, n), (1, 64, 0, n)];
+        let want_n = ChestLayout::Double { first: (1, 64, 0), second: (0, 64, 0) };
+        assert_eq!(layout_of(&pair_n, (0, 64, 0)), Some(want_n));
+        assert_eq!(layout_of(&pair_n, (1, 64, 0)), Some(want_n));
+        // 朝南：FIRST 在西（-X）。
+        let pair_s = [(0, 64, 0, s), (1, 64, 0, s)];
+        let want_s = ChestLayout::Double { first: (0, 64, 0), second: (1, 64, 0) };
+        assert_eq!(layout_of(&pair_s, (0, 64, 0)), Some(want_s));
+        assert_eq!(layout_of(&pair_s, (1, 64, 0)), Some(want_s));
+        // 朝西沿 Z：FIRST 在北（-Z）；朝东 FIRST 在南（+Z）。
+        let pair_w = [(0, 64, 0, w), (0, 64, 1, w)];
+        let want_w = ChestLayout::Double { first: (0, 64, 0), second: (0, 64, 1) };
+        assert_eq!(layout_of(&pair_w, (0, 64, 0)), Some(want_w));
+        assert_eq!(layout_of(&pair_w, (0, 64, 1)), Some(want_w));
+        let pair_e = [(0, 64, 0, e), (0, 64, 1, e)];
+        let want_e = ChestLayout::Double { first: (0, 64, 1), second: (0, 64, 0) };
+        assert_eq!(layout_of(&pair_e, (0, 64, 0)), Some(want_e));
+        assert_eq!(layout_of(&pair_e, (0, 64, 1)), Some(want_e));
+        // 前后（facing 轴）相邻不成对；facing 不一致不成对。
+        assert_eq!(layout_of(&[(0, 64, 0, n), (0, 64, -1, n)], (0, 64, 0)), Some(ChestLayout::Single((0, 64, 0))));
+        assert_eq!(layout_of(&[(0, 64, 0, n), (1, 64, 0, s)], (0, 64, 0)), Some(ChestLayout::Single((0, 64, 0))));
+        // 陷阱箱邻居不成对；被点陷阱箱整体不参与配对。
+        assert_eq!(
+            layout_of(&[(0, 64, 0, n), (1, 64, 0, TRAPPED_CHEST_BLOCK_ID)], (0, 64, 0)),
+            Some(ChestLayout::Single((0, 64, 0)))
+        );
+        assert_eq!(layout_of(&[(0, 64, 0, TRAPPED_CHEST_BLOCK_ID)], (0, 64, 0)), None);
+        assert_eq!(layout_of(&[(0, 64, 0, COPPER_CHEST_BLOCK_ID)], (0, 64, 0)), None);
+        // 严格 LEFT/RIGHT：朝北 LEFT 在西、RIGHT 在东，与 SINGLE 折算同布局。
+        let l = plain_chest_state_id(CHEST_FACING_NORTH, ChestHalf::Left, false);
+        let r = plain_chest_state_id(CHEST_FACING_NORTH, ChestHalf::Right, false);
+        let strict = [(0, 64, 0, l), (1, 64, 0, r)];
+        assert_eq!(layout_of(&strict, (0, 64, 0)), Some(want_n));
+        assert_eq!(layout_of(&strict, (1, 64, 0)), Some(want_n));
+        // LEFT 旁是 SINGLE（未转向的伙伴数据）按单格：严格路径不折算。
+        assert_eq!(
+            layout_of(&[(0, 64, 0, l), (1, 64, 0, n)], (0, 64, 0)),
+            Some(ChestLayout::Single((0, 64, 0)))
+        );
+        // 三箱一排：点击中间优先顺时针（东）邻格为伙伴。
+        let row = [(0, 64, 0, n), (1, 64, 0, n), (2, 64, 0, n)];
+        assert_eq!(
+            layout_of(&row, (1, 64, 0)),
+            Some(ChestLayout::Double { first: (2, 64, 0), second: (1, 64, 0) })
+        );
+        assert_eq!(
+            layout_of(&row, (2, 64, 0)),
+            Some(ChestLayout::Double { first: (2, 64, 0), second: (1, 64, 0) })
+        );
     }
 
     #[test]

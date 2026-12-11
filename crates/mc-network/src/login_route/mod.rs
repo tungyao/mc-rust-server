@@ -166,24 +166,44 @@ async fn open_furnace_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(true)
 }
 
-/// P96：右键箱子（chest 家族） -> 打开窗口 6（menu=generic_9x3=2），同序 0x3c + 0x12。
+/// P96/P115：右键箱子（chest 家族） -> 打开窗口 6。P115 起按世界布局判定
+/// 单/双格：普通箱成对时 menu=generic_9x6(5) 开 54 槽（陷阱/铜箱仍单格
+/// menu=generic_9x3(2)）；包序 0x06（每半身一包）→ 0x3c → 0x12（见 chest 头注）。
 /// 开关 `opts.chest_container` 关闭时完全不发（回退现状只 Ack）。
 async fn open_chest_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
     ds: &crate::drop_state::DropState,
+    world: &mc_world::MutableWorld,
     x: i32,
     y: i32,
     z: i32,
 ) -> io::Result<bool> {
-    let Some(packets_to_send) = chest::open_chest_gui(
-        ds,
-        opts.conn_id,
-        x,
-        y,
-        z,
-        mc_protocol::packets::GENERIC_9X3_MENU_TYPE_ID,
-    ) else {
+    let block_id = world.get(x, y, z);
+    let (layout, menu_id) = match mc_world::drops::chest_layout_at(
+        |p| world.get(p.0, p.1, p.2),
+        (x, y, z),
+        block_id,
+    ) {
+        Some(l @ mc_world::drops::ChestLayout::Double { .. }) => {
+            (l, mc_protocol::packets::GENERIC_9X6_MENU_TYPE_ID)
+        }
+        Some(l) => (l, mc_protocol::packets::GENERIC_9X3_MENU_TYPE_ID),
+        // 陷阱/铜箱不在普通箱配对口径内：按单格开（is_chest_block 已保证是箱家族）。
+        None => (
+            mc_world::drops::ChestLayout::Single((x, y, z)),
+            mc_protocol::packets::GENERIC_9X3_MENU_TYPE_ID,
+        ),
+    };
+    // 0x06 的 BlockEntityType：陷阱箱为 2，普通/铜箱（及双格普通箱）为 1。
+    let be_type_id = if block_id == mc_world::drops::TRAPPED_CHEST_BLOCK_ID {
+        mc_protocol::packets::TRAPPED_CHEST_BLOCK_ENTITY_TYPE_ID
+    } else {
+        mc_protocol::packets::CHEST_BLOCK_ENTITY_TYPE_ID
+    };
+    let Some(packets_to_send) =
+        chest::open_chest_gui(ds, opts.conn_id, layout, menu_id, be_type_id)
+    else {
         return Ok(false);
     };
     for pkt in packets_to_send {
@@ -998,20 +1018,37 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     mc_world::with_journal_actor(opts.conn_id, || {
                                         crops::apply_dig_effects(world, ds, &mut outcome)
                                     });
-                                    // P96：箱子被挖 -> 27 槽内容转物品实体（复用同一条
-                                    // 挖掘掉落 spawn 路径）；箱身仍走 drops_for_block 现规则，
-                                    // 共享格/观看关系/redb 快照一并清除（掉落后不再恢复）。
+                                    // P96/P115：箱子被挖 -> 该半身 27 槽内容转物品实体
+                                    // （复用同一条挖掘掉落 spawn 路径）；箱身仍走
+                                    // drops_for_block 现规则，共享格/redb 快照清除。
+                                    // 双格破坏一半：另一半内容保留（见 chest 头注）；
+                                    // 全部含该 pos 的观看关系被清，并向被关窗者发
+                                    // S2C container_close(17) 让客户端关界面。
                                     for c in &outcome.changes {
                                         if c.new_id == mc_world::AIR_BLOCK_ID
                                             && mc_world::drops::is_chest_block(c.old_id)
                                         {
-                                            for (item_id, count) in
-                                                ds.take_chest_contents((c.x, c.y, c.z))
-                                            {
+                                            let (stacks, closed_viewers) =
+                                                ds.take_chest_contents((c.x, c.y, c.z));
+                                            for (item_id, count) in stacks {
                                                 if count > 0 {
                                                     outcome
                                                         .drops
                                                         .push(mc_world::Drop { item_id, count });
+                                                }
+                                            }
+                                            if let Some(hub) = &opts.hub {
+                                                let mut close_body = Vec::new();
+                                                mc_protocol::write_varint(
+                                                    chest::WINDOW_ID,
+                                                    &mut close_body,
+                                                );
+                                                for viewer in &closed_viewers {
+                                                    hub.unicast(
+                                                        *viewer,
+                                                        packets::PLAY_CLOSE_CONTAINER_S2C_ID,
+                                                        close_body.clone(),
+                                                    );
                                                 }
                                             }
                                         }
@@ -1332,7 +1369,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 if in_reach_c
                                     && mc_world::drops::is_chest_block(world.get(act.x, act.y, act.z))
                                 {
-                                    match open_chest_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                    match open_chest_gui_for(stream, opts, ds, world, act.x, act.y, act.z).await {
                                         Ok(true) => continue,
                                         Ok(false) => {}
                                         Err(e) => {
@@ -2437,10 +2474,13 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             continue;
                         }
-                        // P96：箱子窗口 6 走按 pos 共享的 27 槽；被扔栈交回现有掉落路径。
+                        // P96/P115：箱子窗口 6 走按 pos 共享的单 27 / 双 54 槽；
+                        // 被扔栈交回现有掉落路径；变更的箱格另行单槽广播给其他
+                        // 观看者（SetContainerSlot，见 chest 头注「观看者实时同步」）。
                         if click.container_id == chest::WINDOW_ID {
                             if let Some(ds) = &opts.drops {
-                                let (handled, thrown) = chest::apply_click(ds, opts.conn_id, &click);
+                                let (handled, thrown, viewer_sync) =
+                                    chest::apply_click_and_sync(ds, opts.conn_id, &click);
                                 if handled {
                                     if let Some((item_id, count, potion)) = thrown {
                                         if let Some(world) = mutable {
@@ -2466,6 +2506,13 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         {
                                             debug!("play uuid={} chest sync failed ({e}), closing", profile.uuid);
                                             break;
+                                        }
+                                    }
+                                    // P115：其他观看者逐人单槽同步（hub 排队，无 hub
+                                    // 的旧入口无其他连接可投递，直接跳过）。
+                                    if let Some(hub) = &opts.hub {
+                                        for (viewer, pkt) in viewer_sync {
+                                            hub.unicast(viewer, pkt.id, pkt.body);
                                         }
                                     }
                                     ds.save_inventory(opts.conn_id, &conn_user);

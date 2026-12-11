@@ -73,6 +73,35 @@ pub struct ChestSession {
     pub slots: [Option<(i32, i32)>; 27],
 }
 
+/// P115 箱子观看布局（conn 登记）：`first` = vanilla 双格 FIRST 半身坐标
+/// （单格时即被点箱子）；`second` = SECOND 半身（仅双格有）。
+/// 窗口槽映射：first 占 0..=26、second 占 27..=53（单格只有前半）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChestWatch {
+    pub first: (i32, i32, i32),
+    pub second: Option<(i32, i32, i32)>,
+}
+
+impl ChestWatch {
+    /// 布局内全部箱子坐标（单格 1 个、双格 [first, second]）。
+    pub fn positions(&self) -> Vec<(i32, i32, i32)> {
+        let mut v = vec![self.first];
+        if let Some(s) = self.second {
+            v.push(s);
+        }
+        v
+    }
+
+    /// 该坐标是否在本布局内（破坏关窗/同步广播的观看者判定用）。
+    pub fn contains(&self, pos: (i32, i32, i32)) -> bool {
+        self.first == pos || self.second == Some(pos)
+    }
+
+    pub fn is_double(&self) -> bool {
+        self.second.is_some()
+    }
+}
+
 /// P106 附魔台会话：右键附魔台后按连接登记；槽 0 输入、1 青金石、2 结果。
 /// 输入/结果带通用组件（真附魔写 `enchantments` + glint），青金石只需 id/数量。
 /// P113：新增 `power`（开窗/点击时按书架圈刷新，钳 0..=15）与

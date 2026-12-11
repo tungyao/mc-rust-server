@@ -16,8 +16,8 @@
 //! 内存锁之后做（P38 锁纪律）。ticker 只推进内存态，完成/变更时直写 redb。
 
 use super::{
-    BrewSession, CampfireSession, ChestSession, Craft9Session, DragState, DropState, EnchantSession,
-    FurnaceSession, SmithSession, StoneSession,
+    BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState, DropState,
+    EnchantSession, FurnaceSession, SmithSession, StoneSession,
 };
 use mc_world::store::{self as S, CraftSnapshot, craft_container_key};
 use tracing::{debug, warn};
@@ -847,57 +847,121 @@ impl DropState {
         }
     }
 
+    /// 确保该 pos 有共享格条目（新建返回 true，调用方随后从 redb 认领）。
+    fn ensure_chest_pos(&self, pos: (i32, i32, i32)) -> bool {
+        let mut shared = self.chest.lock().unwrap_or_else(|p| p.into_inner());
+        if shared.contains_key(&pos) {
+            return false;
+        }
+        shared.insert(pos, ChestSession { x: pos.0, y: pos.1, z: pos.2, slots: [None; 27] });
+        true
+    }
+
     /// 右键箱子：登记观看关系，共享格按 pos 全服唯一（无 owner）。
     /// 新建条目才从 redb 认领（重启/重进恢复）；同格重复开保留 27 槽。
     pub fn open_chest(&self, conn_id: u64, x: i32, y: i32, z: i32) {
-        let pos = (x, y, z);
-        let created = {
-            let mut watch = self.chest_watch.lock().unwrap_or_else(|p| p.into_inner());
-            watch.insert(conn_id, pos);
-            let mut shared = self.chest.lock().unwrap_or_else(|p| p.into_inner());
-            if shared.contains_key(&pos) {
-                false
-            } else {
-                shared.insert(pos, ChestSession { x, y, z, slots: [None; 27] });
-                true
-            }
-        };
-        if created {
-            self.load_chest_pos(pos);
+        self.open_chest_pair(conn_id, (x, y, z), None);
+    }
+
+    /// P115：按布局登记观看（first 必填、second 仅双格）。两半各自按 pos
+    /// 建条目/认领 redb，存储键仍是单箱 `chest|x,y,z`（P96 旧档直读）。
+    pub fn open_chest_pair(
+        &self,
+        conn_id: u64,
+        first: (i32, i32, i32),
+        second: Option<(i32, i32, i32)>,
+    ) {
+        self.chest_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(conn_id, ChestWatch { first, second });
+        if self.ensure_chest_pos(first) {
+            self.load_chest_pos(first);
         }
+        if let Some(pos) = second {
+            if self.ensure_chest_pos(pos) {
+                self.load_chest_pos(pos);
+            }
+        }
+    }
+
+    /// 本连接观看布局快照（未登记返回 None）。
+    pub fn chest_layout(&self, conn_id: u64) -> Option<ChestWatch> {
+        self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()
+    }
+
+    /// 布局含该 pos 的全部观看者 conn（同步广播/破坏关窗的收件人判定）。
+    pub fn chest_viewers_of(&self, pos: (i32, i32, i32)) -> Vec<u64> {
+        self.chest_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|(_, w)| w.contains(pos))
+            .map(|(c, _)| *c)
+            .collect()
     }
 
     /// 箱子共享格快照（按观看关系定位；未登记返回 None）。
     pub fn chest_session(&self, conn_id: u64) -> Option<ChestSession> {
-        let pos = self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()?;
+        let watch = self.chest_layout(conn_id)?;
+        self.chest.lock().unwrap_or_else(|p| p.into_inner()).get(&watch.first).cloned()
+    }
+
+    /// 按坐标取共享格快照（双格任一半/同步差分用；无条目返回 None）。
+    pub fn chest_session_at(&self, pos: (i32, i32, i32)) -> Option<ChestSession> {
         self.chest.lock().unwrap_or_else(|p| p.into_inner()).get(&pos).cloned()
     }
 
     /// 在箱子共享格锁内执行闭包（锁顺序：先 chest_watch、再 chest，最后 inventory）。
     /// 同一格同时只能被一个闭包改动（多人同开是同一份，不串料）。
     pub fn with_chest<R>(&self, conn_id: u64, f: impl FnOnce(&mut ChestSession) -> R) -> Option<R> {
-        let pos = self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).copied()?;
+        let watch = self.chest_layout(conn_id)?;
+        self.chest.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&watch.first).map(f)
+    }
+
+    /// 在指定坐标共享格锁内执行闭包（双格按半身落子；锁顺序 chest → inventory，
+    /// 与 `with_chest` 同序，不持 watch 锁）。
+    pub fn with_chest_at<R>(
+        &self,
+        pos: (i32, i32, i32),
+        f: impl FnOnce(&mut ChestSession) -> R,
+    ) -> Option<R> {
         self.chest.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&pos).map(f)
     }
 
     /// 关窗/断线：只清观看关系；内容按 pos 留在共享格与 redb 里（下次重开仍见）。
+    /// 双格两半逐一落盘（各自仍是独立 `chest|x,y,z` 键）。
     pub fn close_chest(&self, conn_id: u64) {
         let watched = self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
-        if let Some(pos) = watched {
-            self.persist_chest_pos(pos);
+        if let Some(watch) = watched {
+            for pos in watch.positions() {
+                self.persist_chest_pos(pos);
+            }
         }
     }
 
-    /// 箱子方块被挖：取出共享格里所有非空 `(id, count)` 交给挖掘者生成物品实体，
-    /// 清除该 pos 的共享格/观看关系并删除落盘快照（箱身掉落仍走普通掉落表）。
-    pub fn take_chest_contents(&self, pos: (i32, i32, i32)) -> Vec<(i32, i32)> {
+    /// 箱子方块被挖：取出该 pos 共享格里所有非空 `(id, count)` 交给挖掘者生成
+    /// 物品实体，清除该 pos 快照与**全部含该 pos 的观看关系**（单格观看者与
+    /// 双格的两个半身观看者都关窗，返回值第二项即被关窗的 conn 列表，调用方
+    /// 发 S2C container_close）；另一半（双格伙伴）条目与内容原样保留。
+    /// 箱身掉落仍走普通掉落表。
+    pub fn take_chest_contents(&self, pos: (i32, i32, i32)) -> (Vec<(i32, i32)>, Vec<u64>) {
         let taken = self.chest.lock().unwrap_or_else(|p| p.into_inner()).remove(&pos);
-        self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).retain(|_, p| *p != pos);
-        let Some(s) = taken else { return Vec::new() };
-        let stacks: Vec<(i32, i32)> = s.slots.iter().flatten().copied().collect();
+        let mut closed = Vec::new();
+        self.chest_watch.lock().unwrap_or_else(|p| p.into_inner()).retain(|conn, w| {
+            if w.contains(pos) {
+                closed.push(*conn);
+                false
+            } else {
+                true
+            }
+        });
         // 空壳已移除：persist_chest_pos 找不到条目会删快照（不再恢复已破坏的箱）。
         self.persist_chest_pos(pos);
-        stacks
+        let stacks = taken
+            .map(|s| s.slots.iter().flatten().copied().collect())
+            .unwrap_or_default();
+        (stacks, closed)
     }
 
     // --- A批：从 drop_state.rs 纯搬过来的会话 open/with + P54 craft 落盘（行为不变） ---
@@ -1580,10 +1644,46 @@ mod tests {
         ds.open_chest(3, pos.0, pos.1, pos.2);
         assert_eq!(ds.chest_session(3).unwrap().slots[0], Some((50, 5)));
         // 破坏取出内容后快照删除：再开是空箱。
-        assert_eq!(ds.take_chest_contents(pos), vec![(50, 5)]);
+        let (stacks, mut closed) = ds.take_chest_contents(pos);
+        assert_eq!(stacks, vec![(50, 5)]);
+        closed.sort_unstable();
+        assert_eq!(closed, vec![2, 3], "both still-watching conns closed");
         ds.chest.lock().unwrap_or_else(|p| p.into_inner()).clear();
         ds.open_chest(4, pos.0, pos.1, pos.2);
         assert_eq!(ds.chest_session(4).unwrap().slots[0], None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chest_pair_break_half_keeps_survivor_and_closes_viewers() {
+        // P115：双格观看登记 + 破坏一半关窗口径 + 另一半内容/redb 保留。
+        let (ds, dir) = redb();
+        let first = (10, 64, 10);
+        let second = (11, 64, 10);
+        // 观看者 1 从 first 半身以双格布局打开，2 从 second 半身以同布局打开。
+        ds.open_chest_pair(1, first, Some(second));
+        ds.open_chest_pair(2, first, Some(second));
+        ds.with_chest_at(first, |s| s.slots[0] = Some((50, 5)));
+        ds.with_chest_at(second, |s| s.slots[26] = Some((51, 7)));
+        ds.persist_chest_pos(first);
+        ds.persist_chest_pos(second);
+        assert_eq!(ds.chest_layout(2), Some(ChestWatch { first, second: Some(second) }));
+        assert_eq!(ds.chest_viewers_of(second).len(), 2);
+        // 破坏 second 半身：其内容被取出、两名观看者都被关窗（观看关系清除）。
+        let (stacks, closed) = ds.take_chest_contents(second);
+        assert_eq!(stacks, vec![(51, 7)]);
+        let mut closed_sorted = closed.clone();
+        closed_sorted.sort_unstable();
+        assert_eq!(closed_sorted, vec![1, 2]);
+        assert!(ds.chest_layout(1).is_none() && ds.chest_layout(2).is_none());
+        // 另一半 first 内容保留（内存 + 重开认领 redb 都是同一份）。
+        assert_eq!(ds.chest_session_at(first).unwrap().slots[0], Some((50, 5)));
+        ds.chest.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        ds.open_chest(3, first.0, first.1, first.2);
+        assert_eq!(ds.chest_session(3).unwrap().slots[0], Some((50, 5)), "survivor reloads from its own key");
+        // 被破坏半身快照已删：重开为空箱（不会复活已破坏箱的内容）。
+        ds.open_chest(4, second.0, second.1, second.2);
+        assert_eq!(ds.chest_session(4).unwrap().slots[26], None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

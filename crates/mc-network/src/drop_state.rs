@@ -42,7 +42,7 @@ pub use gameplay::{enchant_code, gamemode_code, stat_name};
 pub use mob_effects::AppliedEffect;
 pub use mob::MobSyncedState;
 pub use sessions::{
-    BrewSession, CampfireSession, ChestSession, Craft9Session, DragState, EnchantSession,
+    BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState, EnchantSession,
     FurnaceSession, SmithSession, StoneSession,
 };
 pub use state::{
