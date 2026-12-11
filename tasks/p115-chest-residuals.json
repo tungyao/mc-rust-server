@@ -1,13 +1,17 @@
 {
   "id": "p115-chest-residuals",
   "title": "p115 箱子残留:0x06双源核实+双格箱54槽+观看者同步(P96残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p115",
   "priority": "p2",
   "deps": [],
   "branch": "p115-chest-residuals",
   "created": "2026-12-11T06:30:13+00:00",
-  "updated": "2026-12-11T06:30:13+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-11T06:56:50+00:00",
+  "detail": "箱子残留:普通双格箱54槽(menu generic_9x6=5,canonical FIRST/SECOND,存储仍单箱27兼容)+观看者差分同步0x14+破坏一半关窗清除;0x06双源一致(chest type=1,empty NBT载荷)已发送;末影箱仍不做;376bded;chest e2e4/4",
+  "files": [
+    "mc-protocol/play_block_entity.rs",
+    "mc-network/login_route/chest.rs",
+    "mc-world/drops.rs"
+  ]
 }
