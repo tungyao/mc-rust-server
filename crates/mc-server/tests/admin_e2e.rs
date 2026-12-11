@@ -932,3 +932,164 @@ async fn admin_enchant_writes_components_and_syncs_inventory() {
     env.shutdown.store(true, Ordering::SeqCst);
     let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
 }
+
+/// P116：`GET /api/advancements` 真链路（真游戏服 + 真管理服）。
+/// 无参回定义总数 1866；经 P103 的 `grant_advancement`（各触发路径的唯一写入口）
+/// 落一条进度后，按 username 与 uuid 均可查到该真相源条目；未知玩家与空参数 400。
+#[tokio::test]
+async fn admin_advancements_query_progress_and_unknown() {
+    let env = boot().await;
+    let _s = join(env.game, "AdvE2EPlayer").await;
+
+    let mut conn_id = 0u64;
+    let mut uuid = String::new();
+    for _ in 0..50 {
+        let (st, b) = http(env.admin, "GET", "/api/online", "").await;
+        assert_eq!(st, 200);
+        let online = j(&b);
+        if online["count"] == 1 {
+            conn_id = online["online"][0]["conn_id"].as_u64().unwrap();
+            uuid = online["online"][0]["uuid"].as_str().unwrap().to_string();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_ne!(conn_id, 0);
+    assert!(!uuid.is_empty());
+
+    // 无参：定义规模（P103 静态表），不依赖任何玩家记录。
+    let (st, b) = http(env.admin, "GET", "/api/advancements", "").await;
+    assert_eq!(st, 200);
+    let v = j(&b);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["definition_count"], 1866);
+
+    // P103 触发写入口落一条进度（背包/放置/死亡触发最终都走它）。
+    assert!(env.drops.grant_advancement(
+        conn_id,
+        "minecraft:story/root",
+        "crafting_table",
+        1_700_000_000_000,
+    ));
+
+    for q in [
+        "/api/advancements?username=AdvE2EPlayer".to_string(),
+        format!("/api/advancements?uuid={uuid}"),
+    ] {
+        let (st, b) = http(env.admin, "GET", &q, "").await;
+        assert_eq!(st, 200, "{q}: {}", String::from_utf8_lossy(&b));
+        let v = j(&b);
+        assert_eq!(v["definition_count"], 1866);
+        assert_eq!(v["online"], true);
+        assert_eq!(v["progressed_count"], 1);
+        assert_eq!(v["unlocked_count"], 1);
+        assert_eq!(v["criteria_granted"], 1);
+        let row = v["advancements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "minecraft:story/root")
+            .expect("granted advancement must be listed");
+        assert_eq!(row["criteria"][0]["name"], "crafting_table");
+        assert_eq!(row["criteria"][0]["date_ms"], 1_700_000_000_000i64);
+    }
+
+    // 无此人 / 空参数：400 口径（与既有按玩家端点一致）。
+    let (st, _) = http(env.admin, "GET", "/api/advancements?username=GhostPlayer", "").await;
+    assert_eq!(st, 400);
+    let (st, _) = http(env.admin, "GET", "/api/advancements?uuid=", "").await;
+    assert_eq!(st, 400);
+
+    env.drops.stop_global_tick();
+    env.shutdown.store(true, Ordering::SeqCst);
+    let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
+}
+
+/// P116：`POST /api/mob-spawn {category:"villager"}` 真链路：生成入池后
+/// `/api/mobs` 列为 villager、`/api/trades` 可见、`/api/trade-open` 可开窗
+/// （真服 ticker drain + 真管理服）。boot 的 NetConfig 未开生物/交易开关，
+/// join 后在同一 drops 上打开（生产 main 启动期注入同款）。
+#[tokio::test]
+async fn admin_mob_spawn_villager_lists_and_opens_trade() {
+    let env = boot().await;
+    let _s = join(env.game, "VillagerTrader").await;
+    for _ in 0..50 {
+        let (_, b) = http(env.admin, "GET", "/api/online", "").await;
+        if j(&b)["count"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    env.drops.set_mobs_enabled(true);
+    env.drops.set_trading_enabled(true);
+
+    // 400 口径：不带 category 的村民请求走被动语义、类别配错类型、未知类别。
+    for body in [
+        r#"{"type":"villager"}"#,
+        r#"{"type":"pig","category":"villager"}"#,
+        r#"{"type":"villager","category":"weird"}"#,
+    ] {
+        let (st, _) = http(env.admin, "POST", "/api/mob-spawn", body).await;
+        assert_eq!(st, 400, "body {body} must be rejected");
+    }
+
+    let (st, b) = http(
+        env.admin,
+        "POST",
+        "/api/mob-spawn",
+        r#"{"type":"minecraft:villager","category":"villager","near":"VillagerTrader"}"#,
+    )
+    .await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    let v = j(&b);
+    assert_eq!(v["queued"], true);
+    assert_eq!(v["category"], "villager");
+    assert_eq!(v["type"], "villager");
+
+    // 全服 ticker drain 后进池：/api/mobs 列出 villager。
+    let mut villager_id = None;
+    for _ in 0..50 {
+        let (st, b) = http(env.admin, "GET", "/api/mobs", "").await;
+        assert_eq!(st, 200);
+        let list = j(&b);
+        if let Some(m) = list["mobs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["type"] == "villager")
+        {
+            assert_eq!(m["category"], "villager");
+            villager_id = Some(m["id"].as_i64().unwrap());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let villager_id = villager_id.expect("spawned villager must enter the pool via ticker drain");
+
+    // 交易卡可见同一实体（5 条 offers）。
+    let (st, b) = http(env.admin, "GET", "/api/trades", "").await;
+    assert_eq!(st, 200);
+    let trades = j(&b);
+    let villager = trades["villagers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == villager_id)
+        .expect("spawned villager must be listed by /api/trades");
+    assert_eq!(villager["offers"].as_array().unwrap().len(), 5);
+
+    // 开交易窗：只入队，200 queued。
+    let (st, b) = http(
+        env.admin,
+        "POST",
+        "/api/trade-open",
+        &format!(r#"{{"username":"VillagerTrader","entity_id":{villager_id}}}"#),
+    )
+    .await;
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+    assert_eq!(j(&b)["queued"], true);
+
+    env.drops.stop_global_tick();
+    env.shutdown.store(true, Ordering::SeqCst);
+    let _ = std::fs::remove_dir_all(env.world_dir.parent().unwrap());
+}

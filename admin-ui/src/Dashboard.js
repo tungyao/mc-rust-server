@@ -177,6 +177,48 @@ const dashboardTemplate = `
       </n-table>
     </n-card>
 
+    <n-card size="small" title="成就进度（P103 只读 / P116）">
+      <n-alert type="info" :show-icon="false">
+        只读查询，真相源为 redb <code>advancements</code> 表 / 进程内存镜像（同 Join 下发的那份）；
+        离线玩家只要有落盘记录也可查。定义总数恒为 P103 静态表；
+        legacy 无 redb 时进度只在内存、重启即丢（见响应 storage_mode）。未知玩家 400 not found。
+      </n-alert>
+      <div class="row">
+        <span class="label">玩家文本</span>
+        <n-input v-model:value="advText" placeholder="username 或 uuid（离线也可填）" clearable size="small" style="width: 240px" @keyup.enter="loadAdvancements" />
+        <span class="label">或在线玩家</span>
+        <n-select v-model:value="advUser" :options="userOptions" filterable clearable
+                  placeholder="选择在线玩家" size="small" style="width: 200px" />
+        <n-button size="small" :disabled="!advText && !advUser" @click="loadAdvancements">查询</n-button>
+        <n-button size="tiny" @click="loadAdvancementSummary">只看定义总数</n-button>
+        <span class="muted">{{ advMsg }}</span>
+      </div>
+      <div class="row">
+        <span class="label">定义总数</span><code>{{ advData?.definition_count ?? '—' }}</code>
+        <span class="label">可见树</span><code>{{ advData?.visible_count ?? '—' }}</code>
+        <span class="label">有进度</span><code>{{ advData?.progressed_count ?? '—' }}</code>
+        <span class="label">已解锁(done)</span><code>{{ advData?.unlocked_count ?? '—' }}</code>
+        <span class="label">已授 criterion</span><code>{{ advData?.criteria_granted ?? '—' }}</code>
+        <span class="label">存储</span><code>{{ advData?.storage_mode || '—' }}</code>
+        <span class="label">在线</span><code>{{ advData ? (advData.online ? '是' : '否') : '—' }}</code>
+      </div>
+      <n-table :bordered="true" :single-line="false" size="small">
+        <thead><tr><th>成就 id</th><th>父级</th><th>类型</th><th>完成</th><th>criterion 进度</th><th>明细（name@date_ms）</th></tr></thead>
+        <tbody>
+          <tr v-for="a in advRows" :key="a.id">
+            <td>{{ a.id }}</td>
+            <td>{{ a.parent || '—' }}</td>
+            <td>{{ a.visible ? (a.frame || '可见') : '隐藏' }}</td>
+            <td>{{ a.done ? '是' : '否' }}</td>
+            <td>{{ a.criteria_done }} / {{ a.criteria_total }}</td>
+            <td>{{ fmtAdvCriteria(a) }}</td>
+          </tr>
+          <tr v-if="!advRows.length"><td colspan="6" class="muted">尚无已查询的成就进度（在上方选玩家后点查询；无参数查询只看定义总数）</td></tr>
+        </tbody>
+      </n-table>
+      <template #footer><span class="muted">GET /api/advancements（只读）：无参 = 定义总数；?uuid= / ?username= / ?identity= 查单个玩家；未知 400 not found。redb 旧库无 advancements 表按零进度处理。</span></template>
+    </n-card>
+
     <n-card size="small" title="发放物品">
       <div class="row">
         <span class="label">玩家</span>
@@ -342,7 +384,7 @@ const dashboardTemplate = `
       <template #footer><span class="muted">断线写 redb block_entities 表，重进 Join 恢复；不发 0x06，不改包流。快照含 persisted/owner/last_saved/screen_open。</span></template>
     </n-card>
 
-    <n-card size="small" title="生物（P102 / P109 敌对）">
+    <n-card size="small" title="生物（P102 被动 / P109 敌对 / P116 村民）">
       <div class="row">
         <span class="label">类型</span>
         <n-select v-model:value="mobType" :options="mobTypeOptions" size="small" style="width: 150px" />
@@ -356,7 +398,7 @@ const dashboardTemplate = `
         <span class="muted">{{ mobMsg }}</span>
       </div>
       <pre class="kv">{{ mobText }}</pre>
-      <template #footer><span class="muted">敌对生物需 category=hostile；AI/攻击受 NetConfig 开关控制，库默认关、生产开。</span></template>
+      <template #footer><span class="muted">敌对需 category=hostile、村民需 category=villager（P116，与被动同形状，POST /api/mob-spawn {type,category="villager"}）；村民生成入池后出现在下方交易卡，可开交易窗。AI/攻击受 NetConfig 开关控制，库默认关、生产开。</span></template>
     </n-card>
 
     <n-card size="small" title="载具（P107）">
@@ -429,7 +471,7 @@ const dashboardTemplate = `
           <tr v-if="!tradeRows.length"><td colspan="10" class="muted">当前无村民（池内无 villager 实体时报价为空）</td></tr>
         </tbody>
       </n-table>
-      <template #footer><span class="muted">GET /api/trades（5s 轮询；无 ok 字段，enabled 在顶层）+ POST /api/trade-open {username, entity_id}（只入队开窗；需要在线 username，不是 UUID）。若下拉为空说明池内暂无村民。</span></template>
+      <template #footer><span class="muted">GET /api/trades（5s 轮询；无 ok 字段，enabled 在顶层）+ POST /api/trade-open {username, entity_id}（只入队开窗；需要在线 username，不是 UUID）。若下拉为空，用上方生物卡以 category=villager 生成村民（P116）。</span></template>
     </n-card>
 
     <n-card size="small" title="红石（P101，只读）">
@@ -842,6 +884,37 @@ export const Dashboard = {
     const statRows = ref([]);
     const statMsg = ref('');
 
+    // P116 成就进度（只读）：GET /api/advancements（无参汇总 / ?identity= 单玩家）。
+    const advData = ref(null);
+    const advUser = ref(null);
+    const advText = ref('');
+    const advMsg = ref('');
+    const advRows = computed(() => advData.value?.advancements || []);
+    function fmtAdvCriteria(a) {
+      return (a.criteria || []).map(c => `${c.name}@${c.date_ms}`).join(', ') || '—';
+    }
+    async function loadAdvancementSummary() {
+      try {
+        advData.value = await jget('/api/advancements');
+        advMsg.value = advData.value?.ok ? `定义总数 ${advData.value.definition_count}` : JSON.stringify(advData.value);
+      } catch (e) { advMsg.value = 'advancements failed: ' + e; }
+    }
+    async function loadAdvancements() {
+      const identity = (advText.value || '').trim() || advUser.value;
+      if (!identity) { message.warning('请输入 username/uuid 或选择在线玩家'); return; }
+      try {
+        const r = await jget('/api/advancements?identity=' + encodeURIComponent(identity));
+        if (r.ok) {
+          advData.value = r;
+          advMsg.value = `共 ${r.progressed_count} 条有进度（已解锁 ${r.unlocked_count}）`;
+        } else {
+          advData.value = null;
+          advMsg.value = r.error || JSON.stringify(r);
+          message.error(advMsg.value);
+        }
+      } catch (e) { advMsg.value = 'advancements failed: ' + e; message.error(advMsg.value); }
+    }
+
     const tierOptions = computed(() => (toolCatalog.value?.tiers || []).map(t =>
       ({ label: `${t.tier} · ${t.name}`, value: t.tier })));
     const toolOptions = computed(() => (toolCatalog.value?.tools || [])
@@ -1207,10 +1280,12 @@ export const Dashboard = {
       { label: '僵尸 hostile', value: 'zombie' },
       { label: '骷髅 hostile', value: 'skeleton' },
       { label: '蜘蛛 hostile', value: 'spider' },
+      { label: '村民 villager', value: 'villager' },
     ];
     const mobCategoryOptions = [
       { label: '被动', value: 'passive' },
       { label: '敌对', value: 'hostile' },
+      { label: '村民', value: 'villager' },
     ];
     async function refreshMobs() {
       try {
@@ -1697,7 +1772,7 @@ export const Dashboard = {
         loadTools(), loadRecipes(), loadCraft9(), refreshMobs(),
         refreshVehicles(), refreshTrades(), refreshRedstone(), refreshEffects(),
         refreshChatlog(), loadTab(), refreshTeams(), refreshScoreboard(),
-        refreshTimeWeatherGet(),
+        refreshTimeWeatherGet(), loadAdvancementSummary(),
       ]);
       timers.push(setInterval(refreshWorld, 5000));
       timers.push(setInterval(refreshOnline, 2000));
@@ -1734,6 +1809,7 @@ export const Dashboard = {
       xpUser, xpAmount, xpMsg, grantXp,
       foodUser, foodValue, satValue, foodMsg, setFood,
       statUser, statFrom, statTo, statRows, statMsg, loadStats,
+      advData, advUser, advText, advMsg, advRows, fmtAdvCriteria, loadAdvancements, loadAdvancementSummary,
       mobs, mobText, mobType, mobTypeOptions, mobCategory, mobCategoryOptions,
       mobNear, mobMsg, mobBusy, spawnMob, killAllMobs,
       timeGet, weatherGet, timeWeatherGetMsg, timeWeatherGetText, refreshTimeWeatherGet,

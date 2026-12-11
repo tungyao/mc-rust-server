@@ -1,6 +1,7 @@
 //! mc-server: Bevy App组装 + 50ms主循环，只兼容26.3/777
 //! 模块：config/resources/systems/net_thread/play/movement/persist/admin
 mod admin;
+mod admin_advancements; // P116：GET /api/advancements 只读成就进度（与 lib.rs 同步声明）
 mod admin_effects;
 mod admin_enchant; // P106：/api/enchant 真附魔组件写入
 mod admin_redstone; // P101：/api/redstone 只读快照（独立小模块避 admin.rs 预算）
