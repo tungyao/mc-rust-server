@@ -1,13 +1,18 @@
 {
   "id": "p117-drink-hold",
   "title": "p117 蓄饮:RELEASE_USE_ITEM双源确认+喝药举起等待状态机(P114残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p117",
   "priority": "p3",
   "deps": [],
   "branch": "p117-drink-hold",
   "created": "2026-12-11T08:17:26+00:00",
-  "updated": "2026-12-11T08:17:26+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-11T08:59:02+00:00",
+  "detail": "蓄饮:RELEASE_USE_ITEM线上序号6四源确认(wiki旧表5已判定过期)+32tick双源时长,pending per-conn表+唯一ticker到期结算,松开/切槽/断线/重生/冲突取消不消耗;drink_hold库默认关生产main开可回退;6114eec;protocol227+network289+drink_hold5+potion9(合并后);滞留云仍无模型",
+  "files": [
+    "mc-protocol/play_block.rs",
+    "mc-network/drop_state/drink_hold.rs",
+    "login_route/potion_drink.rs",
+    "tests/potion_drink_hold.rs"
+  ]
 }
