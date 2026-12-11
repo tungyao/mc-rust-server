@@ -22,6 +22,10 @@
 //! 无元素，wiki 的 Scaling/Speed/Weight 为数组元素内部字段，空数组不出现），
 //! `block_count` 本服传 0（不做方块破坏清单），`knockback` 传 None（无实体物理）。
 //! 拒绝负数/越界/非空池/截断，不错位整条流。
+//! P119 判断：池元素布局已由 vanilla 26.3 `ExplosionParticleInfo`
+//! 核实（`ParticleOptions` + Float scaling + Float speed），但填充非空池
+//! 会改变爆炸包形状且当前无调用方需要（后台爆炸保持空池、旧 e2e 逐字节
+//! 不变）；如需启用，再在此补元素 codec 与 API 参数。
 
 use crate::packets::codec::{
     encode_packet, read_bool, read_f32_be, read_f64_be, read_i32_be, write_bool, write_f32_be,

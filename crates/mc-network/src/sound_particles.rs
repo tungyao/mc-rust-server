@@ -21,17 +21,26 @@
 //!   缺 blockstate/坏 count），通过后按给定方块视距扇出，返回接收者数。
 //! - 开关 `sound_particles` 默认关闭，旧包流逐字节不变；生产入口显式打开。
 //!
-//! 残留：爆炸完整表现（Explode 0x24 knockback/粒子池）；item/vibration/trail
-//! 等复杂粒子 data；SoundEvent registry id 发送（服务端恒内联）；
+//! 残留：爆炸完整表现（Explode 0x24 knockback/粒子池仍空，见
+//! `mc-protocol::packets::play_explode` P119 判断注）；
+//! SoundEvent registry id 发送（服务端恒内联）；
 //! AdminState 无声音/粒子快照（无状态可查，纯触发）。
+//! P119：P110 残留的 15 型复杂粒子（geyser 系/dragon_breath/effect/
+//! entity_effect/tinted_leaves/sculk_charge/flash/instant_effect/item/
+//! vibration/trail/shriek）已在 codec 层实现并经本模块工厂可选参数发射
+//!（双源对照表见 `mc-protocol::packets::play_effects` 模块头；旧参数路径
+//! 逐字节不变，开关关闭时旧包流同样不变）。
 
 use crate::broadcast::BroadcastHub;
 use mc_protocol::packets::{
     LevelEvent, LevelParticles, ParticleData, SoundCategory, SoundEffect, SoundEventRef,
-    LEVEL_EVENT_BLOCK_BREAK, LEVEL_EVENT_EXPLOSION_STANDIN, PARTICLE_BLOCK,
-    PARTICLE_BLOCK_CRUMBLE, PARTICLE_BLOCK_MARKER, PARTICLE_DUST,
-    PARTICLE_DUST_COLOR_TRANSITION, PARTICLE_DUST_PILLAR, PARTICLE_FALLING_DUST,
-    PARTICLE_MAX_KNOWN_ID, PLAY_LEVEL_EVENT_S2C_ID, PLAY_LEVEL_PARTICLES_S2C_ID,
+    VibrationSource, LEVEL_EVENT_BLOCK_BREAK, LEVEL_EVENT_EXPLOSION_STANDIN, PARTICLE_BLOCK,
+    PARTICLE_BLOCK_CRUMBLE, PARTICLE_BLOCK_MARKER, PARTICLE_DRAGON_BREATH, PARTICLE_DUST,
+    PARTICLE_DUST_COLOR_TRANSITION, PARTICLE_DUST_PILLAR, PARTICLE_EFFECT,
+    PARTICLE_ENTITY_EFFECT, PARTICLE_FALLING_DUST, PARTICLE_FLASH, PARTICLE_GEYSER,
+    PARTICLE_GEYSER_BASE, PARTICLE_GEYSER_POOF, PARTICLE_GEYSER_PLUME, PARTICLE_INSTANT_EFFECT,
+    PARTICLE_ITEM, PARTICLE_MAX_KNOWN_ID, PARTICLE_SCULK_CHARGE, PARTICLE_SHRIEK,
+    PARTICLE_TINTED_LEAVES, PARTICLE_TRAIL, PARTICLE_VIBRATION, PLAY_LEVEL_EVENT_S2C_ID,
 };
 use mc_world::AIR_BLOCK_ID;
 
@@ -61,12 +70,37 @@ pub enum EffectOpError {
     BadVolume(f32),
     BadPitch(f32),
     UnknownParticle(i32),
-    UnsupportedParticle(i32),
     MissingBlockState(i32),
     BadState(i32),
     BadCount(i32),
     BadColor(String),
     BadScale(f32),
+    /// P119：spell/power 系非有限 power。
+    BadPower(f32),
+    /// P119：sculk_charge 非有限 roll。
+    BadRoll(f32),
+    /// P119：geyser_base/poof 非有限 burst impulse。
+    BadBurstImpulse(f32),
+    /// P119：shriek 负 delay。
+    BadDelay(i32),
+    /// P119：geyser 非正 water_blocks。
+    BadWaterBlocks(i32),
+    /// P119：item 粒子缺 item（注册表 id 必填）。
+    MissingItem(i32),
+    /// P119：item id 非法（<=0；0=air 与模板非空约束冲突）。
+    BadItem(i32),
+    /// P119：item count 非 1..=99。
+    BadItemCount(i32),
+    /// P119：trail 负 duration。
+    BadDuration(i32),
+    /// P119：vibration 负 ticks。
+    BadTicks(i32),
+    /// P119：vibration entity 源负 entity_id。
+    BadEntity(i32),
+    /// P119：vibration entity eye_height 非有限。
+    BadEyeHeight(f32),
+    /// P119：trail target 非有限/越界。
+    BadTarget(String),
 }
 
 /// 进服提示音包体（本人直写；pos 取脚底中心，×8 定点由 codec 一次缩放）。
@@ -244,34 +278,81 @@ fn is_block_state_particle(particle: i32) -> bool {
     )
 }
 
-/// data 型但本服未实现的粒子（与 codec 拒绝表同集合；出现即 400）。
-fn is_unsupported_particle(particle: i32) -> bool {
-    matches!(particle, 7 | 8 | 9 | 10 | 15 | 23 | 28 | 46 | 48 | 52 | 56 | 57 | 58 | 59 | 115)
+/// P119 后台手动粒子可选参数（全部缺省向后兼容：旧 blockstate/color/scale
+/// 路径逐字节不变；新字段仅对相应粒子型生效，其余型忽略）。
+/// 字段含义与缺省值见 [`make_particles_body`] 文档。
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ManualParticleOptions {
+    /// block 系：blockstate 全局 palette id（>=0，必填）。
+    pub blockstate: Option<i32>,
+    /// dust 系起始色 / spell 系 RGB 色 / color 系 ARGB 色 / trail 色。
+    pub color: Option<i32>,
+    /// dust 系缩放（有限）。
+    pub scale: Option<f32>,
+    /// dragon_breath/effect/instant_effect 功率（有限，缺省 1.0）。
+    pub power: Option<f32>,
+    /// sculk_charge 滚转角（有限，缺省 0.0）。
+    pub roll: Option<f32>,
+    /// shriek 延迟 tick（>=0，缺省 0）。
+    pub delay: Option<i32>,
+    /// geyser 系水量（>=1，缺省 1）。
+    pub water_blocks: Option<i32>,
+    /// geyser_base/poof 起始冲量（有限，缺省 1.0）。
+    pub burst_impulse: Option<f32>,
+    /// item 粒子物品注册表 id（必填，>=1；0=air 不可）。
+    pub item: Option<i32>,
+    /// item 粒子数量（1..=99，缺省 1）。
+    pub item_count: Option<i32>,
+    /// trail 目标点（缺省粒子原点坐标，须有限且在世界边境内）。
+    pub target: Option<(f64, f64, f64)>,
+    /// trail 存活 tick（>=0，缺省 10）。
+    pub duration: Option<i32>,
+    /// vibration block 源目标方块坐标（缺省粒子所在方块，须有限且在边境内）。
+    pub vibration_dest: Option<(f64, f64, f64)>,
+    /// vibration entity 源实体 id（>=0；在位时优先于 vibration_dest）。
+    pub vibration_entity: Option<i32>,
+    /// vibration entity 源眼高（有限，缺省 1.62）。
+    pub eye_height: Option<f32>,
+    /// vibration 到达 tick（>=0，缺省 10）。
+    pub ticks: Option<i32>,
 }
 
 /// 后台手动粒子包体：`particle` 为注册表数字 id；block 系须带 `blockstate`
 ///（>=0）；dust 系 color/scale 缺省（红/1.0，transition 红→绿）；count 1..=1000；
-/// 未知 id（<0/>127）或未实现 data 型即 400。返回（包体，方块坐标）。
-#[allow(clippy::too_many_arguments)]
+/// P119 起十五型复杂粒子按 `opts` 发射（缺省见 [`ManualParticleOptions`]、
+/// ARGB color 系缺省 -1=全白不透明）；未知 id（<0/>127）即 400。
+/// 返回（包体，方块坐标）。
 pub fn make_particles_body(
     particle: i32,
     x: f64,
     y: f64,
     z: f64,
     count: i32,
-    blockstate: Option<i32>,
-    color: Option<i32>,
-    scale: Option<f32>,
+    opts: ManualParticleOptions,
 ) -> Result<(Vec<u8>, (i32, i32, i32)), EffectOpError> {
     if !(0..=PARTICLE_MAX_KNOWN_ID).contains(&particle) {
         return Err(EffectOpError::UnknownParticle(particle));
     }
-    if is_unsupported_particle(particle) {
-        return Err(EffectOpError::UnsupportedParticle(particle));
-    }
     if !(EFFECT_PARTICLE_COUNT_MIN..=EFFECT_PARTICLE_COUNT_MAX).contains(&count) {
         return Err(EffectOpError::BadCount(count));
     }
+    let blockstate = opts.blockstate;
+    let color = opts.color;
+    let scale = opts.scale;
+    let checked_power = |v: Option<f32>| -> Result<f32, EffectOpError> {
+        let power = v.unwrap_or(1.0);
+        if !power.is_finite() {
+            return Err(EffectOpError::BadPower(power));
+        }
+        Ok(power)
+    };
+    let checked_water_blocks = |v: Option<i32>| -> Result<i32, EffectOpError> {
+        let water_blocks = v.unwrap_or(1);
+        if water_blocks < 1 {
+            return Err(EffectOpError::BadWaterBlocks(water_blocks));
+        }
+        Ok(water_blocks)
+    };
     let data = if is_block_state_particle(particle) {
         let state = blockstate.ok_or(EffectOpError::MissingBlockState(particle))?;
         if state < 0 {
@@ -294,6 +375,86 @@ pub fn make_particles_body(
             to_color: 0x00FF00,
             scale,
         }
+    } else if matches!(particle, PARTICLE_GEYSER | PARTICLE_GEYSER_PLUME) {
+        ParticleData::Geyser { water_blocks: checked_water_blocks(opts.water_blocks)? }
+    } else if matches!(particle, PARTICLE_GEYSER_BASE | PARTICLE_GEYSER_POOF) {
+        let burst = opts.burst_impulse.unwrap_or(1.0);
+        if !burst.is_finite() {
+            return Err(EffectOpError::BadBurstImpulse(burst));
+        }
+        ParticleData::GeyserBase {
+            water_blocks: checked_water_blocks(opts.water_blocks)?,
+            burst_impulse_base: burst,
+        }
+    } else if particle == PARTICLE_DRAGON_BREATH {
+        ParticleData::Power { power: checked_power(opts.power)? }
+    } else if matches!(particle, PARTICLE_EFFECT | PARTICLE_INSTANT_EFFECT) {
+        ParticleData::Spell { color: color.unwrap_or(0xFF0000), power: checked_power(opts.power)? }
+    } else if matches!(
+        particle,
+        PARTICLE_ENTITY_EFFECT | PARTICLE_TINTED_LEAVES | PARTICLE_FLASH
+    ) {
+        // ARGB 色：缺省 -1（不透明白；alpha=0 客户端不可见）。
+        ParticleData::Color { color: color.unwrap_or(-1) }
+    } else if particle == PARTICLE_SCULK_CHARGE {
+        let roll = opts.roll.unwrap_or(0.0);
+        if !roll.is_finite() {
+            return Err(EffectOpError::BadRoll(roll));
+        }
+        ParticleData::SculkCharge { roll }
+    } else if particle == PARTICLE_SHRIEK {
+        let delay = opts.delay.unwrap_or(0);
+        if delay < 0 {
+            return Err(EffectOpError::BadDelay(delay));
+        }
+        ParticleData::Shriek { delay }
+    } else if particle == PARTICLE_ITEM {
+        let item_id = opts.item.ok_or(EffectOpError::MissingItem(particle))?;
+        if item_id <= 0 {
+            return Err(EffectOpError::BadItem(item_id));
+        }
+        let item_count = opts.item_count.unwrap_or(1);
+        if !(1..=99).contains(&item_count) {
+            return Err(EffectOpError::BadItemCount(item_count));
+        }
+        ParticleData::Item { item_id, count: item_count }
+    } else if particle == PARTICLE_VIBRATION {
+        let ticks = opts.ticks.unwrap_or(10);
+        if ticks < 0 {
+            return Err(EffectOpError::BadTicks(ticks));
+        }
+        let source = if let Some(entity_id) = opts.vibration_entity {
+            if entity_id < 0 {
+                return Err(EffectOpError::BadEntity(entity_id));
+            }
+            let eye_height = opts.eye_height.unwrap_or(1.62);
+            if !eye_height.is_finite() {
+                return Err(EffectOpError::BadEyeHeight(eye_height));
+            }
+            VibrationSource::Entity { entity_id, eye_height }
+        } else {
+            let (dx, dy, dz) = match opts.vibration_dest {
+                Some(d) => check_effect_pos(d.0, d.1, d.2)
+                    .map_err(|_| EffectOpError::BadTarget("vibration dest out of range".into()))?,
+                None => (x.floor() as i32, y.floor() as i32, z.floor() as i32),
+            };
+            VibrationSource::Block { x: dx, y: dy, z: dz }
+        };
+        ParticleData::Vibration { source, ticks }
+    } else if particle == PARTICLE_TRAIL {
+        let duration = opts.duration.unwrap_or(10);
+        if duration < 0 {
+            return Err(EffectOpError::BadDuration(duration));
+        }
+        let target = match opts.target {
+            Some(t) => {
+                check_effect_pos(t.0, t.1, t.2)
+                    .map_err(|_| EffectOpError::BadTarget("trail target out of range".into()))?;
+                t
+            }
+            None => (x, y, z),
+        };
+        ParticleData::Trail { target, color: color.unwrap_or(0xFFFFFF), duration }
     } else {
         ParticleData::None
     };
@@ -453,47 +614,171 @@ mod tests {
     #[test]
     fn make_particles_body_validates_like_admin_400() {
         // block 系带 blockstate；dust 缺省红/1.0；None 型零 data。
-        let (body, pos) =
-            make_particles_body(PARTICLE_BLOCK, 1.0, 64.0, 1.0, 10, Some(9), None, None).unwrap();
+        let (body, pos) = make_particles_body(
+            PARTICLE_BLOCK,
+            1.0,
+            64.0,
+            1.0,
+            10,
+            ManualParticleOptions { blockstate: Some(9), ..Default::default() },
+        )
+        .unwrap();
         assert_eq!(pos, (1, 64, 1));
         let (p, _) = PLevelParticles::decode_body(&body).unwrap();
         assert_eq!(p.data, ParticleData::BlockState { state: 9 });
         assert_eq!(p.count, 10);
-        let (body, _) =
-            make_particles_body(PARTICLE_DUST, 0.0, 64.0, 0.0, 5, None, None, None).unwrap();
+        let (body, _) = make_particles_body(
+            PARTICLE_DUST,
+            0.0,
+            64.0,
+            0.0,
+            5,
+            ManualParticleOptions::default(),
+        )
+        .unwrap();
         let (p, _) = PLevelParticles::decode_body(&body).unwrap();
         assert_eq!(p.data, ParticleData::Dust { color: 0xFF0000, scale: 1.0 });
-        let (body, _) = make_particles_body(69, 0.0, 64.0, 0.0, 1, None, None, None).unwrap();
+        let (body, _) =
+            make_particles_body(69, 0.0, 64.0, 0.0, 1, ManualParticleOptions::default()).unwrap();
         let (p, _) = PLevelParticles::decode_body(&body).unwrap();
         assert_eq!(p.data, ParticleData::None);
-        // 400 口径：未知 id/未实现 data 型/缺 blockstate/负 state/坏 count。
+        // 400 口径：未知 id/缺 blockstate/负 state/坏 count/坏 scale。
         assert!(matches!(
-            make_particles_body(128, 0.0, 64.0, 0.0, 1, None, None, None),
+            make_particles_body(128, 0.0, 64.0, 0.0, 1, ManualParticleOptions::default()),
             Err(EffectOpError::UnknownParticle(128))
         ));
         assert!(matches!(
-            make_particles_body(-1, 0.0, 64.0, 0.0, 1, None, None, None),
+            make_particles_body(-1, 0.0, 64.0, 0.0, 1, ManualParticleOptions::default()),
             Err(EffectOpError::UnknownParticle(-1))
         ));
         assert!(matches!(
-            make_particles_body(PARTICLE_ITEM, 0.0, 64.0, 0.0, 1, None, None, None),
-            Err(EffectOpError::UnsupportedParticle(57))
+            make_particles_body(PARTICLE_ITEM, 0.0, 64.0, 0.0, 1, ManualParticleOptions::default()),
+            Err(EffectOpError::MissingItem(57))
         ));
         assert!(matches!(
-            make_particles_body(PARTICLE_BLOCK, 0.0, 64.0, 0.0, 1, None, None, None),
+            make_particles_body(PARTICLE_BLOCK, 0.0, 64.0, 0.0, 1, ManualParticleOptions::default()),
             Err(EffectOpError::MissingBlockState(1))
         ));
         assert!(matches!(
-            make_particles_body(PARTICLE_FALLING_DUST, 0.0, 64.0, 0.0, 1, Some(-2), None, None),
+            make_particles_body(
+                PARTICLE_FALLING_DUST,
+                0.0,
+                64.0,
+                0.0,
+                1,
+                ManualParticleOptions { blockstate: Some(-2), ..Default::default() }
+            ),
             Err(EffectOpError::BadState(-2))
         ));
         assert!(matches!(
-            make_particles_body(PARTICLE_BLOCK, 0.0, 64.0, 0.0, 0, Some(1), None, None),
+            make_particles_body(
+                PARTICLE_BLOCK,
+                0.0,
+                64.0,
+                0.0,
+                0,
+                ManualParticleOptions { blockstate: Some(1), ..Default::default() }
+            ),
             Err(EffectOpError::BadCount(0))
         ));
         assert!(matches!(
-            make_particles_body(PARTICLE_DUST, 0.0, 64.0, 0.0, 1, None, None, Some(f32::NAN)),
+            make_particles_body(
+                PARTICLE_DUST,
+                0.0,
+                64.0,
+                0.0,
+                1,
+                ManualParticleOptions { scale: Some(f32::NAN), ..Default::default() }
+            ),
             Err(EffectOpError::BadScale(_))
+        ));
+        // P119 复杂型缺省组包（item 带 id、trail 缺省目标=原点、vibration 缺省块源）。
+        let (body, _) = make_particles_body(
+            PARTICLE_ITEM,
+            0.0,
+            64.0,
+            0.0,
+            1,
+            ManualParticleOptions { item: Some(55), ..Default::default() },
+        )
+        .unwrap();
+        let (p, _) = PLevelParticles::decode_body(&body).unwrap();
+        assert_eq!(p.data, ParticleData::Item { item_id: 55, count: 1 });
+        let (body, _) = make_particles_body(
+            mc_protocol::packets::PARTICLE_TRAIL,
+            1.0,
+            64.0,
+            2.0,
+            1,
+            ManualParticleOptions::default(),
+        )
+        .unwrap();
+        let (p, _) = PLevelParticles::decode_body(&body).unwrap();
+        assert_eq!(
+            p.data,
+            ParticleData::Trail { target: (1.0, 64.0, 2.0), color: 0xFFFFFF, duration: 10 }
+        );
+        let (body, _) = make_particles_body(
+            mc_protocol::packets::PARTICLE_VIBRATION,
+            3.7,
+            64.2,
+            -1.2,
+            1,
+            ManualParticleOptions::default(),
+        )
+        .unwrap();
+        let (p, _) = PLevelParticles::decode_body(&body).unwrap();
+        assert_eq!(
+            p.data,
+            ParticleData::Vibration {
+                source: VibrationSource::Block { x: 3, y: 64, z: -2 },
+                ticks: 10
+            }
+        );
+        // P119 400 口径：坏 item/count、负 delay、非正 water_blocks。
+        assert!(matches!(
+            make_particles_body(
+                PARTICLE_ITEM,
+                0.0,
+                64.0,
+                0.0,
+                1,
+                ManualParticleOptions { item: Some(0), ..Default::default() }
+            ),
+            Err(EffectOpError::BadItem(0))
+        ));
+        assert!(matches!(
+            make_particles_body(
+                PARTICLE_ITEM,
+                0.0,
+                64.0,
+                0.0,
+                1,
+                ManualParticleOptions { item: Some(1), item_count: Some(100), ..Default::default() }
+            ),
+            Err(EffectOpError::BadItemCount(100))
+        ));
+        assert!(matches!(
+            make_particles_body(
+                mc_protocol::packets::PARTICLE_SHRIEK,
+                0.0,
+                64.0,
+                0.0,
+                1,
+                ManualParticleOptions { delay: Some(-1), ..Default::default() }
+            ),
+            Err(EffectOpError::BadDelay(-1))
+        ));
+        assert!(matches!(
+            make_particles_body(
+                mc_protocol::packets::PARTICLE_GEYSER,
+                0.0,
+                64.0,
+                0.0,
+                1,
+                ManualParticleOptions { water_blocks: Some(0), ..Default::default() }
+            ),
+            Err(EffectOpError::BadWaterBlocks(0))
         ));
     }
 }

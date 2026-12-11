@@ -308,9 +308,11 @@ pub fn handle_splash_landings(
             landing.pos.1,
             landing.pos.2,
             SPLASH_PARTICLE_COUNT,
-            None,
-            Some(SPLASH_PARTICLE_COLOR),
-            Some(1.0),
+            crate::sound_particles::ManualParticleOptions {
+                color: Some(SPLASH_PARTICLE_COLOR),
+                scale: Some(1.0),
+                ..Default::default()
+            },
         ) {
             hub.broadcast(0, chunk, PLAY_LEVEL_PARTICLES_S2C_ID, &pbody);
         }

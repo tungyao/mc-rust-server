@@ -4,7 +4,9 @@
 //! `POST /api/effects/sound`（手动音效：sound + 可选 category/volume/pitch +
 //! 必选 x/y/z，按方块视距扇出）、
 //! `POST /api/effects/particles`（手动粒子：particle + 必选 x/y/z + 可选
-//! count/blockstate/color/scale，按方块视距扇出）、
+//! count/blockstate/color/scale 与 P119 复杂参数 power/roll/delay/
+//! water_blocks/burst_impulse/item/item_count/target_*/duration/
+//! dest_*/entity_id/eye_height/ticks，按方块视距扇出）、
 //! `POST /api/effects/explode`（P110 手动爆炸：0x24，必选 x/y/z + 可选
 //! radius/sound，全服广播）。
 //! 与 P78 `/api/say` 同口径：走 hub 直发，不走 net 开关，空服也 200
@@ -31,6 +33,15 @@ struct SoundReq {
 
 /// P88 手动粒子请求（particle 必选：注册表数字 id；block 系须带 blockstate；
 /// dust 系 color/scale 缺省红/1.0；count 缺省 10；x/y/z 必选）。
+/// P119 追加可选字段（全部缺省向后兼容，旧请求逐字节不变）：
+/// power（dragon_breath/effect/instant_effect，缺省 1.0）、
+/// roll（sculk_charge，缺省 0.0）、delay（shriek，缺省 0）、
+/// water_blocks（geyser 系，缺省 1）、burst_impulse（geyser_base/poof，缺省 1.0）、
+/// item+item_count（item 粒子，item 必填、count 缺省 1）、
+/// target_x/y/z+duration（trail，target 三须同给、缺省原点，duration 缺省 10）、
+/// dest_x/y/z 或 entity_id+eye_height + ticks（vibration，缺省块源=粒子方块、
+/// ticks 缺省 10）。ARGB 色粒子（entity_effect/tinted_leaves/flash）的
+/// color 传有符号 i32（如全红=-65536），缺省 -1。
 #[derive(Deserialize)]
 struct ParticlesReq {
     particle: Option<i32>,
@@ -41,6 +52,23 @@ struct ParticlesReq {
     blockstate: Option<i32>,
     color: Option<i32>,
     scale: Option<f32>,
+    power: Option<f32>,
+    roll: Option<f32>,
+    delay: Option<i32>,
+    water_blocks: Option<i32>,
+    burst_impulse: Option<f32>,
+    item: Option<i32>,
+    item_count: Option<i32>,
+    target_x: Option<f64>,
+    target_y: Option<f64>,
+    target_z: Option<f64>,
+    duration: Option<i32>,
+    dest_x: Option<f64>,
+    dest_y: Option<f64>,
+    dest_z: Option<f64>,
+    entity_id: Option<i32>,
+    eye_height: Option<f32>,
+    ticks: Option<i32>,
 }
 
 /// P110 手动爆炸请求（x/y/z 必选；radius 缺省 4.0；sound 缺省 vanilla 全名）。
@@ -71,9 +99,6 @@ fn effect_error(e: mc_network::EffectOpError) -> AdminResponse {
         BadVolume(v) => AdminResponse::err(400, format!("bad volume {v} (must be finite)")),
         BadPitch(p) => AdminResponse::err(400, format!("bad pitch {p} (must be finite)")),
         UnknownParticle(p) => AdminResponse::err(400, format!("unknown particle {p}")),
-        UnsupportedParticle(p) => {
-            AdminResponse::err(400, format!("unsupported particle {p} (residual, not implemented)"))
-        }
         MissingBlockState(p) => {
             AdminResponse::err(400, format!("blockstate required for block-family particle {p}"))
         }
@@ -81,6 +106,29 @@ fn effect_error(e: mc_network::EffectOpError) -> AdminResponse {
         BadCount(c) => AdminResponse::err(400, format!("count must be 1..=1000, got {c}")),
         BadColor(m) => AdminResponse::err(400, format!("bad color: {m}")),
         BadScale(s) => AdminResponse::err(400, format!("bad scale {s} (must be finite)")),
+        BadPower(v) => AdminResponse::err(400, format!("bad power {v} (must be finite)")),
+        BadRoll(v) => AdminResponse::err(400, format!("bad roll {v} (must be finite)")),
+        BadBurstImpulse(v) => {
+            AdminResponse::err(400, format!("bad burst_impulse {v} (must be finite)"))
+        }
+        BadDelay(d) => AdminResponse::err(400, format!("bad delay {d} (must be >= 0)")),
+        BadWaterBlocks(w) => {
+            AdminResponse::err(400, format!("bad water_blocks {w} (must be >= 1)"))
+        }
+        MissingItem(p) => {
+            AdminResponse::err(400, format!("item required for item particle {p}"))
+        }
+        BadItem(i) => AdminResponse::err(400, format!("bad item {i} (must be >= 1)")),
+        BadItemCount(c) => {
+            AdminResponse::err(400, format!("bad item_count {c} (must be 1..=99)"))
+        }
+        BadDuration(d) => AdminResponse::err(400, format!("bad duration {d} (must be >= 0)")),
+        BadTicks(t) => AdminResponse::err(400, format!("bad ticks {t} (must be >= 0)")),
+        BadEntity(e) => AdminResponse::err(400, format!("bad entity_id {e} (must be >= 0)")),
+        BadEyeHeight(v) => {
+            AdminResponse::err(400, format!("bad eye_height {v} (must be finite)"))
+        }
+        BadTarget(m) => AdminResponse::err(400, format!("bad target: {m}")),
     }
 }
 
@@ -119,8 +167,9 @@ pub(crate) fn handle_effects_sound_post(state: &AdminState, body: &[u8]) -> Admi
 }
 
 /// P88 `POST /api/effects/particles`：手动粒子，按给定方块视距扇出。
-/// 400 口径：坏 json / 缺 particle / 缺 x/y/z / 未知 id / 未实现 data 型 /
-/// block 系缺 blockstate（或负）/ count 非 1..=1000 / dust scale 非有限。
+/// 400 口径：坏 json / 缺 particle / 缺 x/y/z / 未知 id /
+/// block 系缺 blockstate（或负）/ count 非 1..=1000 / dust scale 非有限；
+/// P119：target_*/dest_* 三元组须同给，复杂型缺参/坏参由 `make_*` 统一 400。
 pub(crate) fn handle_effects_particles_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     let req: ParticlesReq = match serde_json::from_slice(body) {
         Ok(r) => r,
@@ -134,15 +183,41 @@ pub(crate) fn handle_effects_particles_post(state: &AdminState, body: &[u8]) -> 
         (Some(x), Some(y), Some(z)) => (x, y, z),
         _ => return AdminResponse::err(400, "x/y/z required"),
     };
+    let target = match (req.target_x, req.target_y, req.target_z) {
+        (Some(tx), Some(ty), Some(tz)) => Some((tx, ty, tz)),
+        (None, None, None) => None,
+        _ => return AdminResponse::err(400, "target_x/target_y/target_z required together"),
+    };
+    let vibration_dest = match (req.dest_x, req.dest_y, req.dest_z) {
+        (Some(dx), Some(dy), Some(dz)) => Some((dx, dy, dz)),
+        (None, None, None) => None,
+        _ => return AdminResponse::err(400, "dest_x/dest_y/dest_z required together"),
+    };
+    let opts = mc_network::ManualParticleOptions {
+        blockstate: req.blockstate,
+        color: req.color,
+        scale: req.scale,
+        power: req.power,
+        roll: req.roll,
+        delay: req.delay,
+        water_blocks: req.water_blocks,
+        burst_impulse: req.burst_impulse,
+        item: req.item,
+        item_count: req.item_count,
+        target,
+        duration: req.duration,
+        vibration_dest,
+        vibration_entity: req.entity_id,
+        eye_height: req.eye_height,
+        ticks: req.ticks,
+    };
     let (body, (bx, _, bz)) = match mc_network::sound_particles::make_particles_body(
         particle,
         x,
         y,
         z,
         req.count.unwrap_or(10),
-        req.blockstate,
-        req.color,
-        req.scale,
+        opts,
     ) {
         Ok(ok) => ok,
         Err(e) => return effect_error(e),
@@ -271,6 +346,73 @@ mod tests {
         let (p, used) = mc_protocol::packets::LevelParticles::decode_body(&pkt.body).unwrap();
         assert_eq!(used, pkt.body.len());
         assert_eq!(p.particle_id, mc_protocol::packets::PARTICLE_DUST);
+        assert!(brx.try_recv().is_err());
+        // P119：item 粒子（57）带 item 参 200 且 data 按模板序；缺参/半拉 target 400。
+        let r = handle_effects_particles_post(
+            &st,
+            br#"{"particle":57,"item":55,"item_count":2,"x":0,"y":64,"z":0}"#,
+        );
+        assert_eq!(r.status, 200);
+        let pkt = arx.try_recv().expect("near conn must receive the manual item particle");
+        let (p, used) = mc_protocol::packets::LevelParticles::decode_body(&pkt.body).unwrap();
+        assert_eq!(used, pkt.body.len());
+        assert_eq!(p.particle_id, mc_protocol::packets::PARTICLE_ITEM);
+        assert_eq!(p.data, mc_protocol::packets::ParticleData::Item { item_id: 55, count: 2 });
+        assert_eq!(
+            handle_effects_particles_post(
+                &st,
+                br#"{"particle":57,"item":0,"x":0,"y":64,"z":0}"#
+            )
+            .status,
+            400
+        );
+        assert_eq!(
+            handle_effects_particles_post(
+                &st,
+                br#"{"particle":59,"target_x":1,"x":0,"y":64,"z":0}"#
+            )
+            .status,
+            400
+        );
+        // P119：trail 带完整 target 200；vibration entity 源 200。
+        assert_eq!(
+            handle_effects_particles_post(
+                &st,
+                br#"{"particle":59,"target_x":1,"target_y":65,"target_z":2,"duration":30,"color":1122867,"x":0,"y":64,"z":0}"#
+            )
+            .status,
+            200
+        );
+        let pkt = arx.try_recv().expect("near conn must receive the manual trail");
+        let (p, _) = mc_protocol::packets::LevelParticles::decode_body(&pkt.body).unwrap();
+        assert_eq!(
+            p.data,
+            mc_protocol::packets::ParticleData::Trail {
+                target: (1.0, 65.0, 2.0),
+                color: 1122867,
+                duration: 30
+            }
+        );
+        assert_eq!(
+            handle_effects_particles_post(
+                &st,
+                br#"{"particle":58,"entity_id":42,"eye_height":1.62,"ticks":5,"x":0,"y":64,"z":0}"#
+            )
+            .status,
+            200
+        );
+        let pkt = arx.try_recv().expect("near conn must receive the manual vibration");
+        let (p, _) = mc_protocol::packets::LevelParticles::decode_body(&pkt.body).unwrap();
+        assert_eq!(
+            p.data,
+            mc_protocol::packets::ParticleData::Vibration {
+                source: mc_protocol::packets::VibrationSource::Entity {
+                    entity_id: 42,
+                    eye_height: 1.62
+                },
+                ticks: 5
+            }
+        );
         assert!(brx.try_recv().is_err());
     }
 
