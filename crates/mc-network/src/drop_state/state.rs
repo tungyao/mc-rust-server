@@ -160,6 +160,9 @@ pub struct DropState {
     /// P94：药水效果开关（库默认关，`serve` 按 NetConfig 注入；关时 ticker 不推进、
     /// 饮用路径不生效，旧 e2e 包流逐字节不变）。
     pub(super) potion_effects_enabled: AtomicBool,
+    /// P112：红石时序推进开关（库默认关，`serve` 按 NetConfig.redstone 注入；
+    /// 关时唯一 ticker 不推进中继器/脉冲、不在 tick 同步容器信号，旧行为不变）。
+    pub(super) redstone_enabled: AtomicBool,
     // --- P108 交易：开关 / per-conn 村民会话 / (村民 entity_id, 下标) → 可变状态 ---
     pub(super) trading_enabled: AtomicBool,
     pub(super) trade_sessions: Mutex<HashMap<u64, i32>>,
@@ -267,6 +270,7 @@ impl DropState {
             stats_mem: Mutex::new(HashMap::new()),
             mob_effects: Mutex::new(HashMap::new()),
             potion_effects_enabled: AtomicBool::new(false),
+            redstone_enabled: AtomicBool::new(false),
             trading_enabled: AtomicBool::new(false),
             trade_sessions: Mutex::new(HashMap::new()),
             trade_runtime: Mutex::new(HashMap::new()),
