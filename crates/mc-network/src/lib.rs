@@ -141,6 +141,8 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
         drops.set_craft_session_persist(config.craft_session_persist);
         // P94：药水效果开关注入唯一 ticker（库默认关；关时 ticker 不推进、饮用不生效）。
         drops.set_potion_effects(config.potion_effects);
+        // P112：红石时序开关在启动 ticker 前注入（库默认关，旧包流不变）。
+        drops.set_redstone_enabled(config.redstone);
         // P22 生长广播/缓存失效：hub 与 cache 齐备时注入 DropState，生长变更才能
         // fan-out 到视距内连接并使 chunk 缓存失效；缺谁都不影响落子本身。
         if let Some(hub) = &config.hub {

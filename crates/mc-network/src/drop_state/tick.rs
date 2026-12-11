@@ -98,6 +98,15 @@ impl DropState {
         true
     }
 
+    /// P112：红石时序开关注入（`serve` 按 NetConfig.redstone 调用一次；库默认关）。
+    pub fn set_redstone_enabled(&self, enabled: bool) {
+        self.redstone_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn redstone_enabled(&self) -> bool {
+        self.redstone_enabled.load(Ordering::Relaxed)
+    }
+
     /// 全服唯一物理 tick：支撑被挖空的重算与 `ItemEntities::tick()` 在同一把写锁内，
     /// 避免连接侧看到「已解除静息但还没下落」的中间态。
     pub(super) fn physics_tick(&self, world: &MutableWorld) {
@@ -208,6 +217,51 @@ impl DropState {
         // 旧包流逐字节不变）；连接侧只登记状态，绝不递减剩余时长（P18.1 R1）。
         if self.potion_effects_enabled() {
             self.tick_mob_effects();
+        }
+        // P112 红石时序：中继器延迟/按钮脉冲/观察者脉冲/火把 burnout 只由本
+        // 唯一 ticker 推进（now_tick 与 tick_count 同口径）；容器满载度先从
+        // 箱子会话同步（变化才触发比较器重算），再推进到期事件。可见变化经
+        // hub 广播 BlockUpdate + 缓存失效（同生长口径，except=u64::MAX 全体）。
+        // 开关关（默认）整段跳过：不推进时序、不同步容器，旧行为逐字节不变。
+        if self.redstone_enabled() {
+            let mut signals: std::collections::HashMap<(i32, i32, i32), u8> =
+                std::collections::HashMap::new();
+            {
+                let chest = self.chest.lock().unwrap_or_else(|p| p.into_inner());
+                for (pos, sess) in chest.iter() {
+                    signals.insert(
+                        *pos,
+                        mc_world::redstone::container_signal(&sess.slots),
+                    );
+                }
+            }
+            let mut effects = world.sync_redstone_container_signals(&signals);
+            effects.extend(world.advance_redstone_to_tick(now_tick));
+            if !effects.is_empty() {
+                let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                for e in effects {
+                    if let Some(cache) = &cache {
+                        cache.invalidate(mc_world::chunk_of_block(e.pos.0, e.pos.2));
+                    }
+                    if let Some(hub) = &hub {
+                        let mut body = Vec::new();
+                        mc_protocol::packets::BlockUpdate {
+                            x: e.pos.0,
+                            y: e.pos.1,
+                            z: e.pos.2,
+                            block_id: e.new_id as i32,
+                        }
+                        .encode_body(&mut body);
+                        hub.broadcast(
+                            u64::MAX,
+                            mc_world::chunk_of_block(e.pos.0, e.pos.2),
+                            mc_protocol::packets::PLAY_BLOCK_UPDATE_S2C_ID,
+                            &body,
+                        );
+                    }
+                }
+            }
         }
     }
 

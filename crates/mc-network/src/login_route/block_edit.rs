@@ -428,6 +428,83 @@ pub(crate) async fn handle_lever_use<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(true)
 }
 
+/// P112 按钮右键按压判定（**被点格本身** powered 位落 true + 时序脉冲武装，
+/// 原版 `ButtonBlock.onPressed` 口径；松开归零由唯一 ticker 到期重算完成）：
+/// 要求被点是按钮、y/视距/距离合法；成功时 `world.set` powered=true 并
+/// `arm_button_pulse`（石头 20 tick / 木头 30 tick，已通电时再按刷新到期）。
+/// 非法 → 回滚重发被点现状；无世界 → None。红石重算由 `apply_block_outcome`
+/// 的开关钩子统一做（已通电再按时 old==new 不触发重算，但武装已刷新）。
+pub fn decide_button_press(
+    world: Option<&MutableWorld>,
+    eye: (f64, f64, f64),
+    center: mc_core::ChunkPos,
+    radius: i32,
+    act: &packets::UseItemOn,
+) -> Option<BlockEditOutcome> {
+    let world = world?;
+    let (x, y, z) = (act.x, act.y, act.z);
+    if !(mc_world::MIN_Y..=mc_world::WORLD_TOP_Y).contains(&y)
+        || !in_view(center, radius, x, z)
+        || eye_block_dist(eye, x, y, z) > mc_world::MAX_REACH
+    {
+        return Some(BlockEditOutcome {
+            sequence: act.sequence,
+            changes: vec![rollback(world, x, y, z)],
+            drops: Vec::new(),
+        });
+    }
+    let cur = world.get(x, y, z);
+    if !mc_world::redstone::is_button(cur) {
+        return Some(BlockEditOutcome {
+            sequence: act.sequence,
+            changes: vec![BlockChange { x, y, z, old_id: cur, new_id: cur }],
+            drops: Vec::new(),
+        });
+    }
+    let new_id = mc_world::redstone::button_with_powered(cur, true);
+    let old = world.set(x, y, z, new_id);
+    world.arm_button_pulse((x, y, z));
+    Some(BlockEditOutcome {
+        sequence: act.sequence,
+        changes: vec![BlockChange { x, y, z, old_id: old, new_id }],
+        drops: Vec::new(),
+    })
+}
+
+/// P112：右键已存在的按钮 → 按压发脉冲（不放方块、不扣手持），红石重算由
+/// `apply_block_outcome` 的开关钩子统一完成。返回 true = 已处理（调用方 continue，
+/// 不得再走通用放置）；开关关或被点非按钮 → false（旧行为不变）。
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_button_use<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    addr: SocketAddr,
+    profile: &mc_core::PlayerProfile,
+    opts: &PlayOptions,
+    cache: Option<&ChunkCache>,
+    act: &packets::UseItemOn,
+    eye: (f64, f64, f64),
+    center: mc_core::ChunkPos,
+    radius: i32,
+) -> io::Result<bool> {
+    if !opts.redstone {
+        return Ok(false);
+    }
+    let Some(world) = &opts.mutable_world else {
+        return Ok(false);
+    };
+    if !mc_world::redstone::is_button(world.get(act.x, act.y, act.z)) {
+        return Ok(false);
+    }
+    let outcome = mc_world::with_journal_actor(opts.conn_id, || {
+        decide_button_press(Some(world.as_ref()), eye, center, radius, act)
+    });
+    let Some(outcome) = outcome else {
+        return Ok(false);
+    };
+    apply_block_outcome(stream, addr, profile, opts, cache, &outcome).await?;
+    Ok(true)
+}
+
 /// 落子后动作：缓存失效 → 发 BlockUpdate → 发 Ack → 投递 BlockEdit 事件。
 /// P21：每个 BlockUpdate 同步广播给视距内其它连接（`Ack` 仍只回操作者本人，
 /// 客户端序列预测是 per-connection 的）；无 hub 时行为与旧版逐字节一致。
@@ -626,6 +703,53 @@ mod tests {
         let out4 = decide_lever_toggle(Some(&world), far_eye, center, 2, &act).unwrap();
         assert_eq!(out4.changes[0].old_id, out4.changes[0].new_id);
         assert!(decide_lever_toggle(None, eye, center, 2, &act).is_none());
+    }
+
+    /// P112：石头按钮右键按压落 powered=true 并武装 20 tick 脉冲（到期归零）；
+    /// 非按钮只回滚、无世界忽略。
+    #[test]
+    fn p112_button_press_arms_pulse_and_expires() {
+        let (world, feet, center) = dig_fixture();
+        let (x, y, z) = grass_top();
+        let eye = eye_of(feet);
+        // stone_button 区间起点 8565、默认态 8574（data/777/full/blocks.json 实测）。
+        let stone_def = mc_registry::block_id("minecraft:stone_button").unwrap() as u16;
+        assert_eq!(stone_def, 8574);
+        let stone_pressed = mc_world::redstone::button_with_powered(stone_def, true);
+        assert_eq!(stone_pressed, 8573);
+        world.set(x, y + 1, z, stone_def);
+        world.set(x + 1, y + 1, z, mc_world::redstone::REDSTONE_WIRE_DEFAULT_ID);
+        let act = packets::UseItemOn {
+            hand: 0, x, y: y + 1, z, face: 1,
+            cursor_x: 0.5, cursor_y: 1.0, cursor_z: 0.5,
+            inside_block: false, world_border_hit: false, sequence: 112,
+        };
+        let out = decide_button_press(Some(&world), eye, center, 2, &act).unwrap();
+        assert_eq!(
+            out.changes,
+            vec![BlockChange { x, y: y + 1, z, old_id: stone_def, new_id: stone_pressed }]
+        );
+        assert!(mc_world::redstone::button_is_powered(world.get(x, y + 1, z)));
+        world.recompute_redstone_around(&[(x, y + 1, z)]);
+        assert_eq!(
+            mc_world::redstone::wire_power(world.visible_block(x + 1, y + 1, z)),
+            15,
+            "按压后邻线通电"
+        );
+        world.advance_redstone_ticks(20);
+        assert!(
+            !mc_world::redstone::button_is_powered(world.visible_block(x, y + 1, z)),
+            "石头按钮 20 tick 后派生态归零"
+        );
+        assert_eq!(
+            mc_world::redstone::wire_power(world.visible_block(x + 1, y + 1, z)),
+            0
+        );
+        // 点非按钮：回滚重发，不落子。
+        world.set(x, y + 1, z, mc_world::STONE_BLOCK_ID);
+        let out2 = decide_button_press(Some(&world), eye, center, 2, &act).unwrap();
+        assert_eq!(out2.changes[0].old_id, out2.changes[0].new_id);
+        assert!(decide_button_press(None, eye, center, 2, &act).is_none());
     }
 
     #[test]

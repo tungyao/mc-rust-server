@@ -1305,6 +1305,21 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 }
                             }
                         }
+                        // P112：右键已存在按钮 → 按压发脉冲（石头 20/木头 30 tick，
+                        // 到期归零由唯一 ticker 的红石推进完成）；优先于放置。
+                        if opts.redstone {
+                            match block_edit::handle_button_use(
+                                stream, addr, profile, opts, cache, &act,
+                                eye_of(last_pos), view.center(), view.radius(),
+                            ).await {
+                                Ok(true) => continue,
+                                Ok(false) => {}
+                                Err(e) => {
+                                    debug!("play uuid={} button use failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                            }
+                        }
                         // P96：右键箱子家族方块 -> 窗口 6（generic_9x3=2，27 槽）。
                         // 开关关闭时什么都不做，落到下面的现状路径（空手只 ack）；
                         // 打开时不改世界、不额外 Ack，只发 0x3c + 0x12（同 furnace/stone 范式）。

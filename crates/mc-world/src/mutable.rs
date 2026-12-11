@@ -173,6 +173,10 @@ pub struct MutableWorld {
     /// 只在 `generate_chunk` 编码时叠加到原始 override 之上（见 `redstone` 模块头）。
     /// 独立小锁：提交时只短持本锁、绝不在持锁期间调用 `get`/`set`（锁序见 redstone 集成）。
     derived: RwLock<HashMap<(i32, i32, i32), u16>>,
+    /// P112 红石时序状态（中继队列/按钮脉冲/观察者参照/火把 burnout/容器信号）：
+    /// 与 derived 同为内存派生不落盘，唯一 ticker 经 `advance_redstone_to_tick`
+    /// 推进；类型与全部逻辑在 `redstone` 模块，本字段只提供存储与锁入口。
+    redstone_temporal: RwLock<crate::redstone::RedstoneTemporal>,
 }
 
 /// 基底 chunk 缓存上限（块）。单块约 200KB（24 节），64 块约 13MB 封顶；
@@ -194,6 +198,7 @@ impl MutableWorld {
             base_cache: Mutex::new(HashMap::new()),
             store: None,
             derived: RwLock::new(HashMap::new()),
+            redstone_temporal: RwLock::new(crate::redstone::RedstoneTemporal::default()),
         }
     }
 
@@ -354,6 +359,16 @@ impl MutableWorld {
 
     pub(crate) fn derived_get(&self, pos: (i32, i32, i32)) -> Option<u16> {
         self.derived.read().unwrap_or_else(|p| p.into_inner()).get(&pos).copied()
+    }
+
+    /// P112：时序状态锁（只在 redstone 集成层短持，绝不持锁调 `get`/`set`，
+    /// 锁序与 derived 独立；复制快照后放锁再求值）。
+    pub(crate) fn lock_redstone_temporal(
+        &self,
+    ) -> std::sync::RwLockWriteGuard<'_, crate::redstone::RedstoneTemporal> {
+        self.redstone_temporal
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
     }
 
     pub(crate) fn set_derived_block(&self, pos: (i32, i32, i32), id: Option<u16>) {
