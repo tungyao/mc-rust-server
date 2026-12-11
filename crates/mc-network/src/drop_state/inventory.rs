@@ -220,6 +220,8 @@ impl DropState {
         // 再清运行时表（tags 已摘除，故显式传 user_tag 作镜像键）。
         self.persist_mob_effects(conn_id, Some(user_tag));
         self.mob_effects.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        // P117：断线取消蓄饮（pending 不落盘、物品留在刷盘背包里）。
+        self.cancel_pending_drink(conn_id);
         if let Some(mut inv) = self.lock_invs().remove(&conn_id) {
             inv.stow_cursor();
             self.persist_inventory(conn_id, user_tag, &inv);

@@ -246,6 +246,18 @@ impl DropState {
         if self.potion_effects_enabled() {
             self.tick_mob_effects();
         }
+        // P117 蓄饮：同一唯一 ticker 摘取到期 pending 并经 hub 结算（满
+        // DRINK_HOLD_TICKS）；开关关时整表清空不结算，旧包流逐字节不变。
+        // 连接侧只登记/取消（RELEASE/切槽/容器/断线/重生），绝不倒计时。
+        {
+            let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            crate::login_route::potion_drink::tick_pending_drinks(
+                hub.as_deref(),
+                self,
+                world,
+                self.tick_count.load(Ordering::Relaxed),
+            );
+        }
         // P112 红石时序：中继器延迟/按钮脉冲/观察者脉冲/火把 burnout 只由本
         // 唯一 ticker 推进（now_tick 与 tick_count 同口径）；容器满载度先从
         // 箱子会话同步（变化才触发比较器重算），再推进到期事件。可见变化经

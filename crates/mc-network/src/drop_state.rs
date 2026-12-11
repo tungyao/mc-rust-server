@@ -21,6 +21,7 @@
 
 mod advancements;
 pub mod creative; // P104：创造快捷栏 9 格 per-conn 状态
+mod drink_hold; // P117：蓄饮 pending 表（登记/取消/到期摘取；结算在 potion_drink）
 mod gameplay;
 mod mob_effects;
 mod growth;
@@ -38,12 +39,13 @@ mod timer_io;
 mod trading; // P108：交易会话 + 使用次数/库存（admin 只入队/写状态，不直写 socket）
 mod vehicle; // P107：载具开关/单乘客登记/断线清理（本体复用生物池）
 
+pub use drink_hold::DRINK_HOLD_TICKS;
 pub use gameplay::{enchant_code, gamemode_code, stat_name};
 pub use mob_effects::AppliedEffect;
 pub use mob::MobSyncedState;
 pub use sessions::{
     BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState, EnchantSession,
-    FurnaceSession, SmithSession, StoneSession,
+    FurnaceSession, PendingDrink, SmithSession, StoneSession,
 };
 pub use state::{
     DropState, DEFAULT_HUNGER_TICKS, DEFAULT_STARVATION_TICKS, DROP_TICK_MS, FIRST_DROP_ENTITY_ID,

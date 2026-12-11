@@ -882,6 +882,17 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 match packets::PlayerAction::decode_body(&payload) {
                     Ok((act, _)) => {
+                        // P117：松开右键 RELEASE_USE_ITEM(6)=蓄饮取消（不消耗、零发包；
+                        // vanilla 对释放本身不回 Ack）。开关关时不拦截，走既有挖掘判定
+                        // （status>=4 忽略）逐字节不变。
+                        if opts.drink_hold
+                            && act.status == packets::PLAYER_ACTION_RELEASE_USE_ITEM
+                        {
+                            if let Some(ds) = &opts.drops {
+                                ds.cancel_pending_drink(opts.conn_id);
+                            }
+                            continue;
+                        }
                         // P47：创造模式即时破坏——客户端 START 视为已完成（原版口径），
                         // 且不带掉落；生存仍只在 STOP(3) 落子。
                         let creative = opts
@@ -2014,7 +2025,8 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 // 空手使用：无世界影响，只 ack 序列号让客户端预测对齐。
                 // P40：手持食物右键（对空使用）→ 权威扣 1 个 + 恢复饥饿/饱和 + SetHealth。
                 // P94：先行药水分支（开关开 + 手持 potion 本体且 holder 有效果时
-                // 扣 1 个 + 上效果/瞬时结算 + 单槽同步）；未命中再走进食路径逐字节不变。
+                // 扣 1 个 + 上效果/瞬时结算 + 单槽同步）；P117 蓄饮开时改为只登记
+                // pending 等 ticker 到期结算（见下方 holding）；未命中再走进食路径逐字节不变。
                 match packets::UseItem::decode_body(&payload) {
                     Ok((act, _)) => {
                         if let Some(ds) = &opts.drops {
@@ -2038,7 +2050,17 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             } else {
                                 false
                             };
-                            let drank = if !splashed && opts.potion_effects {
+                            // P117：蓄饮开关开时命中可饮药水只登记 pending（不结算），
+                            // 由唯一 ticker 满 32 ticks 到期结算；开关关时 holding 恒
+                            // false，既有即时路径逐字节不变。喷溅瓶已在上分支投掷，不蓄饮。
+                            let holding = if !splashed && opts.potion_effects && opts.drink_hold {
+                                potion_drink::begin_drink_hold(
+                                    opts, ds, act.hand, last_pos, (act.yaw, act.pitch),
+                                )
+                            } else {
+                                false
+                            };
+                            let drank = if !splashed && !holding && opts.potion_effects {
                                 match potion_drink::drink_held(
                                     stream, opts, ds, act.hand, mutable, last_pos, (act.yaw, act.pitch),
                                 )
@@ -2053,7 +2075,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             } else {
                                 false
                             };
-                            if !splashed && !drank {
+                            if !splashed && !holding && !drank {
                                 if let Err(e) = survival_sync::eat_held(stream, opts, ds).await {
                                     debug!("play uuid={} eat sync failed ({e}), closing", profile.uuid);
                                     break;
@@ -2087,7 +2109,24 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 match packets::decode_set_held_item_c2s(&payload) {
                     Ok((slot, _)) => {
                         if let Some(ds) = &opts.drops {
+                            // P117：切主手槽（选中变化）取消主手蓄饮（副手蓄饮不受
+                            // 主手切换影响）；同槽重发不取消。开关关时前两个读仅本地
+                            // 状态查询、不发包，包流逐字节不变。
+                            let prev_held = ds
+                                .with_inventory(opts.conn_id, |inv| inv.selected_slot_index())
+                                .unwrap_or(usize::MAX);
                             ds.with_inventory(opts.conn_id, |inv| inv.set_selected(slot));
+                            let now_held = ds
+                                .with_inventory(opts.conn_id, |inv| inv.selected_slot_index())
+                                .unwrap_or(usize::MAX);
+                            if opts.drink_hold && prev_held != now_held {
+                                if ds
+                                    .pending_drink(opts.conn_id)
+                                    .is_some_and(|p| p.hand == 0)
+                                {
+                                    ds.cancel_pending_drink(opts.conn_id);
+                                }
+                            }
                             debug!("play uuid={} held slot={slot}", profile.uuid);
                             if opts.equipment {
                                 if let Some(hub) = &opts.hub {
@@ -2157,6 +2196,12 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
             Ok((id, payload)) if id == packets::PLAY_SET_CREATIVE_SLOT_C2S_ID => {
+                // P117：创造槽写入是背包操作冲突，取消蓄饮（开关关时零变化）。
+                if opts.drink_hold {
+                    if let Some(ds) = &opts.drops {
+                        ds.cancel_pending_drink(opts.conn_id);
+                    }
+                }
                 // P104：Short + delimited Slot 双源确认布局（见 play_creative_slot 头）。
                 // 开关关时零解析零发包（安全忽略）；畸形包只丢包不断线；写后回读单槽同步。
                 if let Err(e) = creative_slot::handle_creative_slot_c2s(
@@ -2225,6 +2270,13 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 // 光标非空时原版无操作，只全量同步回滚预测）。
                 match packets::decode_container_click(&payload) {
                     Ok((click, _)) => {
+                        // P117：窗口操作冲突取消蓄饮（任何容器点击先摘 pending，
+                        // 物品不消耗；开关关时零变化）。
+                        if opts.drink_hold {
+                            if let Some(ds) = &opts.drops {
+                                ds.cancel_pending_drink(opts.conn_id);
+                            }
+                        }
                         // P89：窗口 0 装备快照（穿脱盔甲/副手/主手内容变更即扇出）；
                         // 开关默认关，旧包流不变；其它窗口不快照、不扇出。
                         let equip_before = if opts.equipment

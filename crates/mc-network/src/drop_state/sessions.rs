@@ -185,6 +185,29 @@ pub(super) struct CropEntry {
     pub(super) crop: &'static mc_world::crops::CropSpec,
 }
 
+/// P117 蓄饮进行态（per-conn）：右键开始饮用后登记，满
+/// [`super::drink_hold::DRINK_HOLD_TICKS`] 由唯一 ticker 到期结算；
+/// 松开右键/切槽/断线/重生/容器操作在结算前摘除即取消（不消耗物品）。
+/// 只覆盖既有喝药路径的物品：`minecraft:potion` 本体且 holder 有效果
+/// （喷溅/滞留瓶、牛奶、食物不走此表）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PendingDrink {
+    /// 背包槽下标（protocol 槽位口径：主手选中的 36..=44 或副手 45）。
+    pub slot_idx: usize,
+    /// Use Item 的 hand（0=主手、1=副手）。
+    pub hand: i32,
+    /// 开始时的物品 id（到期复核仍是同一物品才结算）。
+    pub item_id: i32,
+    /// 开始时解析出的 holder（无组分按 0/water；到期须与当前槽 holder 一致）。
+    pub holder: u32,
+    /// 开始时的全局 tick（`DropState::tick_count` 快照，只读不推进）。
+    pub start_tick: u64,
+    /// 开始时的脚位置（满包返瓶脚下掉落实体落点用）。
+    pub feet: (f64, f64, f64),
+    /// 开始时的朝向 yaw/pitch（同上）。
+    pub look: (f32, f32),
+}
+
 /// P37 新植物条目：五种生长模型共用一个跟踪 map。
 /// `stage` 在 age 模型里是 age，在竖向模型里是已长高度（0=基部），
 /// 在树模型里恒 0（单次到期），在侧面模型里是 age。

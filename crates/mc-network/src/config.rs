@@ -106,6 +106,10 @@ pub struct NetConfig {
     /// P94 药水效果（喝药 UpdateMobEffect + ticker 倒计时/到期 RemoveMobEffect；
     /// 后台 /api/effect 手动施加）开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub potion_effects: bool,
+    /// P117 蓄饮（右键举起满 32 ticks 由唯一 ticker 结算；松开/切槽等取消）开关；
+    /// 库默认 false = 既有即时喝药路径逐字节不变，生产入口显式打开。
+    /// 依赖 `potion_effects`（关时蓄饮登记不会发生）。
+    pub drink_hold: bool,
     /// P102 生物（被动生物 MVP：生成/游走/同步/攻击击杀）开关；
     /// 默认 false 保持既有 e2e 包流（无生物同步、攻击包安全忽略），生产入口显式打开。
     pub with_mobs: bool,
@@ -196,6 +200,7 @@ impl Default for NetConfig {
             explode: false,
             equipment: false,
             potion_effects: false,
+            drink_hold: false,
             with_mobs: false,
             with_trading: false,
             with_vehicles: false,
@@ -261,6 +266,7 @@ impl NetConfig {
             explode: false,
             equipment: false,
             potion_effects: false,
+            drink_hold: false,
             with_mobs: false,
             with_trading: false,
             with_vehicles: false,
@@ -467,6 +473,13 @@ impl NetConfig {
         self
     }
 
+    /// P117：开启蓄饮（右键举起药水满 32 ticks 由唯一 ticker 结算；
+    /// 关时走既有即时喝药路径逐字节不变）。需同时开 `potion_effects`。
+    pub fn with_drink_hold(mut self, enabled: bool) -> Self {
+        self.drink_hold = enabled;
+        self
+    }
+
     /// P102：开启生物同步与攻击结算（需同时带 drops/mutable_world/hub 才真正生效）；
     /// 默认关闭，无生物包、攻击/交互包只安全忽略。
     pub fn with_mobs(mut self, enabled: bool) -> Self {
@@ -625,6 +638,7 @@ mod tests {
         assert!(!cfg.commands, "P87 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.command_execute, "P95 must be opt-in to preserve legacy packet streams");
         assert!(!cfg.potion_effects, "P94 must be opt-in to preserve legacy packet streams");
+        assert!(!cfg.drink_hold, "P117 drink hold must be opt-in to preserve legacy packet streams");
         assert!(!cfg.chest_container, "P96 chest GUI must be opt-in to preserve legacy packet streams");
         assert!(!cfg.with_creative_slot, "P104 creative slot must be opt-in to preserve legacy packet streams");
         assert!(!cfg.tool_durability, "P105 tool durability must be opt-in to preserve legacy packet streams");
@@ -709,6 +723,10 @@ mod tests {
         assert!(cfg.potion_effects);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).potion_effects);
         assert!(!NetConfig::default().potion_effects, "P94 must be opt-in to preserve legacy packet streams");
+        let cfg = NetConfig::default().with_drink_hold(true);
+        assert!(cfg.drink_hold);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).drink_hold);
+        assert!(!NetConfig::default().drink_hold, "P117 must be opt-in to preserve legacy packet streams");
         let cfg = NetConfig::default().with_mobs(true);
         assert!(cfg.with_mobs);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).with_mobs);
