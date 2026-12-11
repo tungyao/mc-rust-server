@@ -1,13 +1,17 @@
 {
   "id": "p119-complex-particles",
   "title": "p119 复杂粒子:item/vibration/trail选项编码解双源冲突并落地(P110残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p119",
   "priority": "p3",
   "deps": [],
   "branch": "p119-complex-particles",
   "created": "2026-12-11T08:17:26+00:00",
-  "updated": "2026-12-11T08:17:26+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-11T08:58:01+00:00",
+  "detail": "复杂粒子:15型全实现(item/vibration/trail等),Pumpkinid+wiki/vanilla codec双源(26.3新增3 leaves致wiki计数差3已注明),item按客户端ItemStackTemplate序,Explode池保持空;/api/effects/particles新增可选参数向后兼容;2022686;protocol227+network281+sound3+potion9(合并后);面板复杂控件未加",
+  "files": [
+    "mc-protocol/play_effects.rs",
+    "mc-network/sound_particles.rs",
+    "mc-server/admin_effects.rs"
+  ]
 }
