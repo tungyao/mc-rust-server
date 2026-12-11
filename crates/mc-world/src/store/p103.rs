@@ -22,6 +22,17 @@ impl WorldStore {
         })
     }
 
+    /// P116：该身份在 `advancements` 表内是否有行（管理端区分"有过进度落盘"
+    /// 与"从未有记录"）；缺表/缺键/读失败都返回 false（不报错，与读口径一致）。
+    pub fn has_advancements(&self, identity: &str) -> bool {
+        if identity.is_empty() {
+            return false;
+        }
+        let Ok(tx) = self.db.begin_read() else { return false };
+        let Ok(t) = tx.open_table(ADVANCEMENTS) else { return false };
+        matches!(t.get(identity), Ok(Some(_)))
+    }
+
     /// P103：按身份读成就进度；缺表/缺键都视为空（旧档兼容）。
     pub fn load_advancements(
         &self,
@@ -114,13 +125,17 @@ mod tests {
         let seed = 913;
         let s = WorldStore::open(&dir, seed).unwrap();
         assert!(s.load_advancements("nobody").unwrap().is_empty(), "missing key must be empty");
+        assert!(!s.has_advancements("uuid-a"), "missing table/key must not report a row");
+        assert!(!s.has_advancements(""), "empty identity never has a row");
         let entries = vec![
             ("minecraft:adventure/root".to_string(), "killed_by_something".to_string(), 1_700_000_000_000i64),
             ("minecraft:story/mine_stone".to_string(), "get_stone".to_string(), 1_700_000_100_000i64),
         ];
         s.save_advancements("uuid-a", &entries).unwrap();
+        assert!(s.has_advancements("uuid-a"), "saved identity must report a row");
         assert_eq!(s.load_advancements("uuid-a").unwrap(), entries);
         s.save_advancements("uuid-a", &[]).unwrap();
+        assert!(s.has_advancements("uuid-a"), "empty save still writes a (count=0) row");
         assert!(s.load_advancements("uuid-a").unwrap().is_empty(), "empty save must clear");
         s.save_advancements("uuid-a", &entries).unwrap();
         drop(s);

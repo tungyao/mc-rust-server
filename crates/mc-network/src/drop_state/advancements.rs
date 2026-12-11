@@ -105,6 +105,45 @@ impl DropState {
         BTreeMap::new()
     }
 
+    /// P116：是否走 redb 持久化（`false` = legacy 内存模式，重启即丢）。
+    pub fn has_store(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// P116 管理端查询：先判"此人是否已知"，已知才返回进度（可为空），
+    /// 未知返回 `None`。未知判据（任一命中即已知）：
+    /// 内存镜像有该身份键 / 当前连接表登记了该身份（在线或已加载背包）/
+    /// redb `advancements` 表有该身份的行 / 玩家存档存在（redb `players`
+    /// 或 legacy `.dat`，覆盖"旧库缺 advancements 表"的零进度玩家）。
+    /// 未知时绝不调用 [`Self::advancements_for`]——它会向内存写空镜像，
+    /// 那会把"未知"污染成"已知"。旧库缺表时 `load_advancements` 本就
+    /// 返回空（P103 口径），故已知玩家零进度与未知可在此区分。
+    pub fn advancements_query_for(&self, identity: &str) -> Option<AdvancementSnapshot> {
+        if identity.is_empty() {
+            return None;
+        }
+        {
+            let mem = self.advancement_mem.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(snap) = mem.get(identity) {
+                return Some(snap.clone());
+            }
+        }
+        let loaded = self.lock_tags().values().any(|t| t == identity)
+            || self.lock_uuids().values().any(|u| u == identity);
+        if loaded {
+            return Some(self.advancements_for(identity));
+        }
+        if let Some(store) = &self.store {
+            if store.has_advancements(identity) {
+                return Some(self.advancements_for(identity));
+            }
+        }
+        if self.read_stored_player(identity).is_some() {
+            return Some(self.advancements_for(identity));
+        }
+        None
+    }
+
     /// 授予一个 criterion（已得则 no-op 返回 false）；写内存 + redb 双键镜像。
     /// 无身份登记（未 `load_inventory`）时返回 false，不落盘。
     pub fn grant_advancement(

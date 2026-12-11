@@ -6,6 +6,10 @@
 //!   drain 执行并经差集同步发包——admin 线程绝不直写 socket、也不直接落子池。
 //!   P109：`category:"hostile"` 才能生成敌对（僵尸/骷髅/蜘蛛）；不传 category
 //!   仍按 P102 被动语义（传 `"type":"zombie"` 不指定类别依旧 400）。
+//!   P116：`category:"villager"` 生成村民（`mc_world::villager_spec()` 的
+//!   类别是独立的 `Villager`，此前面板生成不了村民、交易列表只能列池里已有的）；
+//!   形状与 passive/hostile 完全一致，进池后 `/api/mobs` 列出、
+//!   `/api/trades` 与 `/api/trade-open` 按既有口径工作。
 //! - `POST /api/mob-kill` `{id}` 或 `{all:true}`：同样只入队清除（不掉落）。
 //! - `GET /api/mobs`：当前池快照列表（类型/坐标/hp 等）。
 //!
@@ -21,7 +25,8 @@ use super::admin::{AdminResponse, AdminState};
 struct MobSpawnReq {
     #[serde(rename = "type")]
     mob_type: Option<String>,
-    /// P109：`"hostile"` 生成敌对；缺省/`"passive"` 保持 P102 被动语义。
+    /// P109：`"hostile"` 生成敌对；P116：`"villager"` 生成村民；
+    /// 缺省/`"passive"` 保持 P102 被动语义。
     category: Option<String>,
     near: Option<String>,
     #[serde(default)]
@@ -74,6 +79,9 @@ pub(crate) fn handle_mob_spawn_post(state: &AdminState, body: &[u8]) -> AdminRes
         "passive" => mc_world::spec_by_name(name)
             .filter(|s| s.category == mc_world::MobCategory::Passive),
         "hostile" => mc_world::hostile_spec_by_name(name),
+        // P116：村民类别独立（`villager_spec().category == Villager`），同被动口径按名查规格再验类别。
+        "villager" => mc_world::spec_by_name(name)
+            .filter(|s| s.category == mc_world::MobCategory::Villager),
         _ => None,
     };
     let Some(spec) = spec else {
@@ -406,6 +414,76 @@ mod tests {
             .map(|m| m["category"].as_str().unwrap())
             .collect();
         assert_eq!(cats, vec!["hostile", "hostile"]);
+        let _ = std::fs::remove_dir_all(st.drops.save_dir());
+    }
+
+    /// P116：`category:"villager"` 与 passive/hostile 同一请求形状；进池后
+    /// `/api/mobs` 列为 villager、`/api/trades` 可见、`/api/trade-open` 可开窗。
+    /// 不带 category 的 villager 请求仍走被动语义（400），类别配错类型/未知类别也 400。
+    #[test]
+    fn villager_category_spawn_list_and_trade() {
+        let st = test_state(true);
+        st.drops.set_trading_enabled(true);
+        assert_eq!(
+            route(&post("/api/mob-spawn", r#"{"type":"villager"}"#), &st).status,
+            400,
+            "old no-category request keeps passive semantics"
+        );
+        assert_eq!(
+            route(&post("/api/mob-spawn", r#"{"type":"pig","category":"villager"}"#), &st).status,
+            400,
+            "villager category must reject non-villager types"
+        );
+        assert_eq!(
+            route(&post("/api/mob-spawn", r#"{"type":"villager","category":"weird"}"#), &st).status,
+            400
+        );
+        let r = route(
+            &post(
+                "/api/mob-spawn",
+                r#"{"type":"minecraft:villager","category":"villager"}"#,
+            ),
+            &st,
+        );
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let v = body_json(&r);
+        assert_eq!(v["category"], "villager");
+        assert_eq!(v["type"], "villager");
+        assert_eq!(
+            v["entity_type_id"],
+            mc_world::villager_entity_type_id()
+        );
+        assert_eq!(st.drops.mob_pending_len(), 1);
+        let (spawned, _) = st.drops.drain_mob_commands(&st.mutable);
+        assert_eq!(spawned.len(), 1);
+        let list = body_json(&route(&get("/api/mobs"), &st));
+        assert_eq!(list["count"], 1);
+        assert_eq!(list["mobs"][0]["type"], "villager");
+        assert_eq!(list["mobs"][0]["category"], "villager");
+        assert_eq!(list["mobs"][0]["hp"], 20.0);
+        // 交易卡：后端生成的村民必须在 /api/trades 中可列、且能开交易窗。
+        let trades = body_json(&route(&get("/api/trades"), &st));
+        assert_eq!(trades["villagers"].as_array().unwrap().len(), 1);
+        assert_eq!(trades["villagers"][0]["id"], spawned[0]);
+        let (ttx, _trx) = crossbeam_channel::unbounded();
+        st.hub.register_with_name(
+            7,
+            ttx,
+            2,
+            (0.5, 66.0, 0.5),
+            "Trader".into(),
+            "127.0.0.1:7".into(),
+        );
+        let r = route(
+            &post(
+                "/api/trade-open",
+                &format!(r#"{{"username":"Trader","entity_id":{}}}"#, spawned[0]),
+            ),
+            &st,
+        );
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        assert_eq!(body_json(&r)["queued"], true);
+        assert_eq!(st.drops.trade_session(7), Some(spawned[0]));
         let _ = std::fs::remove_dir_all(st.drops.save_dir());
     }
 }

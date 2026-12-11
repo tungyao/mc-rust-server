@@ -57,7 +57,7 @@ impl DropState {
         self.known.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn lock_tags(&self) -> std::sync::MutexGuard<'_, HashMap<u64, String>> {
+    pub(super) fn lock_tags(&self) -> std::sync::MutexGuard<'_, HashMap<u64, String>> {
         self.player_tags.lock().unwrap_or_else(|p| p.into_inner())
     }
 

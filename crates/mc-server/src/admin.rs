@@ -268,7 +268,7 @@ fn hex(c: u8) -> Option<u8> {
     }
 }
 
-fn query_param(query: &str, key: &str) -> Option<String> {
+pub(crate) fn query_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|kv| {
         let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
         if k == key {
@@ -1264,6 +1264,7 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("GET", "/api/craft9") => handle_craft9(state),
         ("GET", "/api/inventory") => handle_inventory(state, &req.query),
         ("GET", "/api/stats") => handle_stats(state, &req.query),
+        ("GET", "/api/advancements") => crate::admin_advancements::handle_advancements_get(state, &req.query),
         ("GET", "/api/tab") => crate::admin_tab::handle_tab_get(state),
         ("POST", "/api/tab") => crate::admin_tab::handle_tab_post(state, &req.body),
         ("GET", "/api/teams") => crate::admin_tab::handle_teams_get(state),
