@@ -1,13 +1,18 @@
 {
   "id": "p116-admin-endpoints",
   "title": "p116 后台端点残留:GET /api/advancements+mob-spawn支持category=villager+面板卡片并重建内嵌包",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p116",
   "priority": "p3",
   "deps": [],
   "branch": "p116-admin-endpoints",
   "created": "2026-12-11T08:17:26+00:00",
-  "updated": "2026-12-11T08:17:26+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-11T08:56:43+00:00",
+  "detail": "后台端点残留:GET /api/advancements(P103落盘真相源,redb/legacy降级,未知400)+mob-spawn category=villager(可开交易)+成就卡并重建内嵌包(48->49零丢失,离线过);a70949a;mc-server150+network281+world303(合并后复验)",
+  "files": [
+    "mc-server/admin_advancements.rs",
+    "mc-server/admin_mobs.rs",
+    "admin-ui/Dashboard.js",
+    "admin_page.html"
+  ]
 }
