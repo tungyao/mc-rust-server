@@ -1,0 +1,13 @@
+{
+  "id": "p114-potion-completion",
+  "title": "p114 药水补全:效果落盘+玻璃瓶返还+喷溅药水(P94残留)",
+  "status": "todo",
+  "owner": "subagent-p114",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p114-potion-completion",
+  "created": "2026-12-11T06:30:13+00:00",
+  "updated": "2026-12-11T06:30:13+00:00",
+  "detail": "",
+  "files": []
+}

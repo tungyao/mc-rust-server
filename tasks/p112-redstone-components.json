@@ -1,0 +1,13 @@
+{
+  "id": "p112-redstone-components",
+  "title": "p112 红石补全:中继器/比较器/观察者/按钮脉冲/火把burnout(P101残留)",
+  "status": "todo",
+  "owner": "subagent-p112",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p112-redstone-components",
+  "created": "2026-12-11T06:30:13+00:00",
+  "updated": "2026-12-11T06:30:13+00:00",
+  "detail": "",
+  "files": []
+}

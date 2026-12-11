@@ -1,0 +1,13 @@
+{
+  "id": "p111-admin-panel",
+  "title": "p111 后台面板收口:补vehicles/trades/redstone/effects/chatlog卡片+重建内嵌admin_page.html",
+  "status": "todo",
+  "owner": "subagent-p111",
+  "priority": "p2",
+  "deps": [],
+  "branch": "p111-admin-panel",
+  "created": "2026-12-11T06:30:12+00:00",
+  "updated": "2026-12-11T06:30:12+00:00",
+  "detail": "",
+  "files": []
+}
