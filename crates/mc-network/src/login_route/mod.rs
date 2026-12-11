@@ -219,6 +219,7 @@ async fn open_smithing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// P106：右键附魔台方块 -> 打开窗口 13（menu=13），同序 0x3c + 0x12。
 /// 开关 `opts.enchant_table` 关闭时完全不发（回退现状只 Ack）。
+/// P113：`power` 由调用点按世界现算的书架 power 传入会话。
 async fn open_enchant_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
@@ -226,14 +227,16 @@ async fn open_enchant_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     x: i32,
     y: i32,
     z: i32,
+    power: i32,
 ) -> io::Result<bool> {
-    let Some(packets_to_send) = enchanting::open_enchant_gui(
+    let Some(packets_to_send) = enchanting::open_enchant_gui_with_power(
         ds,
         opts.conn_id,
         x,
         y,
         z,
         mc_protocol::packets::ENCHANTMENT_MENU_TYPE_ID,
+        Some(power),
     ) else {
         return Ok(false);
     };
@@ -1269,7 +1272,14 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     && world.get(act.x, act.y, act.z)
                                         == mc_world::enchanting::ENCHANTING_TABLE_BLOCK_ID
                                 {
-                                    match open_enchant_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                    let power = mc_world::enchanting::bookshelf_power_at(
+                                        world, act.x, act.y, act.z,
+                                    );
+                                    match open_enchant_gui_for(
+                                        stream, opts, ds, act.x, act.y, act.z, power,
+                                    )
+                                    .await
+                                    {
                                         Ok(true) => continue,
                                         Ok(false) => {}
                                         Err(e) => {
@@ -2580,6 +2590,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                     profile.uuid, click.container_id, click.slot, click.button,
                                     click.click_type, click.state_id
                                 );
+                                // P113：点击前按当前世界刷新书架 power（书架增删后
+                                // 预览与取走同口径）；无世界时保留会话快照。
+                                if let Some(world) = mutable {
+                                    ds.refresh_enchant_power_from_world(opts.conn_id, world);
+                                }
                                 let (handled, xp) = enchanting::apply_click(ds, opts.conn_id, &click);
                                 if handled {
                                     if let Some(body) =
@@ -2872,9 +2887,36 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             }
             Ok((id, payload)) if id == packets::PLAY_CONTAINER_BUTTON_CLICK_C2S_ID => {
                 // P67 切石机选配方：button = 候选下标；之后发窗口 2 全量。
+                // P113 附魔选行：同包型、button = 候选行号 0..=2（窗口 13，
+                // 开关关时忽略）；刷新 power 后全量回窗 13（与切石机同序）。
                 match packets::decode_container_button_click(&payload) {
                     Ok((btn, _)) => {
-                        if btn.container_id == mc_world::stonecutting::WINDOW_ID {
+                        if opts.enchant_table
+                            && btn.container_id == mc_world::enchanting::WINDOW_ID
+                        {
+                            if let Some(ds) = &opts.drops {
+                                if let Some(world) = mutable {
+                                    ds.refresh_enchant_power_from_world(opts.conn_id, world);
+                                }
+                                if enchanting::apply_button(ds, opts.conn_id, btn.button) {
+                                    if let Some(body) =
+                                        enchanting::build_enchant_content_body(ds, opts.conn_id)
+                                    {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} enchant button sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if btn.container_id == mc_world::stonecutting::WINDOW_ID {
                             if let Some(ds) = &opts.drops {
                                 if stone::apply_button(ds, opts.conn_id, btn.button) {
                                     if let Some(body) =

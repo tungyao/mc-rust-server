@@ -1,10 +1,12 @@
 //! P70 会话断线保留 + 营火多人共享。
 //!
-//! - stone（窗2）/furnace（窗3/4/5）/smithing（窗8）/brewing（窗7）：断线前把
-//!   会话内物品写 redb `block_entities`，重进恢复（复用 P54 A8 `craft9` 的落盘
-//!   口径：同表不同键前缀，见 `mc_world::store` 的 `*_session_key`）。
+//! - stone（窗2）/furnace（窗3/4/5）/smithing（窗8）/brewing（窗7）/enchant（窗13，
+//!   P113）：断线前把会话内物品写 redb `block_entities`，重进恢复（复用 P54 A8
+//!   `craft9` 的落盘口径：同表不同键前缀，见 `mc_world::store` 的 `*_session_key`）。
 //!   键 = `<kind>|<稳定UUID>|<x>,<y>,<z>`（玩家稳定身份 + 窗口/方块位置，
 //!   避免串料）；legacy（`store=None`）模式仍是纯内存 MVP（与 craft9 一致）。
+//!   附魔与它们不同的是输入槽带通用组件，故快照值里额外走
+//!   `inventory_components::encode_components_block` 保组件（同 P100 存档块）。
 //! - 营火：同一方块位置的 4 格改为全服唯一（`campfire` 表项按方块 pos 键，
 //!   无 owner）。`campfire` 内存表从 `conn_id → 会话` 改为 `pos → 共享格`，
 //!   另有 `campfire_watch: conn_id → pos` 记录谁在看哪堆火；取食在同一把锁内
@@ -386,6 +388,100 @@ fn decode_chest(b: &[u8]) -> Option<ChestSession> {
     Some(ChestSession { x, y, z, slots })
 }
 
+/// P113：附魔台快照 = 版本 + last_saved + pos + 输入栈（id/count/potion +
+/// 通用组件块，与 players 存档同一 `encode_components_block` 口径）+
+/// 青金石槽 + power + 选行码（0=未选，1..=3 => slot 0..=2）。结果槽是
+/// 服务端按 (种子,输入,经验,青金石,power,选行) 纯函数重算的，不落盘。
+fn encode_enchant(s: &EnchantSession, last_saved: u64) -> Vec<u8> {
+    let mut out = vec![VER];
+    w_u64(&mut out, last_saved);
+    w_i32(&mut out, s.x);
+    w_i32(&mut out, s.y);
+    w_i32(&mut out, s.z);
+    match &s.input {
+        Some(st) => {
+            out.push(1);
+            w_i32(&mut out, st.item_id);
+            w_i32(&mut out, st.count);
+            match st.potion {
+                Some(p) => {
+                    out.push(1);
+                    w_u32(&mut out, p);
+                }
+                None => out.extend_from_slice(&[0, 0, 0, 0, 0]),
+            }
+            mc_world::inventory_components::encode_components_block(
+                &mut out,
+                &st.components,
+                &st.removed,
+            );
+        }
+        None => out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    }
+    w_slot(&mut out, s.lapis);
+    w_i32(&mut out, s.power.clamp(0, mc_world::enchanting::MAX_BOOKSHELF_POWER));
+    w_u8(
+        &mut out,
+        s.selected
+            .map(|slot| slot.min(mc_world::enchanting::CANDIDATE_SLOTS - 1) as u8 + 1)
+            .unwrap_or(0),
+    );
+    out
+}
+
+fn decode_enchant(b: &[u8]) -> Option<EnchantSession> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    let _saved = r.u64()?;
+    let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+    let input_flag = r.u8()?;
+    let input = if input_flag == 1 {
+        let item_id = r.i32()?;
+        let count = r.i32()?;
+        if count <= 0 || count > 64 {
+            return None;
+        }
+        let potion_flag = r.u8()?;
+        let potion = if potion_flag == 1 {
+            Some(r.u32()?)
+        } else {
+            let _ = r.u32()?;
+            None
+        };
+        let mut off = r.off;
+        let (components, removed) =
+            mc_world::inventory_components::decode_components_block(b, &mut off).ok()?;
+        r.off = off;
+        Some(mc_world::inventory_components::StackWithComponents {
+            item_id,
+            count,
+            potion,
+            components,
+            removed,
+        })
+    } else {
+        // 空输入占位共 9 字节（flag 已读，余下 8 字节 = 两 i32 宽，与
+        // encode 的 `[0; 9]` 占位对齐；Some 分支的 potion 两段不出现在此）。
+        let _ = r.i32()?;
+        let _ = r.i32()?;
+        None
+    };
+    let lapis = r.slot()?;
+    let power = r.i32()?.clamp(0, mc_world::enchanting::MAX_BOOKSHELF_POWER);
+    let sel_code = r.u8()?;
+    if sel_code > 3 {
+        return None;
+    }
+    let selected = if sel_code == 0 {
+        None
+    } else {
+        Some((sel_code - 1) as usize)
+    };
+    Some(EnchantSession { x, y, z, input, lapis, power, selected })
+}
+
 // ---------------------------------------------------------------------------
 // DropState 方法：落盘 / 恢复 / 营火共享
 // ---------------------------------------------------------------------------
@@ -543,7 +639,32 @@ impl DropState {
         }
     }
 
-    /// Join 时恢复四种窗口会话（只填内存，不补发任何包；GUI 重开同坐标即见）。
+    // --- P113 enchant（与 stone 同口径：有料才存，空会话删快照防僵尸恢复） ---
+
+    fn enchant_live(s: &EnchantSession) -> bool {
+        s.input.is_some() || s.lapis.is_some()
+    }
+
+    pub fn persist_enchant_session(&self, conn_id: u64, owner: &str) {
+        if !self.store_or_skip("enchant") || owner.is_empty() {
+            return;
+        }
+        let Some(session) = self.enchant_session(conn_id) else { return };
+        let Some(store) = &self.store else { return };
+        let key = S::enchant_session_key(owner, (session.x, session.y, session.z));
+        if !Self::enchant_live(&session) {
+            if let Err(e) = store.delete_raw_block_entity(&key) {
+                warn!("enchant persist delete failed ({e})");
+            }
+            return;
+        }
+        let val = encode_enchant(&session, now_unix());
+        if let Err(e) = store.save_raw_block_entity(&key, &val) {
+            warn!("enchant persist failed ({e})");
+        }
+    }
+
+    /// Join 时恢复五种窗口会话（只填内存，不补发任何包；GUI 重开同坐标即见）。
     pub fn restore_window_sessions(&self, conn_id: u64, owner: &str) {
         if !self.craft_session_persist() || owner.is_empty() {
             return;
@@ -566,9 +687,13 @@ impl DropState {
             self.brew.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, s.clone());
             debug!("brew session restored conn_id={conn_id} owner={owner}");
         }
+        if let Some(s) = Self::pick_latest(get("enchant|"), owner, decode_enchant) {
+            self.enchant.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, s.clone());
+            debug!("enchant session restored conn_id={conn_id} owner={owner}");
+        }
     }
 
-    /// 断线时落四种窗口会话（调用点在 `unload_inventory`，uuid 还在 map 里）。
+    /// 断线时落五种窗口会话（调用点在 `unload_inventory`，uuid 还在 map 里）。
     pub fn persist_window_sessions(&self, conn_id: u64, user_tag: &str) {
         let owner = self
             .player_uuids
@@ -581,6 +706,7 @@ impl DropState {
         self.persist_furnace_session(conn_id, &owner);
         self.persist_smith_session(conn_id, &owner);
         self.persist_brew_session(conn_id, &owner);
+        self.persist_enchant_session(conn_id, &owner);
     }
 
     // --- campfire 共享 ---
@@ -825,9 +951,22 @@ impl DropState {
         self.stone.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
-    /// P106：右键附魔台后开会话（同格重复开保留输入/青金石；跨格重开建新会话）。
-    /// 附魔台会话只存内存（不落盘），故不调用 `persist_*`。
+    /// P106/P113：右键附魔台后开会话（同格重复开保留输入/青金石/选行/power；
+    /// 跨格重开先把旧会话落盘再建新会话，与 stone 同口径）。
     pub fn open_enchant(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        self.open_enchant_with_power(conn_id, x, y, z, None);
+    }
+
+    /// 带书架 power 开会话：同格时刷新 power；无会话时以该 power 建新会话。
+    /// `power=None` 时同格保留既有 power、新会话 power=0（旧入口口径）。
+    pub fn open_enchant_with_power(
+        &self,
+        conn_id: u64,
+        x: i32,
+        y: i32,
+        z: i32,
+        power: Option<i32>,
+    ) {
         let same = self
             .enchant
             .lock()
@@ -836,17 +975,65 @@ impl DropState {
             .map(|s| (s.x, s.y, s.z) == (x, y, z))
             .unwrap_or(false);
         if same {
+            if let Some(p) = power {
+                self.refresh_enchant_power(conn_id, p);
+            }
             return;
+        }
+        // P113 换窗：旧会话先落盘（输入/青金石留在旧坐标快照里，不断线丢失）。
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_enchant_session(conn_id, &owner);
         }
         self.enchant.lock().unwrap_or_else(|p| p.into_inner()).insert(
             conn_id,
-            EnchantSession { x, y, z, input: None, lapis: None },
+            EnchantSession {
+                x,
+                y,
+                z,
+                input: None,
+                lapis: None,
+                power: power
+                    .unwrap_or(0)
+                    .clamp(0, mc_world::enchanting::MAX_BOOKSHELF_POWER),
+                selected: None,
+            },
         );
     }
 
-    /// P106：关闭附魔台会话（输入/青金石由调用方先退回背包，此处只删会话）。
+    /// P113：刷新本连接附魔会话的书架 power（连接层在每次附魔窗点击前
+    /// 按当前世界调用，使预览与取走用同一个 power）。无会话返回 false。
+    pub fn refresh_enchant_power(&self, conn_id: u64, power: i32) -> bool {
+        let p = power.clamp(0, mc_world::enchanting::MAX_BOOKSHELF_POWER);
+        self.with_enchant(conn_id, |s| s.power = p).is_some()
+    }
+
+    /// 按世界重算并刷新 power（会话坐标取自会话本身；锁外只读世界）。
+    pub fn refresh_enchant_power_from_world(
+        &self,
+        conn_id: u64,
+        world: &mc_world::MutableWorld,
+    ) -> bool {
+        let Some(s) = self.enchant_session(conn_id) else { return false };
+        let p = mc_world::enchanting::bookshelf_power_at(world, s.x, s.y, s.z);
+        self.refresh_enchant_power(conn_id, p)
+    }
+
+    /// P106：关闭附魔台会话（输入/青金石由调用方先退回背包，此处删会话并删
+    /// 落盘快照——物品已回背包时删快照防重进复活出第二份）。
     pub fn close_enchant(&self, conn_id: u64) {
-        self.enchant.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        let old = self
+            .enchant
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&conn_id);
+        if let (Some(s), Some(store)) = (old, &self.store) {
+            if let Some(owner) = self.session_owner(conn_id) {
+                let key = S::enchant_session_key(&owner, (s.x, s.y, s.z));
+                if let Err(e) = store.delete_raw_block_entity(&key) {
+                    warn!("enchant close delete snapshot failed ({e})");
+                }
+            }
+        }
     }
 
     /// P106：附魔台会话快照。
@@ -1461,5 +1648,101 @@ mod tests {
             .any(|(id, c, pot)| id == potion && c == 1 && pot == Some(holder));
         assert!(found, "sidecar holder must survive unload into backpack");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P113：附魔快照 codec 往返（输入组件保真、空输入占位对齐、坏 count 拒绝）。
+    #[test]
+    fn enchant_codec_roundtrip_preserves_components_power_selected() {
+        use mc_protocol::packets::ComponentEntry;
+        let mut input = mc_world::inventory_components::StackWithComponents {
+            item_id: mc_world::tools::PICKAXES[3].item_id,
+            count: 2,
+            potion: None,
+            components: vec![
+                ComponentEntry::enchantments(vec![(mc_world::enchanting::FORTUNE_HOLDER, 2)]),
+                ComponentEntry::damage(7),
+            ],
+            removed: Vec::new(),
+        };
+        assert!(mc_world::enchanting::write_enchantment(
+            &mut input,
+            mc_world::enchanting::UNBREAKING_HOLDER,
+            3
+        ));
+        let s = EnchantSession {
+            x: 1,
+            y: 64,
+            z: -2,
+            input: Some(input.clone()),
+            lapis: Some((mc_world::enchanting::LAPIS_ITEM_ID, 5)),
+            power: 12,
+            selected: Some(2),
+        };
+        let d = decode_enchant(&encode_enchant(&s, 42)).expect("roundtrip");
+        assert_eq!((d.x, d.y, d.z), (1, 64, -2));
+        assert_eq!(d.input, Some(input), "input stack incl. components must survive");
+        assert_eq!(d.lapis, s.lapis);
+        assert_eq!((d.power, d.selected), (12, Some(2)));
+        // 空输入 + 无选行往返。
+        let empty = EnchantSession { x: 0, y: 64, z: 0, input: None, lapis: Some((1014, 1)), power: 0, selected: None };
+        let d2 = decode_enchant(&encode_enchant(&empty, 1)).expect("empty roundtrip");
+        assert_eq!((d2.input, d2.selected), (None, None));
+        // 截断拒绝。
+        assert!(decode_enchant(&encode_enchant(&s, 42)[..8]).is_none());
+    }
+
+    /// P113：附魔会话断线落 `enchant|` 快照、重进恢复；空会话不留僵尸快照。
+    #[test]
+    fn enchant_session_survives_disconnect_and_reconnect() {
+        let (ds, dir) = redb();
+        let uuid = "550e8400-e29b-41d4-a716-4466554400e1";
+        ds.load_inventory_with_uuid(7, "EnchantPersist", uuid);
+        ds.open_enchant_with_power(7, 3, 64, 3, Some(9));
+        let pick = mc_world::tools::PICKAXES[3].item_id;
+        let mut stack = mc_world::inventory_components::StackWithComponents {
+            item_id: pick,
+            count: 1,
+            potion: None,
+            components: vec![mc_protocol::packets::ComponentEntry::damage(11)],
+            removed: Vec::new(),
+        };
+        mc_world::enchanting::write_enchantment(&mut stack, mc_world::enchanting::FORTUNE_HOLDER, 2);
+        ds.with_enchant(7, |s| {
+            s.input = Some(stack.clone());
+            s.lapis = Some((mc_world::enchanting::LAPIS_ITEM_ID, 4));
+            s.selected = Some(1);
+        });
+        ds.unload_inventory(7, "EnchantPersist");
+        assert!(ds.enchant_session(7).is_none(), "memory session must be released on unload");
+        // 新连接同 UUID 重进恢复；同坐标重开保留。
+        ds.load_inventory_with_uuid(8, "EnchantPersist", uuid);
+        let restored = ds.enchant_session(8).expect("enchant session must restore");
+        assert_eq!(restored.input, Some(stack.clone()));
+        assert_eq!(restored.lapis, Some((mc_world::enchanting::LAPIS_ITEM_ID, 4)));
+        assert_eq!((restored.power, restored.selected), (9, Some(1)));
+        ds.open_enchant(8, 3, 64, 3);
+        assert_eq!(ds.enchant_session(8).unwrap().input, Some(stack.clone()));
+        // 跨格开新台：旧坐标快照仍在（换窗先落旧盘），新会话为空。
+        ds.open_enchant(8, 9, 64, 9);
+        let cur = ds.enchant_session(8).unwrap();
+        assert!(cur.input.is_none() && cur.lapis.is_none() && cur.selected.is_none());
+        ds.unload_inventory(8, "EnchantPersist");
+        // 空新会话断线不覆盖旧坐标快照：原 UUID 在旧坐标仍可恢复最近一条。
+        ds.load_inventory_with_uuid(9, "EnchantPersist", uuid);
+        let again = ds.enchant_session(9).expect("old pos snapshot must remain latest non-empty");
+        assert_eq!(again.input, Some(stack));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P113：legacy 内存模式下附魔会话断线即丢（与 stone 同口径，不落盘）。
+    #[test]
+    fn enchant_mem_mode_stays_memory_only() {
+        let ds = mem();
+        ds.load_inventory(1, "EnchantMem");
+        ds.open_enchant(1, 1, 64, 1);
+        ds.with_enchant(1, |s| s.lapis = Some((mc_world::enchanting::LAPIS_ITEM_ID, 2)));
+        ds.unload_inventory(1, "EnchantMem");
+        ds.load_inventory(2, "EnchantMem");
+        assert!(ds.enchant_session(2).is_none(), "legacy store keeps memory-only MVP");
     }
 }

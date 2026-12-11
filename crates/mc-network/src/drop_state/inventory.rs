@@ -193,6 +193,9 @@ impl DropState {
         self.furnace.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.smith.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         self.brew.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
+        // P113：附魔会话已在上方 persist_window_sessions 落盘，此处清内存
+        // （重进由 restore_window_sessions 填回；不留连接级僵尸会话）。
+        self.enchant.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         // P70：营火只清观看关系 + 直写共享格（不断线丢失；共享格留给其他观看者）。
         let watched = self.campfire_watch.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         if let Some(pos) = watched {
