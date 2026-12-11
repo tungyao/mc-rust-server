@@ -13,6 +13,14 @@
 //! MVP 边界：每次成功挖掘固定扣 1 点；耐久耗尽即坏掉（调用方清空该槽，原版是
 //! 消失 + 破损音效，本 MVP 不播音效）；只覆盖镐/铲/斧/锄/剪刀，剑/盔甲/其它
 //! 物品仍按现行规则（徒手不扣耐久、不做速度门）。
+//!
+//! P113 unbreaking：栈带 `unbreaking` 组件时，消耗前先按
+//! [`crate::enchanting::unbreaking_spares_damage`] 做确定性概率判定
+//! （消耗概率 `1/(level+1)`）。生产路径（mc-network 同步层）必须调用
+//! [`apply_consume_with_seed`] 并给逐次变化的种子（世界 seed ⊕ 连接 ⊕
+//! 全局 tick ⊕ 已损耐久）；无种子旧入口 [`apply_consume`] 用栈内容派生
+//! 种子（见该函数文档对同栈连省的说明）。被省时返回
+//! [`DurabilityAction::Spared`]，栈不改、调用方不发同步（无变化可发）。
 
 use crate::inventory_components::StackWithComponents;
 use crate::tools::{
@@ -91,13 +99,21 @@ pub enum DurabilityAction {
     Damage(i32),
     /// 耐久耗尽：调用方清空该槽（工具消失）。
     Broken,
+    /// P113：unbreaking 判定省掉这一次（栈不改、调用方不发同步）。
+    Spared,
 }
 
-/// 扣 1 点耐久的判定：使用值缺省为 0；`used + 1 >= max` 即坏掉。
-pub fn consume(stack: &StackWithComponents) -> DurabilityAction {
+/// 扣 1 点耐久的判定（带 unbreaking 种子）：先查栈上 unbreaking 等级，
+/// 判定省掉则返回 [`DurabilityAction::Spared`]（哪怕只差 1 点到上限也不会
+/// 因这一次坏掉）；否则 `used + 1 >= max` 即坏掉。使用值缺省为 0。
+pub fn consume_with_seed(stack: &StackWithComponents, seed: i64) -> DurabilityAction {
     let Some(max) = max_damage_for(stack) else {
         return DurabilityAction::NoTool;
     };
+    let lv = crate::enchanting::unbreaking_level(stack);
+    if lv > 0 && crate::enchanting::unbreaking_spares_damage(lv, seed) {
+        return DurabilityAction::Spared;
+    }
     let used = stack.damage().unwrap_or(0).max(0);
     if used.saturating_add(1) >= max {
         DurabilityAction::Broken
@@ -106,7 +122,48 @@ pub fn consume(stack: &StackWithComponents) -> DurabilityAction {
     }
 }
 
+/// 旧无种子入口的派生种子：由 (物品, 已损耐久, 数量) 经 splitmix 混合派生。
+/// 同栈同状态重复调用必得同判定（可能连省）——这是无 nonce 时的固有限制，
+/// 生产路径请用 [`consume_with_seed`] 给逐次变化的种子。本入口仅为旧
+/// 调用方/单测保留确定性；无 unbreaking 组件时与旧行为逐字节一致。
+fn legacy_derived_seed(stack: &StackWithComponents) -> i64 {
+    let used = stack.damage().unwrap_or(0).max(0) as i64;
+    crate::drops::hash_pos(0x554e_4253, stack.item_id, used as i32, stack.count) as i64
+}
+
+/// 扣 1 点耐久的判定：使用值缺省为 0；`used + 1 >= max` 即坏掉。
+/// 带 unbreaking 组件时用派生种子判定（见 [`legacy_derived_seed`]）。
+pub fn consume(stack: &StackWithComponents) -> DurabilityAction {
+    // 无 unbreaking 时判定与旧口径一致；派生种子只影响带该组件的栈。
+    if crate::enchanting::unbreaking_level(stack) <= 0 {
+        let Some(max) = max_damage_for(stack) else {
+            return DurabilityAction::NoTool;
+        };
+        let used = stack.damage().unwrap_or(0).max(0);
+        return if used.saturating_add(1) >= max {
+            DurabilityAction::Broken
+        } else {
+            DurabilityAction::Damage(used + 1)
+        };
+    }
+    consume_with_seed(stack, legacy_derived_seed(stack))
+}
+
+/// 权威扣 1（带种子版）：写回 damage 组件；`Broken` 时不改栈（调用方清槽）；
+/// `Spared`/`NoTool` 不改栈。
+pub fn apply_consume_with_seed(stack: &mut StackWithComponents, seed: i64) -> DurabilityAction {
+    match consume_with_seed(stack, seed) {
+        DurabilityAction::Damage(v) => {
+            stack.set_damage(Some(v));
+            DurabilityAction::Damage(v)
+        }
+        other => other,
+    }
+}
+
 /// 权威扣 1：写回 damage 组件；`Broken` 时本函数不改栈，由调用方清槽。
+/// 带 unbreaking 时用派生种子（局限见 [`consume`] 文档）；生产同步路径
+/// 应改用 [`apply_consume_with_seed`]。
 pub fn apply_consume(stack: &mut StackWithComponents) -> DurabilityAction {
     match consume(stack) {
         DurabilityAction::Damage(v) => {
@@ -242,5 +299,55 @@ mod tests {
         assert!(!speed_gate_pass(required, required - 1), "fast START/STOP must not break");
         assert!(speed_gate_pass(required, required));
         assert!(speed_gate_pass(required, required + 10_000));
+    }
+
+    /// P113：unbreaking 组件让消耗按固定种子概率省下（等级越高越省）。
+    #[test]
+    fn unbreaking_spares_durability_by_seeded_probability() {
+        let id = mc_registry::item_id("minecraft:wooden_pickaxe").unwrap() as i32;
+        fn with_unbreaking(id: i32, damage: i32, lv: i32) -> StackWithComponents {
+            let mut s = stack(id, Some(damage), None);
+            crate::enchanting::write_enchantment(
+                &mut s,
+                crate::enchanting::UNBREAKING_HOLDER,
+                lv,
+            );
+            s
+        }
+        // 固定种子序列：分别找一个「省」与「耗」的种子（分布由 enchanting 单测 pin，
+        // 这里只断言两类必存在且判定与纯函数一致）。
+        let lv = 3;
+        let spare_seed = (0..10_000i64)
+            .find(|s| crate::enchanting::unbreaking_spares_damage(lv, *s))
+            .expect("some seed must spare at lv3");
+        let spend_seed = (0..10_000i64)
+            .find(|s| !crate::enchanting::unbreaking_spares_damage(lv, *s))
+            .expect("some seed must consume at lv3");
+        let mut s = with_unbreaking(id, 10, lv);
+        assert_eq!(apply_consume_with_seed(&mut s, spare_seed), DurabilityAction::Spared);
+        assert_eq!(s.damage(), Some(10), "spared must not change damage");
+        assert_eq!(
+            crate::enchanting::unbreaking_level(&s),
+            3,
+            "enchantments preserved through durability path"
+        );
+        assert_eq!(apply_consume_with_seed(&mut s, spend_seed), DurabilityAction::Damage(11));
+        assert_eq!(s.damage(), Some(11));
+        // 临界坏掉前一击被省时不坏；该省掉。
+        let mut crit = with_unbreaking(id, 58, lv);
+        assert_eq!(apply_consume_with_seed(&mut crit, spare_seed), DurabilityAction::Spared);
+        assert_eq!(apply_consume_with_seed(&mut crit, spend_seed), DurabilityAction::Broken);
+        // 分布：lv3 在 1000 个固定种子下省的次数显著高于 lv1。
+        let spared3 = (0..1000i64)
+            .filter(|sd| consume_with_seed(&with_unbreaking(id, 0, 3), *sd) == DurabilityAction::Spared)
+            .count();
+        let spared1 = (0..1000i64)
+            .filter(|sd| consume_with_seed(&with_unbreaking(id, 0, 1), *sd) == DurabilityAction::Spared)
+            .count();
+        assert!(spared3 > spared1 + 100, "lv3={spared3} must spare far more than lv1={spared1}");
+        // 无组件的旧路径逐行为不变。
+        let plain = stack(id, Some(10), None);
+        assert_eq!(consume_with_seed(&plain, spare_seed), DurabilityAction::Damage(11));
+        assert_eq!(consume(&plain), DurabilityAction::Damage(11));
     }
 }

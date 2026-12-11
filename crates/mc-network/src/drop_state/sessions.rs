@@ -75,7 +75,10 @@ pub struct ChestSession {
 
 /// P106 附魔台会话：右键附魔台后按连接登记；槽 0 输入、1 青金石、2 结果。
 /// 输入/结果带通用组件（真附魔写 `enchantments` + glint），青金石只需 id/数量。
-/// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）。
+/// P113：新增 `power`（开窗/点击时按书架圈刷新，钳 0..=15）与
+/// `selected`（3 行候选选行，`None`=未选→预览/取走最高可负担行，
+/// 兼容旧「点结果槽即取」），断线经 `session_persist` 按
+/// stone/furnace 同口径落盘恢复（见 `encode_enchant`）。
 #[derive(Debug, Clone)]
 pub struct EnchantSession {
     pub x: i32,
@@ -83,6 +86,10 @@ pub struct EnchantSession {
     pub z: i32,
     pub input: Option<mc_world::inventory_components::StackWithComponents>,
     pub lapis: Option<(i32, i32)>,
+    /// 书架 power 快照（开窗/每次点击前由连接层按世界刷新；0=无书架/未知）。
+    pub power: i32,
+    /// 选中的候选行（0..=2）；未选为 None。
+    pub selected: Option<usize>,
 }
 
 /// P69 锻造会话：右键锻造台后按连接登记；槽 template/base/addition。

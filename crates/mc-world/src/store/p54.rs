@@ -35,6 +35,13 @@ pub fn smith_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
     format!("smith|{owner}|{},{},{}", pos.0, pos.1, pos.2)
 }
 
+/// P113：附魔台会话快照键（与 stone/furnace/smith/brew 同口径：
+/// 同表 `block_entities`、`<kind>|<owner>|pos` 前缀；值编码见
+/// mc-network `session_persist::encode_enchant`）。
+pub fn enchant_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
+    format!("enchant|{owner}|{},{},{}", pos.0, pos.1, pos.2)
+}
+
 /// P70：酿造台快照键。
 pub fn brew_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
     format!("brew|{owner}|{},{},{}", pos.0, pos.1, pos.2)

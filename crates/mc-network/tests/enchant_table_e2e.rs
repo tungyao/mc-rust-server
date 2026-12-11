@@ -209,6 +209,64 @@ async fn right_click_opens_gui_and_result_carries_enchantment_components() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// P113：真实世界书架 power（3 本、间隙挖空）驱动候选，
+/// 且 ContainerButtonClick(0x11) 选行后预览锁定该行。
+#[tokio::test]
+async fn bookshelf_power_and_button_click_selects_row() {
+    let dir = std::env::temp_dir().join(format!("mc-p113-enchant-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (addr, _drops, mutable, _hub) = serve_enchant(&dir, true).await;
+    let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
+    let (gx, gy, gz) = (spawn.0, spawn.1 - 1, spawn.2);
+    mutable.set(gx, gy, gz, mc_world::enchanting::ENCHANTING_TABLE_BLOCK_ID);
+    // 放 3 本书架（两层）并挖空对应间隙格，保证 power=3。
+    for (dx, dy, dz) in [(2, 0, 0), (2, 1, 0), (0, 0, 2)] {
+        mutable.set(gx + dx / 2, gy + dy, gz + dz / 2, mc_world::AIR_BLOCK_ID);
+        mutable.set(gx + dx, gy + dy, gz + dz, mc_world::enchanting::BOOKSHELF_BLOCK_ID);
+    }
+    assert_eq!(mc_world::enchanting::bookshelf_power_at(&mutable, gx, gy, gz), 3);
+
+    let mut s = login_and_join(addr, "EnchantE2E", 2).await;
+    let (fx, fy, fz) = (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5);
+    send_pos_y(&mut s, fx, fy, fz).await;
+    let _ = read_content(&mut s, 0).await;
+    right_click_table(&mut s, gx, gy, gz).await;
+    let _ = read_content(&mut s, mc_world::enchanting::WINDOW_ID).await;
+    // SHIFT 进料：铁镐 + 3 青金石（窗口槽 3/4，state 1/2 沿用首个用例口径）。
+    send_click(&mut s, 1, 3, 0, packets::CLICK_QUICK_MOVE).await;
+    let _ = read_content(&mut s, 13).await;
+    send_click(&mut s, 2, 4, 0, packets::CLICK_QUICK_MOVE).await;
+    let content = read_content(&mut s, 13).await;
+    assert!(
+        content.slots[mc_world::enchanting::RESULT_SLOT as usize]
+            .enchantments()
+            .is_some(),
+        "power-driven best-affordable preview must exist"
+    );
+    // ContainerButtonClick 选第 0 行：包体 = container VarInt + button VarInt。
+    let mut body = Vec::new();
+    write_varint(mc_world::enchanting::WINDOW_ID, &mut body);
+    write_varint(0, &mut body);
+    mc_network::framing::write_packet(
+        &mut s,
+        packets::PLAY_CONTAINER_BUTTON_CLICK_C2S_ID,
+        &body,
+    )
+    .await
+    .unwrap();
+    let content = read_content(&mut s, 13).await;
+    let pick = mc_world::tools::PICKAXES[3].item_id;
+    let cand0 =
+        mc_world::enchanting::candidate_at_slot(pick, DEFAULT_SEED, 10, 3, 3, 0).expect("row0");
+    assert_eq!(
+        content.slots[mc_world::enchanting::RESULT_SLOT as usize].enchantments(),
+        Some(vec![(cand0.def.holder, cand0.level)]),
+        "button row 0 must lock preview to power-3 candidate 0"
+    );
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn disabled_toggle_emits_no_gui_and_ignores_window_13_clicks() {
     let dir = std::env::temp_dir().join(format!("mc-p106-e2e-off-{}", std::process::id()));

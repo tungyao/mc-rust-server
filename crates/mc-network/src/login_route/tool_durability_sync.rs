@@ -13,6 +13,10 @@ use mc_world::tool_durability::{self, DurabilityAction};
 use std::io;
 use std::time::Instant;
 
+/// P113：unbreaking 逐次种子基底算子（世界 seed ⊕ 连接 ⊕ tick 的混合常数，
+/// 与已损耐久/物品在锁内再混合；见 `consume_and_sync`）。
+const UNBREAKING_SEED_MIX: i64 = 0x554e_4253;
+
 /// 一次合法 START 的留痕。只有同一目标 + 时长达标才放行 STOP 的破坏；
 /// 缺 START / 换目标 / 快速点击一律只 ack 不破坏（堵住客户端预测绕过）。
 #[derive(Debug, Clone, Copy)]
@@ -44,6 +48,9 @@ impl DigStart {
 /// 成功挖掉方块后扣 1 点耐久并单槽同步（SetContainerSlot 0x14）。
 /// 返回 `Ok(true)` = 确实改了背包并发包；非工具/开关关/无背包 = `Ok(false)` 零副作用。
 /// 耐久耗尽时清槽（工具消失），同步包里该槽为空栈。
+/// P113：`unbreaking` 组件使本次消耗按种子判定省下（`Spared`，零发包零改栈）；
+/// 种子 = 世界 seed ⊕ 连接 ⊕ 全局 tick ⊕ 已损耐久 ⊕ 物品（逐次变化，
+/// 纯函数判定见 `mc_world::enchanting::unbreaking_spares_damage`，单测固定种子）。
 pub(crate) async fn consume_and_sync<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
@@ -65,6 +72,11 @@ pub(crate) async fn consume_and_sync<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(false);
     }
     // 权威扣 1：锁内复核手持物品未变，防 START/STOP 之间换手误伤。
+    // unbreaking 种子基底在锁外取（世界 seed/连接/tick），已损耐久在锁内混入。
+    let seed_base = ds.seed()
+        ^ UNBREAKING_SEED_MIX
+        ^ (opts.conn_id as i64).wrapping_mul(0x9e37)
+        ^ ds.tick_count() as i64;
     let action = ds
         .with_inventory(opts.conn_id, |inv| {
             let Some(mut stack) = inv.get_with_components(idx) else {
@@ -73,7 +85,10 @@ pub(crate) async fn consume_and_sync<S: AsyncRead + AsyncWrite + Unpin>(
             if stack.item_id != tool.item_id || stack.count <= 0 {
                 return DurabilityAction::NoTool;
             }
-            let action = tool_durability::apply_consume(&mut stack);
+            let seed = seed_base
+                ^ stack.item_id as i64
+                ^ (stack.damage().unwrap_or(0) as i64).wrapping_mul(0x85eb);
+            let action = tool_durability::apply_consume_with_seed(&mut stack, seed);
             match action {
                 DurabilityAction::Broken => {
                     inv.set_slot_with_components(idx, None);
@@ -81,12 +96,12 @@ pub(crate) async fn consume_and_sync<S: AsyncRead + AsyncWrite + Unpin>(
                 DurabilityAction::Damage(_) => {
                     inv.set_slot_with_components(idx, Some(stack));
                 }
-                DurabilityAction::NoTool => {}
+                DurabilityAction::NoTool | DurabilityAction::Spared => {}
             }
             action
         })
         .unwrap_or(DurabilityAction::NoTool);
-    if action == DurabilityAction::NoTool {
+    if action == DurabilityAction::NoTool || action == DurabilityAction::Spared {
         return Ok(false);
     }
     let (slot, state) = ds

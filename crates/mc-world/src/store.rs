@@ -170,8 +170,8 @@ mod mobs; // P102：redb `entities` 表（活体生物；旧库缺表按空）
 mod p54;
 mod p103;
 pub use p54::{
-    brew_session_key, campfire_state_key, chest_state_key, craft_container_key, furnace_session_key,
-    smith_session_key, stone_session_key, CraftSnapshot,
+    brew_session_key, campfire_state_key, chest_state_key, craft_container_key, enchant_session_key,
+    furnace_session_key, smith_session_key, stone_session_key, CraftSnapshot,
 };
 
 /// 一条待刷盘的方块编辑（内存热层 → redb 的桥）。

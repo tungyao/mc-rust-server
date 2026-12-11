@@ -54,12 +54,41 @@ impl DropState {
         Some((snapshot, out))
     }
 
+    /// P113：已装备盔甲（玩家槽 5..=8）的总保护等级；无背包/无盔甲为 0。
+    /// 只读 inventory 锁（调用方须在 `apply_survival` 的 survival 锁之外调，
+    /// 锁序仍为 survival → inventory，见 `apply_survival`）。
+    pub fn equipped_protection_level(&self, conn_id: u64) -> i32 {
+        self.with_inventory(conn_id, |inv| {
+            let pieces: Vec<_> = (5..=8)
+                .filter_map(|slot| inv.get_with_components(slot))
+                .collect();
+            mc_world::enchanting::total_protection_level(pieces.iter())
+        })
+        .unwrap_or(0)
+    }
+
     /// 坠落伤害（连接侧落地判定调用）；返回扣血后的状态快照。
     /// P94：先过活跃效果被动钩子（Slow Falling 全免 / Jump Boost 按级减等效距离）。
+    /// P113：装备保护等级 >0 时先算原始坠落伤害再经
+    /// `enchanting::reduced_damage(.., Fall)` 减伤（分数伤害走 `hurt`）；
+    /// 0 级走旧 `fall_damage` 整数口径，逐行为不变。
     pub fn apply_fall(&self, conn_id: u64, blocks: f64) -> Option<SurvivalState> {
         let effective = self.fall_blocks_after_effects(conn_id, blocks);
+        let protection = self.equipped_protection_level(conn_id);
         let (after, _) = self.apply_survival(conn_id, |s| {
-            s.fall_damage(effective);
+            if protection > 0 {
+                let raw = (effective - mc_world::survival::FALL_SAFE_BLOCKS)
+                    .floor()
+                    .max(0.0) as f32;
+                let reduced = mc_world::enchanting::reduced_damage(
+                    raw,
+                    protection,
+                    mc_world::enchanting::DamageKind::Fall,
+                );
+                s.hurt(reduced);
+            } else {
+                s.fall_damage(effective);
+            }
         })?;
         Some(after)
     }
@@ -417,5 +446,40 @@ mod tests {
         let e = drops.get(ids[0]).unwrap();
         assert_eq!(e.item_id, mc_world::drops::ITEM_STONE);
         assert_eq!(e.count, 5);
+    }
+
+    /// P113：装备 Protection IV 四件套时坠落伤害按 EPF 减伤（16 级 → -64%）；
+    /// 同条件无盔甲时走旧整数口径。
+    #[test]
+    fn apply_fall_respects_equipped_protection() {
+        let state = ds();
+        state.load_inventory(21, "FallProt");
+        // 落 8 格：原始伤害 floor(8-3)=5。
+        let plain = state.apply_fall(21, 8.0).unwrap();
+        assert_eq!(plain.health, 15.0, "no armor: 20-5");
+        // 复位满血后装备四件保护 IV。
+        state.apply_survival(21, |s| *s = SurvivalState::full());
+        let chest = mc_registry::item_id("minecraft:iron_chestplate").unwrap() as i32;
+        state.with_inventory(21, |inv| {
+            for slot in 5..=8 {
+                let mut st = mc_world::StackWithComponents {
+                    item_id: chest,
+                    count: 1,
+                    potion: None,
+                    components: Vec::new(),
+                    removed: Vec::new(),
+                };
+                mc_world::enchanting::write_enchantment(
+                    &mut st,
+                    mc_world::enchanting::PROTECTION_HOLDER,
+                    4,
+                );
+                inv.set_slot_with_components(slot, Some(st));
+            }
+        });
+        assert_eq!(state.equipped_protection_level(21), 16);
+        let after = state.apply_fall(21, 8.0).unwrap();
+        // 5 * (1 - 0.64) = 1.8 → 18.2。
+        assert!((after.health - 18.2).abs() < 1e-4, "health={}", after.health);
     }
 }

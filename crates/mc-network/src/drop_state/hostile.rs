@@ -66,8 +66,17 @@ impl DropState {
     /// 一次敌对命中：权威扣血 → SetHealth 真包 → HurtAnimation/DamageEvent 视距扇出。
     /// 客户端死亡由 Health 0 触发，复活走既有 C2S Client Command（P40/P62）。
     fn apply_hostile_hit(&self, hit: &HostileAttack, hub: Option<&crate::BroadcastHub>) {
+        // P113：装备保护减伤（MobAttack 吃保护）；0 级时 reduced==原伤害，
+        // 与旧 `hurt(hit.damage)` 逐行为一致。锁序：先 inventory(只读保护)
+        // 后 survival(apply_survival 内 survival→inventory)，不嵌套持锁。
+        let protection = self.equipped_protection_level(hit.target_key);
+        let damage = mc_world::enchanting::reduced_damage(
+            hit.damage,
+            protection,
+            mc_world::enchanting::DamageKind::MobAttack,
+        );
         let Some((state, _)) = self.apply_survival(hit.target_key, |s| {
-            s.hurt(hit.damage);
+            s.hurt(damage);
         }) else {
             return; // 连接已卸载：安全忽略，不发包
         };
@@ -191,6 +200,44 @@ mod tests {
         let hits = state.tick_hostile_combat(|_, _, _| 65.0);
         assert_eq!(hits, 0);
         assert_eq!(state.survival_state(42).unwrap().health, 18.0);
+    }
+
+    /// P113：装备 Protection IV 时敌对命中按 -16% 减伤（2.0 → 1.68）。
+    #[test]
+    fn hostile_hit_respects_equipped_protection() {
+        let state = ds();
+        let hub = Arc::new(crate::BroadcastHub::new());
+        state.set_hub(Arc::clone(&hub));
+        let (tx, _rx) = unbounded();
+        hub.register(43, tx, 2, (0.5, 65.0, 0.5));
+        state.load_inventory(43, "ProtFighter");
+        let chest = mc_registry::item_id("minecraft:iron_chestplate").unwrap() as i32;
+        state.with_inventory(43, |inv| {
+            let mut st = mc_world::StackWithComponents {
+                item_id: chest,
+                count: 1,
+                potion: None,
+                components: Vec::new(),
+                removed: Vec::new(),
+            };
+            mc_world::enchanting::write_enchantment(
+                &mut st,
+                mc_world::enchanting::PROTECTION_HOLDER,
+                4,
+            );
+            inv.set_slot_with_components(6, Some(st));
+        });
+        let zombie = spec_by_name("zombie").unwrap().entity_type_id;
+        state
+            .mobs
+            .lock()
+            .unwrap()
+            .spawn(2000, zombie, (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        state.set_hostile_combat_enabled(true);
+        assert_eq!(state.tick_hostile_combat(|_, _, _| 65.0), 1);
+        let hp = state.survival_state(43).unwrap().health;
+        assert!((hp - 18.32).abs() < 1e-4, "protection IV must reduce 2.0 to 1.68, hp={hp}");
     }
 
     #[test]
