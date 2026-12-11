@@ -86,6 +86,10 @@ pub const MERCHANT_MENU_TYPE_ID: i32 = 19;
 ///    create_generic_9x3` 明确「Creates a generic 9x3 container (single chest)」。
 /// 两源同得 2 才发 GUI；数值对不上时应停发而非猜（见 mc-network chest 头注）。
 pub const GENERIC_9X3_MENU_TYPE_ID: i32 = 2;
+/// P115 双格箱菜单 `generic_9x6` = **5**：同一 `MenuType.<clinit>` 注册序
+/// `generic_9x1..9x6(0–5)` 的第 6 个（9x3=2 同链已校准互证）；Pumpkin
+/// `WindowType` 枚举序 Generic9x6 下标亦为 5，双源一致才发双格 GUI。
+pub const GENERIC_9X6_MENU_TYPE_ID: i32 = 5;
 /// P96 C2S 关闭容器：`container_close`（777 serverbound.play=19，生成表真值；
 /// Pumpkin `SCloseContainer` 同形：仅 VarInt window_id 一个字段）。
 pub const PLAY_CLOSE_CONTAINER_C2S_ID: i32 = super::packet_id("serverbound.play", "container_close");
@@ -1354,6 +1358,7 @@ mod tests {
     fn p96_chest_menu_and_close_ids_match_dual_source() {
         // jar 注册序 generic_9x1..9x6(0–5) 与 Pumpkin generated WindowType 枚举序同得 2。
         assert_eq!(GENERIC_9X3_MENU_TYPE_ID, 2, "generic_9x3 is 3rd builtin menu (0-based 2)");
+        assert_eq!(GENERIC_9X6_MENU_TYPE_ID, 5, "generic_9x6 is 6th builtin menu (0-based 5)");
         assert_eq!(PLAY_CLOSE_CONTAINER_C2S_ID, 19, "777 serverbound.play container_close");
         assert_eq!(PLAY_CLOSE_CONTAINER_S2C_ID, 17, "777 clientbound.play container_close");
         // C2S 包体仅 VarInt window_id（Pumpkin SCloseContainer 同形）。

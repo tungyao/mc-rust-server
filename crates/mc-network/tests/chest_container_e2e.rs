@@ -1,10 +1,12 @@
 //! P96 箱子容器 socket e2e：放箱（不开窗）→ 右键开窗 6（menu=generic_9x3=2）→
 //! 存入物品 → C2S 关闭 → 重开物品还在 → 破坏箱子内容+箱身掉落生成实体；
 //! 开关关闭时右键箱子回退现状（只 Ack、无 OpenScreen、不断线）。
+//! P115 追加：双格箱 54 槽开窗/存取映射/破坏一半保留另一半、双观看者
+//! 单槽实时同步（SetContainerSlot）、开窗时 0x06 BlockEntityData。
 mod common;
 
 use common::*;
-use mc_network::{login_route::chest::WINDOW_ID, ChunkCache, DropState, NetConfig};
+use mc_network::{login_route::chest::WINDOW_ID, BroadcastHub, ChunkCache, DropState, NetConfig};
 use mc_protocol::{packets, write_varint};
 use mc_world::{MutableWorld, PlayerInventory, WorldGen, DEFAULT_SEED};
 use std::sync::atomic::AtomicUsize;
@@ -55,15 +57,28 @@ fn spawn_block() -> (i32, i32, i32) {
 /// 放箱本身不开窗（原版口径，与工作台的放置即开窗不同）。
 async fn place_chest(s: &mut tokio::net::TcpStream) -> Vec<i32> {
     let (sx, sy, sz) = spawn_block();
-    let (fx, fy, fz) = (sx as f64 + 0.5, sy as f64, sz as f64 + 0.5);
-    send_pos_y(s, fx, fy, fz).await;
-    let _ = read_content_window(s, 0).await; // Join 后的背包全量同步
+    place_chest_on(s, sx, sy, sz, true).await
+}
+
+/// 在 (tx,ty,tz) 格子下方的地面上放一只箱子（ty 为箱子格子 Y）。
+/// `drain_join` 时先读 Join 后的背包全量同步（已有连接的后续放置不再读）。
+async fn place_chest_on(
+    s: &mut tokio::net::TcpStream,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+    drain_join: bool,
+) -> Vec<i32> {
+    send_pos_y(s, tx as f64 + 0.5, ty as f64, tz as f64 + 0.5).await;
+    if drain_join {
+        let _ = read_content_window(s, 0).await; // Join 后的背包全量同步
+    }
     let mut body = Vec::new();
     packets::UseItemOn {
         hand: 0,
-        x: sx,
-        y: sy - 1,
-        z: sz,
+        x: tx,
+        y: ty - 1,
+        z: tz,
         face: 1,
         cursor_x: 0.5,
         cursor_y: 1.0,
@@ -93,12 +108,23 @@ async fn right_click_chest(
     sequence: i32,
 ) -> (packets::OpenScreen, packets::SetContainerContent, Vec<i32>) {
     let (sx, sy, sz) = spawn_block();
+    right_click_chest_at(s, sx, sy, sz, sequence).await
+}
+
+/// 右键任意坐标的箱子（双格任一半同理），其余同 `right_click_chest`。
+async fn right_click_chest_at(
+    s: &mut tokio::net::TcpStream,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+    sequence: i32,
+) -> (packets::OpenScreen, packets::SetContainerContent, Vec<i32>) {
     let mut body = Vec::new();
     packets::UseItemOn {
         hand: 0,
-        x: sx,
-        y: sy,
-        z: sz,
+        x: tx,
+        y: ty,
+        z: tz,
         face: 1,
         cursor_x: 0.5,
         cursor_y: 1.0,
@@ -143,8 +169,10 @@ async fn serve_chest(
     enabled: bool,
 ) -> (std::net::SocketAddr, Arc<DropState>, Arc<MutableWorld>) {
     let mut inv = PlayerInventory::new();
-    inv.set_slot(36, Some((mc_world::drops::ITEM_CHEST, 1)));
+    // 两只箱子（双格测试要放相邻一对）；石头供双格两半各存一种物品验证映射。
+    inv.set_slot(36, Some((mc_world::drops::ITEM_CHEST, 2)));
     inv.set_slot(9, Some((mc_world::drops::ITEM_DIRT, 5)));
+    inv.set_slot(37, Some((mc_world::drops::ITEM_STONE, 3)));
     inv.save_to_dir(dir, user, DEFAULT_SEED).unwrap();
     let mutable = Arc::new(MutableWorld::new(DEFAULT_SEED));
     let cache = Arc::new(ChunkCache::new(DEFAULT_SEED, 64).with_mutable(Arc::clone(&mutable)));
@@ -154,6 +182,8 @@ async fn serve_chest(
         .with_chunk_cache(cache)
         .with_mutable_world(Arc::clone(&mutable))
         .with_drops(Arc::clone(&drops))
+        // hub 与生产入口一致（观看者同步/关窗通知经它投递；无 hub 时同步无处去）。
+        .with_hub(Arc::new(BroadcastHub::new()))
         .with_chest_container(enabled);
     (spawn_server(config).await, drops, mutable)
 }
@@ -195,6 +225,10 @@ async fn chest_place_open_store_close_reopen_and_break_spills_contents() {
             removed: Vec::new()
         },
         "window 27 mirrors backpack slot 9 (dirt x5)"
+    );
+    assert!(
+        ids.contains(&packets::PLAY_BLOCK_ENTITY_DATA_S2C_ID),
+        "P115: opening a chest sends block_entity_data 0x06 (type=chest=1)"
     );
     assert!(
         !ids.contains(&packets::PLAY_BLOCK_UPDATE_S2C_ID),
@@ -402,5 +436,191 @@ async fn chest_container_disabled_right_click_falls_back_without_gui() {
         "connection must stay alive with chest container disabled"
     );
     drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// C2S 关闭箱窗并稍等服务端回收观看关系（与既有单箱用例同口径）。
+async fn close_chest_window(s: &mut tokio::net::TcpStream) {
+    let mut close = Vec::new();
+    write_varint(WINDOW_ID, &mut close);
+    mc_network::framing::write_packet(s, packets::PLAY_CLOSE_CONTAINER_C2S_ID, &close)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+}
+
+/// 退到目标 3 格外再 STOP 挖掘（避免自拾）；返回 (SpawnEntity 数, 是否见 BlockUpdate)。
+async fn dig_block_to_air(
+    s: &mut tokio::net::TcpStream,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+) -> (usize, bool) {
+    send_pos_y(s, tx as f64 + 3.5, ty as f64, tz as f64 + 0.5).await;
+    let mut body = Vec::new();
+    packets::PlayerAction {
+        status: 3,
+        x: tx,
+        y: ty,
+        z: tz,
+        face: 1,
+        sequence: 91,
+    }
+    .encode_body(&mut body);
+    mc_network::framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
+        .await
+        .unwrap();
+    let mut spawns = 0usize;
+    let mut saw_block_update = false;
+    for _ in 0..60 {
+        let (id, _body) = read_frame_timeout(s, Duration::from_secs(5))
+            .await
+            .unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            saw_block_update = true;
+        }
+        if id == packets::PLAY_SPAWN_ENTITY_S2C_ID {
+            spawns += 1;
+        }
+        if spawns >= 2 {
+            break;
+        }
+    }
+    (spawns, saw_block_update)
+}
+
+fn stack(item_id: i32, count: i32) -> packets::Slot {
+    packets::Slot {
+        item_id,
+        count,
+        potion: None,
+        components: Vec::new(),
+        removed: Vec::new(),
+    }
+}
+
+/// P115 双格箱 socket e2e：放相邻两箱 → 右键任一半开 54 槽（menu 5）→
+/// 两半各存一种物品（映射回各自坐标）→ 破坏 EAST 半（FIRST）spill 其内容，
+/// WEST 半内容保留并以单格 27 槽重开可见。
+#[tokio::test]
+async fn double_chest_open_store_break_half_survivor_retained() {
+    let dir = std::env::temp_dir().join(format!("mc-p115-chest-double-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (addr, _drops, mutable) = serve_chest(&dir, "ChestDouble", true).await;
+    let mut s = login_and_join(addr, "ChestDouble", 2).await;
+
+    place_chest(&mut s).await;
+    let (sx, sy, sz) = spawn_block();
+    // 出生点邻列地形可能高 1 格：找同 Y 可放箱的相邻列（优先东侧）。
+    let second_x = sx
+        + [1, -1, 2, -2, 3, -3]
+            .iter()
+            .copied()
+            .find(|dx| {
+                let tx = sx + dx;
+                mutable.get(tx, sy - 1, sz) != mc_world::AIR_BLOCK_ID
+                    && mutable.get(tx, sy, sz) == mc_world::AIR_BLOCK_ID
+            })
+            .expect("adjacent flat column at spawn height for second chest");
+    place_chest_on(&mut s, second_x, sy, sz, false).await;
+    // 朝北双格沿 X：FIRST = 东半（x 大）、SECOND = 西半（x 小）。
+    let first_x = sx.max(second_x);
+    let second_pos_x = sx.min(second_x);
+    assert_eq!(mutable.get(sx, sy, sz), mc_world::drops::CHEST_BLOCK_ID);
+    assert_eq!(mutable.get(second_x, sy, sz), mc_world::drops::CHEST_BLOCK_ID);
+
+    // 右键西半：双格布局与点击哪半无关（FIRST=东、SECOND=西）。
+    let (open, content, ids) = right_click_chest_at(&mut s, second_pos_x, sy, sz, 44).await;
+    assert_eq!(open.menu_type, 5, "generic_9x6 for double chest");
+    assert_eq!(open.title, "Large Chest");
+    assert_eq!(content.slots.len(), 90, "54 chest + 36 player slots");
+    assert_eq!(
+        ids.iter().filter(|id| **id == packets::PLAY_BLOCK_ENTITY_DATA_S2C_ID).count(),
+        2,
+        "one 0x06 per chest half: {ids:?}"
+    );
+
+    // 泥土入 SECOND（西）半格 3：背包窗口 54 拿起 → 窗口 30 放下。
+    send_click(&mut s, 1, 54, 0, packets::CLICK_PICKUP).await;
+    let c = read_content_window(&mut s, WINDOW_ID).await;
+    assert_eq!(c.carried, stack(mc_world::drops::ITEM_DIRT, 5));
+    send_click(&mut s, 2, 30, 0, packets::CLICK_PICKUP).await;
+    let c = read_content_window(&mut s, WINDOW_ID).await;
+    assert_eq!(c.slots[30], stack(mc_world::drops::ITEM_DIRT, 5));
+    // 石头入 FIRST（东）半格 2：背包 37 → 双格窗口 82 拿起 → 窗口 2 放下。
+    send_click(&mut s, 3, 82, 0, packets::CLICK_PICKUP).await;
+    let c = read_content_window(&mut s, WINDOW_ID).await;
+    assert_eq!(c.carried, stack(mc_world::drops::ITEM_STONE, 3));
+    send_click(&mut s, 4, 2, 0, packets::CLICK_PICKUP).await;
+    let c = read_content_window(&mut s, WINDOW_ID).await;
+    assert_eq!(c.slots[2], stack(mc_world::drops::ITEM_STONE, 3));
+
+    close_chest_window(&mut s).await;
+
+    // 破坏 FIRST（东）半：箱身 + 石头 spill；SECOND（西）半（泥土）保留。
+    let (spawns, saw_update) = dig_block_to_air(&mut s, first_x, sy, sz).await;
+    assert!(saw_update, "dig must broadcast the chest removal");
+    assert!(spawns >= 2, "east chest itself + spilled stone must spawn ({spawns})");
+    assert_eq!(mutable.get(first_x, sy, sz), mc_world::AIR_BLOCK_ID);
+    assert_eq!(mutable.get(second_pos_x, sy, sz), mc_world::drops::CHEST_BLOCK_ID);
+
+    // SECOND 半单格重开：menu 2 / 63 槽，格 3 的泥土完整（格 2 为空）。
+    let (open2, content2, _ids2) = right_click_chest_at(&mut s, second_pos_x, sy, sz, 45).await;
+    assert_eq!(open2.menu_type, 2, "survivor reopens as a single chest");
+    assert_eq!(content2.slots.len(), 63);
+    assert_eq!(content2.slots[3], stack(mc_world::drops::ITEM_DIRT, 5));
+    assert_eq!(content2.slots[2], packets::Slot::empty());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// P115 观看者实时同步 socket e2e：A、B 同开一只箱，A 存入泥土后 B 在不点击
+/// 的情况下收到 SetContainerSlot(0x14, window 6, 槽 0, 泥土×5)。
+#[tokio::test]
+async fn two_viewers_receive_slot_sync_without_clicking() {
+    let dir = std::env::temp_dir().join(format!("mc-p115-chest-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (addr, _drops, _mutable) = serve_chest(&dir, "SyncA", true).await;
+    // B 的背包档（与 A 同预置；加入后双方出生点相同、看同一只箱）。
+    let mut inv_b = PlayerInventory::new();
+    inv_b.set_slot(36, Some((mc_world::drops::ITEM_CHEST, 2)));
+    inv_b.set_slot(9, Some((mc_world::drops::ITEM_DIRT, 5)));
+    inv_b.set_slot(37, Some((mc_world::drops::ITEM_STONE, 3)));
+    inv_b.save_to_dir(&dir, "SyncB", DEFAULT_SEED).unwrap();
+
+    let mut a = login_and_join(addr, "SyncA", 2).await;
+    let mut b = login_and_join(addr, "SyncB", 2).await;
+
+    place_chest(&mut a).await;
+    let (_oa, _ca, _ia) = right_click_chest(&mut a, 44).await;
+    let (_ob, _cb, _ib) = right_click_chest(&mut b, 44).await;
+
+    // A：背包窗口 27 拿起泥土 → 箱槽 0 放下（本人照常收全量）。
+    send_click(&mut a, 1, 27, 0, packets::CLICK_PICKUP).await;
+    let _ = read_content_window(&mut a, WINDOW_ID).await;
+    send_click(&mut a, 2, 0, 0, packets::CLICK_PICKUP).await;
+    let ca = read_content_window(&mut a, WINDOW_ID).await;
+    assert_eq!(ca.slots[0], stack(mc_world::drops::ITEM_DIRT, 5));
+
+    // B 不点击：等其收到的单槽同步（容忍期间的其它包；分片超时继续等）。
+    let mut sync_slot: Option<packets::SetContainerSlot> = None;
+    for _ in 0..40 {
+        match read_frame_timeout(&mut b, Duration::from_secs(2)).await {
+            Ok((id, body)) if id == packets::PLAY_SET_CONTAINER_SLOT_S2C_ID => {
+                let s = packets::SetContainerSlot::decode_body(&body).unwrap().0;
+                if s.window_id == WINDOW_ID {
+                    sync_slot = Some(s);
+                    break;
+                }
+            }
+            Ok(_) => continue,
+            Err(_) => continue,
+        }
+    }
+    let got = sync_slot.expect("B must receive a SetContainerSlot viewer sync");
+    assert_eq!(got.slot, 0);
+    assert_eq!(got.data, stack(mc_world::drops::ITEM_DIRT, 5));
+    drop(a);
+    drop(b);
     let _ = std::fs::remove_dir_all(&dir);
 }

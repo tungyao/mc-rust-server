@@ -16,6 +16,7 @@ pub mod nbt;
 pub mod play_abilities;
 pub mod play_advancements;
 pub mod play_block;
+pub mod play_block_entity; // P115：BlockEntityData 0x06（双源见文件头）
 pub mod play_combat; // P109：HurtAnimation 0x2B / DamageEvent 0x19（双源见文件头）
 pub mod play_chat;
 pub mod play_chunk;
@@ -103,6 +104,7 @@ pub use nbt::*;
 pub use play_abilities::*;
 pub use play_advancements::*;
 pub use play_block::*;
+pub use play_block_entity::*;
 pub use play_combat::*;
 pub use play_chat::*;
 pub use play_chunk::*;
@@ -281,6 +283,7 @@ mod registry_id_tests {
             (super::PLAY_ENTITY_POSITION_SYNC_S2C_ID, "clientbound.play", "entity_position_sync"),
             (super::PLAY_UPDATE_ENTITY_POS_S2C_ID, "clientbound.play", "move_entity_pos"),
             (super::PLAY_PICKUP_ITEM_S2C_ID, "clientbound.play", "take_item_entity"),
+            (super::PLAY_BLOCK_ENTITY_DATA_S2C_ID, "clientbound.play", "block_entity_data"),
             (super::PLAY_SET_CONTAINER_CONTENT_S2C_ID, "clientbound.play", "container_set_content"),
             (super::PLAY_SET_CONTAINER_SLOT_S2C_ID, "clientbound.play", "container_set_slot"),
             (super::PLAY_SYSTEM_CHAT_S2C_ID, "clientbound.play", "system_chat"),
