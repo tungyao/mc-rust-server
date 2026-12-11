@@ -558,3 +558,14 @@ Pumpkin WindowType 双源），`block_entity_data 0x06` 因箱子 BlockEntityTyp
 | S2C | reset_score | `80 = 0x50` | P110：String + Prefixed Optional String（None=清该玩家全部分数）；全服广播 + admin 删分端点。 |
 | S2C | explode | `36 = 0x24` | P110：f64×3 + f32 半径 + f32 knockback + IdOr 音 + 空粒子池 + play_sound；全服广播 + admin 触发；无破坏方块列表/逐玩家 knockback。 |
 | S2C | update_advancements 等 | — | P109 未新增；天气渐变仅服务端 state（0x27 二值 snap 不变），复杂粒子 item/vibration/trail 因双源 ID 冲突未实现（§20 之后仍列残留）。 |
+
+### §22 第三波残留任务（P111–P115）包表增补（2026-12-11）
+
+> P112（红石时序）/P114（喷溅药水）未新增包型：按钮按压走既有方块编辑路径、
+> 喷溅落地反馈复用 P88 粒子/音效工厂。实现见 HANDOFF §5.88。
+
+| 方向 | 包 | 777 ID | 本轮实现口径 |
+|---|---|---|---|
+| S2C | block_entity_data | `6 = 0x06` | P115：Position + VarInt type + NBT。箱子 type=1、陷阱箱 type=2 双源同得（Pumpkin 提取表 `blocks.json` 的 `block_entity_types[1]="chest"` + vanilla `BlockEntityTypes` 静态注册序 FURNACE→CHEST）；载荷为无名空 TAG_Compound `[0x0A,0x00]`（vanilla ChestBlockEntity 无 update packet/tag，**不塞 Items**）；开窗时排在 OpenScreen 之前、每半身一包。 |
+| S2C | container_close | `17 = 0x11` | P115：破坏箱子半身时向全部含该坐标的观看者发关窗包并清 watching。注意同数值异方向：C2S `container_button_click = 17`（P113 附魔选行，button=行号）。 |
+| S2C | open_screen（menu） | — | P115 双格箱用 `generic_9x6 = 5`（9x3 的 2 同双源链：jar 菜单注册序 + Pumpkin WindowType 枚举序），标题 "Large Chest"，54 槽（FIRST 0..=26 / SECOND 27..=53 / 背包镜像 54..=89），存储仍按单箱 27 槽键兼容。 |

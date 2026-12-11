@@ -51,9 +51,9 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 ### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main` @ `57ed443`（P94–P110 共 17 个任务全合，已提交并 push 到 `origin/main`，领先 0）；
-`cargo test --workspace --exclude mc-server` **922 passed** + `cargo test -p mc-server` **140 passed**（17 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
-`cargo check --workspace --tests`、`scripts/check_budget.sh`（仅 mod.rs/crafting.rs 旧 WARN）、
+**仓库状态**：`main`（P94–P115 共 22 个缺口任务全合，P111–P115 本轮合入；push 同步状态见 §8）；
+`cargo test --workspace --exclude mc-server` **972 passed**（--no-fail-fast，61 suite）+ `cargo test -p mc-server` **140 passed**（22 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过，本轮已复验）；
+`cargo check --workspace --tests`、`scripts/check_budget.sh`（软 WARN：mod.rs/live_bot/crafting 基线 + redstone.rs P112 新增超线 + admin.rs 2050 行此前已超；恒 pass）、
 `node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
 任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
 （等真实 777 聊天包抓包，用户明确要求暂缓；`p68-furnace-family` 空占位已关闭，被 `p68-furnace` 替代）。
@@ -2858,12 +2858,33 @@ PlayerChat 签名链 + INITIALIZE_CHAT 密钥交换仍缺，P78 SystemChat 路�
 `docs/packet-map-777.md` §20/§21 记录全部新包真值；`HANDOFF.md` §5.86/§5.87 记录实现与残留。
 
 
+## 5.88 第三波残留任务 P111–P115 合入（2026-12-11，5 个任务全绿）
+
+> 派发同前：独立 worktree/分支，主线逐个 `git merge --no-ff`；仅 P114 在
+> `drop_state/state.rs` 有一处 additive 冲突（P112 `redstone_enabled` 与 P114
+> `mob_effect_mem` 两字段并存），其余自动合并。全量
+> `cargo test --workspace --exclude mc-server --no-fail-fast` **972 passed**（61 suite）
+> + `cargo test -p mc-server` **140 passed**；`check_budget.sh` 软 WARN 新增
+> `redstone.rs` 一条（3393 行，恒 pass），无失败。任务库：85 done / 1 blocked。
+
+| 任务 | 提交 | 能力 / 口径 | 关键残留 |
+|---|---|---|---|
+| P111 后台面板 | `aad6c39` | 补载具/交易/红石/效果/聊天日志/Tab/队伍/记分板/音效粒子卡片；P105 修理卡从旧内嵌包移植回源码；内嵌 `admin_page.html` 重建（端点 24→49，丢失 0），离线检查过 | `/api/advancements` 后端不存在（仅记录）；面板生成不了村民（mob-spawn 缺 `category=villager`）；浏览器目视待验 |
+| P112 红石组件 | `6154f54` | 中继器（延迟 1–4/锁定）、比较器（比较/减法/容器满载信号≤1 tick）、观察者 2 tick 脉冲、按钮 20/30 tick、火把 burnout（60 tick 内 >8 次翻转熄 160 tick）；状态全查 `blocks.json`+`properties.json` 顺序；唯一 ticker 推进、时序不落盘 | 观察者只认原始态变化、派生态不触发；比较器容器按 64 堆叠低读、双箱半分开读；熔炉/漏斗等读 0；重启时序从零重注册 |
+| P113 附魔补全 | `6ccec6c` | 书架 power（2 格圈 2 层、上限 15、间隙须空，皆具名常量）；3 槽候选（本服简化公式，power 驱动）；protection 减伤（EPF≤20，上限 -80%）接敌对/坠落；unbreaking 种子判定接 P105 耐久；会话落 `block_entities` 的 `enchant|` 键 | 书架几何/间隙/异种书架是否计 power 未真机校准；非 vanilla 候选公式与 lapis 口径（=等级）；GUI 缺 ContainerData 灰显与 0x11 选行真机确认；盔甲无耐久消耗路径故其 unbreaking 仅展示 |
+| P114 药水补全 | `b6edfcb` | 效果落新表 `mob_effects`（旧档兼容、不升 SCHEMA_VERSION）登录按 tick 差恢复；喝药返玻璃瓶（满包脚下掉落实体）；喷溅药水 4 格线性衰减施加（复用 P88 粒子/音效） | 蓄饮未做（缺 `RELEASE_USE_ITEM` 双源真值，状态机是收包即结算单路）；滞留效果云无实体模型；生物池不吃喷溅效果；旁观者效果轨道 Join 只补本人 |
+| P115 箱子残留 | `376bded` | 普通箱双格合并 54 槽（menu `generic_9x6=5`，存储仍单箱 27 槽兼容）；观看者差分单槽同步；破坏一半 spill+关窗清除观看关系；`block_entity_data 0x06` 双源同得箱子 type=1（Pumpkin 提取表 + vanilla 注册序）、空 NBT 载荷、开窗前每半身一包 | 末影箱仍不做；陷阱箱/铜箱不合并（有意偏离 vanilla）；被关窗者 Client 收到 close 包无专门 socket 断言；拖拽分堆等 P96 旧残留不动 |
+
+**p32 仍是唯一 blocked**；本波之后的主要欠账转为：真机目视回归（清单 111 项仍未勾选，
+含书架几何/附魔选行/0x06/双格箱/红石时序/喷溅药水的客户端表现）、`/api/advancements`
+端点与 `category=villager`、蓄饮双源确认。详见 §5.86/§5.87 与下表口径。
+
 ## 8. Git 状态 / 提交注意
 
-- **P75 起已 push**：`main` @ `57ed443`（P94–P110 共 17 任务全合）超前 `origin/main` 0 个提交（已 push）；
+- **P75 起均已 push**：P94–P115 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
   下轮 push 前先确认 live 服无新 world 脏数据。不提交：
   `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
-- 当前分支 `main` @ `fdc0ffb`（P94–P110 共 17 任务全合；922+140 测试全绿）；P19–P110 均已合入，历史提交见
+- 当前分支 `main`（P94–P115 共 22 任务全合；972+140 测试全绿）；P19–P115 均已合入，历史提交见
   `git log` / `tasks/events.jsonl`；任务真相源是 `tasks/*.json` + `events.jsonl`（见 `tasks/README.md`）。
   近期关键提交：P84 `7ea6259`、P85 `f9b8b51`、P86 `2ebfa2c`、P87 `46c01f9`、P88 `6d71dd0`、P89 `dd457f8`、
   P90 `e496ab7`、P91 `a372e78`、P92 `be68ab1`、P93 `2ef5a9a`；更早 P70 `3c26889`、P75 `92b9e26`。
