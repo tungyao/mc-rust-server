@@ -29,12 +29,45 @@
 //! P110 起真爆炸走 `Explode` 0x24（见 `play_explode.rs`）；1023 占位保留兼容旧
 //! 调用方，不再作为新爆炸入口。
 //!
-//! 残留：`item`(57)/`vibration`(58)/`trail`(59) 等复杂粒子
-//! data 不做（出现即整包拒绝，见下）；`SoundCategory` 显示名沿 Pumpkin 复数形
+//! 残留：`SoundCategory` 显示名沿 Pumpkin 复数形
 //!（blocks/players/records），wiki 单数形（block/player/record）同值；
-//! SoundEvent registry id 直发（Registry 分支）只验范围，不查表（服务端恒用
+//! SoundEvent registry id 直发（Registry 分支）写端只验范围（服务端恒用
 //! Direct 内联，见 `mc-network::sound_particles`）；`Ui`(10) 为 Pumpkin 26.x
 //! 新增，wiki 旧表止于 voice(9)，同值兼容。
+//!
+//! P119 复杂粒子双源对照（P110 残留清账；id 口径先行说明）：
+//! 来源A = Pumpkin master 生成表（`assets/particles.json` 顺序枚举 id，
+//! `crates/pumpkin-data/src/generated/particle.rs`）+ 26.3 游戏文件提取表
+//!（RosegoldMC minecraft-data 26.3 `particles.json`，含 codec 名与
+//! position_sources）；来源B = wiki `Java Edition protocol/Particles` 页
+//!（页首自述 accurate as of 26.2）+ vanilla 26.3 反编译 streamCodec
+//!（`ItemParticleOption/GeyserParticleOptions` 等逐类核对，字段序以此为准）。
+//! 唯一系统性分歧：26.3 新增 `red/orange/yellow_poplar_leaves` 三粒子
+//!（minecraft.net 26.3 changelog + wiki 26.3 页均有记录），Pumpkin/提取表
+//! 将其插入 pale_oak_leaves 之后（id 43/44/45），使 tinted_leaves 起
+//! 后续全部 id 比 wiki 26.2 顺序计数大 3；wiki 页落后一版、未收录三新粒子，
+//! 故 wiki 侧 id 计数仅适用于 <=42 段。26.3 客户端注册表（提取表 128 项，
+//! id 0..=127）与 Pumpkin 全表一致，采用 Pumpkin id（既有
+//! block=1/dust=21/explosion_emitter=29/falling_dust=36/dust_pillar=121/
+//! block_crumble=125 与提取表逐项吻合，可交叉验证）。
+//! 逐型结论（A id / B wiki-implied id / 字段序）：
+//! - geyser 7=7、geyser_base 8=8、geyser_poof 9=9、geyser_plume 10=10：
+//!   Int water_blocks（base/poof 再加 Float burst_impulse_base）——一致。
+//! - dragon_breath 15=15：Float power——一致。
+//! - effect 23=23、instant_effect 56=53：Int color + Float power——一致（id 差 3）。
+//! - entity_effect 28=28、tinted_leaves 46=43、flash 52=49：Int ARGB color——一致（id 差由 poplar 插入造成）。
+//! - sculk_charge 48=45：Float roll——一致。
+//! - item 57=54：wiki 标 Slot（库存序 count,item,patch），但 vanilla 26.3
+//!   `ItemParticleOption.streamCodec` = `ItemStackTemplate.STREAM_CODEC`
+//!   （item VarInt, count VarInt, DataComponentPatch）——客户端按模板序读，
+//!   wiki 标签义与客户端分歧；按客户端真值实现（见 `ParticleData::Item` 注），
+//!   patch 仅支持空（added=removed=0），非空整包拒绝。
+//! - vibration 58=55：VarInt source_type（0=block: Position 打包 i64；
+//!   1=entity: VarInt id + Float eye_height）+ VarInt ticks——一致。
+//! - trail 59=56：Double×3 target + Int color + VarInt duration——一致。
+//! - shriek 115=112：VarInt delay——一致。
+//! 结论：15 型全部实现（含 item，序分歧已注明且以反编译真值为准）；
+//! 后续若 wiki 更新补收 poplar，本表与 wiki 计数在 tinted_leaves 之后差 3 的段落自动对齐。
 
 use crate::packets::codec::{
     decode_string, encode_packet, encode_string, read_bool, read_f32_be, read_f64_be, read_i32_be,
@@ -278,7 +311,21 @@ pub const PARTICLE_BLOCK_MARKER: i32 = 2;
 pub const PARTICLE_DUST: i32 = 21;
 pub const PARTICLE_DUST_COLOR_TRANSITION: i32 = 22;
 pub const PARTICLE_FALLING_DUST: i32 = 36;
+pub const PARTICLE_GEYSER: i32 = 7;
+pub const PARTICLE_GEYSER_BASE: i32 = 8;
+pub const PARTICLE_GEYSER_POOF: i32 = 9;
+pub const PARTICLE_GEYSER_PLUME: i32 = 10;
+pub const PARTICLE_DRAGON_BREATH: i32 = 15;
+pub const PARTICLE_EFFECT: i32 = 23;
+pub const PARTICLE_ENTITY_EFFECT: i32 = 28;
+pub const PARTICLE_TINTED_LEAVES: i32 = 46;
+pub const PARTICLE_SCULK_CHARGE: i32 = 48;
+pub const PARTICLE_FLASH: i32 = 52;
+pub const PARTICLE_INSTANT_EFFECT: i32 = 56;
 pub const PARTICLE_ITEM: i32 = 57;
+pub const PARTICLE_VIBRATION: i32 = 58;
+pub const PARTICLE_TRAIL: i32 = 59;
+pub const PARTICLE_SHRIEK: i32 = 115;
 pub const PARTICLE_DUST_PILLAR: i32 = 121;
 pub const PARTICLE_BLOCK_CRUMBLE: i32 = 125;
 /// 已知最大粒子 id（Pumpkin `from_id` 上界 `SulfurCubeGoo`=127；超出即未知整包拒绝）。
@@ -299,6 +346,45 @@ pub enum ParticleData {
     Dust { color: i32, scale: f32 },
     /// dust_color_transition：`Int from` + `Int to` + `Float scale`。
     DustTransition { from_color: i32, to_color: i32, scale: f32 },
+    /// geyser(7)/geyser_plume(10)：`Int water_blocks`（vanilla GeyserParticleOptions）。
+    Geyser { water_blocks: i32 },
+    /// geyser_base(8)/geyser_poof(9)：`Int water_blocks` + `Float burst_impulse_base`
+    /// （vanilla GeyserBaseParticleOptions，26.3 反编译核对）。
+    GeyserBase { water_blocks: i32, burst_impulse_base: f32 },
+    /// dragon_breath(15)：`Float power`（vanilla PowerParticleOption）。
+    Power { power: f32 },
+    /// effect(23)/instant_effect(56)：`Int color`（RGB）+ `Float power`
+    /// （vanilla SpellParticleOption）。
+    Spell { color: i32, power: f32 },
+    /// entity_effect(28)/tinted_leaves(46)/flash(52)：`Int color`（ARGB）
+    /// （vanilla ColorParticleOption）。
+    Color { color: i32 },
+    /// sculk_charge(48)：`Float roll`（vanilla SculkChargeParticleOptions）。
+    SculkCharge { roll: f32 },
+    /// shriek(115)：`VarInt delay`（vanilla ShriekParticleOption）。
+    Shriek { delay: i32 },
+    /// item(57)：vanilla 26.3 `ItemParticleOption` =
+    /// `ItemStackTemplate.STREAM_CODEC`：`VarInt item_id` + `VarInt count` +
+    /// `DataComponentPatch`（added VarInt 数 + removed VarInt 数）。
+    /// 注意与库存 Slot（count 在前）序不同；解码仅接受空 patch
+    ///（added=removed=0），非空整包拒绝（无长度前缀不可跳，沿 Slot 口径）。
+    Item { item_id: i32, count: i32 },
+    /// vibration(58)：位置源 + `VarInt ticks`（vanilla VibrationParticleOption）。
+    Vibration { source: VibrationSource, ticks: i32 },
+    /// trail(59)：`Double×3 target` + `Int color` + `VarInt duration`
+    /// （vanilla TrailParticleOption：Vec3 + INT + VAR_INT）。
+    Trail { target: (f64, f64, f64), color: i32, duration: i32 },
+}
+
+/// vibration 位置源（`minecraft:position_source_type` 注册表序：
+/// 0=block 打包 Position，1=entity）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VibrationSource {
+    /// block 源：方块坐标（线格式为打包 Position i64 BE，
+    /// 与 `play_block::pack_block_pos` 同口径）。
+    Block { x: i32, y: i32, z: i32 },
+    /// entity 源：`VarInt entity_id` + `Float eye_height`（脚底到眼相对高度）。
+    Entity { entity_id: i32, eye_height: f32 },
 }
 
 impl ParticleData {
@@ -315,15 +401,57 @@ impl ParticleData {
                 write_i32_be(*to_color, out);
                 write_f32_be(*scale, out);
             }
+            Self::Geyser { water_blocks } => write_i32_be(*water_blocks, out),
+            Self::GeyserBase { water_blocks, burst_impulse_base } => {
+                write_i32_be(*water_blocks, out);
+                write_f32_be(*burst_impulse_base, out);
+            }
+            Self::Power { power } => write_f32_be(*power, out),
+            Self::Spell { color, power } => {
+                write_i32_be(*color, out);
+                write_f32_be(*power, out);
+            }
+            Self::Color { color } => write_i32_be(*color, out),
+            Self::SculkCharge { roll } => write_f32_be(*roll, out),
+            Self::Shriek { delay } => write_varint(*delay, out),
+            Self::Item { item_id, count } => {
+                // ItemStackTemplate 序：item, count, 空 patch（added=0, removed=0）。
+                write_varint(*item_id, out);
+                write_varint(*count, out);
+                write_varint(0, out);
+                write_varint(0, out);
+            }
+            Self::Vibration { source, ticks } => {
+                match source {
+                    VibrationSource::Block { x, y, z } => {
+                        write_varint(0, out);
+                        write_i64_be(pack_block_pos(*x, *y, *z) as i64, out);
+                    }
+                    VibrationSource::Entity { entity_id, eye_height } => {
+                        write_varint(1, out);
+                        write_varint(*entity_id, out);
+                        write_f32_be(*eye_height, out);
+                    }
+                }
+                write_varint(*ticks, out);
+            }
+            Self::Trail { target, color, duration } => {
+                write_f64_be(target.0, out);
+                write_f64_be(target.1, out);
+                write_f64_be(target.2, out);
+                write_i32_be(*color, out);
+                write_varint(*duration, out);
+            }
         }
     }
 
     /// 按 particle_id 定界解 data（26.3 无长度前缀，未知 type 无法定界→整包拒绝）：
-    /// - 实现分支（block 系/dust/transition）按形状解，负 blockstate/short 拒绝；
+    /// - 实现分支（block 系/dust/transition + P119 十五型：geyser 系/
+    ///   dragon_breath/effect/entity_effect/tinted_leaves/sculk_charge/flash/
+    ///   instant_effect/item/vibration/trail/shriek）按形状解，
+    ///   负 blockstate/delay/duration/ticks/entity、item 非空 patch、
+    ///   未知 vibration 源型、short 一律整包拒绝；
     /// - 无参数型（其余 0..=127 中非 data 型）零字节；
-    /// - data 型但本服未实现（geyser 系/dragon_breath/effect/entity_effect/
-    ///   sculk_charge/item/vibration/trail/tinted_leaves/flash/instant_effect/
-    ///   shriek 等，需注册表/Slot/振动源等复杂载荷）整包拒绝（残留，后续按需扩展）；
     /// - id 越界（<0 / >127）整包拒绝。
     fn decode_data(particle_id: i32, buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
         if !(0..=PARTICLE_MAX_KNOWN_ID).contains(&particle_id) {
@@ -351,11 +479,108 @@ impl ParticleData {
                 off += n;
                 Ok((Self::DustTransition { from_color, to_color, scale }, off))
             }
-            // data 型但本服未实现：geyser(7..=10)/dragon_breath(15)/effect(23)/
-            // entity_effect(28)/tinted_leaves(46)/sculk_charge(48)/flash(52)/
-            // instant_effect(56)/item(57)/vibration(58)/trail(59)/shriek(115)。
-            7 | 8 | 9 | 10 | 15 | 23 | 28 | 46 | 48 | 52 | 56 | 57 | 58 | 59 | 115 => {
-                Err(ProtocolError::UnexpectedEof)
+            // P119：geyser(7)/geyser_plume(10) = Int water_blocks。
+            PARTICLE_GEYSER | PARTICLE_GEYSER_PLUME => {
+                let (water_blocks, n) = read_i32_be(buf)?;
+                Ok((Self::Geyser { water_blocks }, n))
+            }
+            // P119：geyser_base(8)/geyser_poof(9) = Int + Float。
+            PARTICLE_GEYSER_BASE | PARTICLE_GEYSER_POOF => {
+                let (water_blocks, mut off) = read_i32_be(buf)?;
+                let (burst_impulse_base, n) = read_f32_be(&buf[off..])?;
+                off += n;
+                Ok((Self::GeyserBase { water_blocks, burst_impulse_base }, off))
+            }
+            // P119：dragon_breath(15) = Float power。
+            PARTICLE_DRAGON_BREATH => {
+                let (power, n) = read_f32_be(buf)?;
+                Ok((Self::Power { power }, n))
+            }
+            // P119：effect(23)/instant_effect(56) = Int color + Float power。
+            PARTICLE_EFFECT | PARTICLE_INSTANT_EFFECT => {
+                let (color, mut off) = read_i32_be(buf)?;
+                let (power, n) = read_f32_be(&buf[off..])?;
+                off += n;
+                Ok((Self::Spell { color, power }, off))
+            }
+            // P119：entity_effect(28)/tinted_leaves(46)/flash(52) = Int ARGB。
+            PARTICLE_ENTITY_EFFECT | PARTICLE_TINTED_LEAVES | PARTICLE_FLASH => {
+                let (color, n) = read_i32_be(buf)?;
+                Ok((Self::Color { color }, n))
+            }
+            // P119：sculk_charge(48) = Float roll。
+            PARTICLE_SCULK_CHARGE => {
+                let (roll, n) = read_f32_be(buf)?;
+                Ok((Self::SculkCharge { roll }, n))
+            }
+            // P119：shriek(115) = VarInt delay（负拒绝，与 count 同口径）。
+            PARTICLE_SHRIEK => {
+                let (delay, n) = read_varint(buf)?;
+                if delay < 0 {
+                    return Err(ProtocolError::UnexpectedEof);
+                }
+                Ok((Self::Shriek { delay }, n))
+            }
+            // P119：item(57) = ItemStackTemplate（item, count, 空 patch）；
+            // item<0/count<=0/非空 patch 拒绝（模板构造器同约束：非空物品）。
+            PARTICLE_ITEM => {
+                let (item_id, mut off) = read_varint(buf)?;
+                let (count, n) = read_varint(&buf[off..])?;
+                off += n;
+                let (added, n) = read_varint(&buf[off..])?;
+                off += n;
+                let (removed, n) = read_varint(&buf[off..])?;
+                off += n;
+                if item_id < 0 || count <= 0 || added != 0 || removed != 0 {
+                    return Err(ProtocolError::UnexpectedEof);
+                }
+                Ok((Self::Item { item_id, count }, off))
+            }
+            // P119：vibration(58) = PositionSource + VarInt ticks；
+            // 源型仅 0(block 打包 Position)/1(entity VarInt+Float)，余拒绝。
+            PARTICLE_VIBRATION => {
+                let (source_type, mut off) = read_varint(buf)?;
+                let source = match source_type {
+                    0 => {
+                        let (packed, n) = read_i64_be(&buf[off..])?;
+                        off += n;
+                        let (x, y, z) = unpack_block_pos(packed as u64);
+                        VibrationSource::Block { x, y, z }
+                    }
+                    1 => {
+                        let (entity_id, n) = read_varint(&buf[off..])?;
+                        off += n;
+                        let (eye_height, n) = read_f32_be(&buf[off..])?;
+                        off += n;
+                        if entity_id < 0 {
+                            return Err(ProtocolError::UnexpectedEof);
+                        }
+                        VibrationSource::Entity { entity_id, eye_height }
+                    }
+                    _ => return Err(ProtocolError::UnexpectedEof),
+                };
+                let (ticks, n) = read_varint(&buf[off..])?;
+                off += n;
+                if ticks < 0 {
+                    return Err(ProtocolError::UnexpectedEof);
+                }
+                Ok((Self::Vibration { source, ticks }, off))
+            }
+            // P119：trail(59) = Double×3 + Int color + VarInt duration（负拒绝）。
+            PARTICLE_TRAIL => {
+                let (tx, mut off) = read_f64_be(buf)?;
+                let (ty, n) = read_f64_be(&buf[off..])?;
+                off += n;
+                let (tz, n) = read_f64_be(&buf[off..])?;
+                off += n;
+                let (color, n) = read_i32_be(&buf[off..])?;
+                off += n;
+                let (duration, n) = read_varint(&buf[off..])?;
+                off += n;
+                if duration < 0 {
+                    return Err(ProtocolError::UnexpectedEof);
+                }
+                Ok((Self::Trail { target: (tx, ty, tz), color, duration }, off))
             }
             _ => Ok((Self::None, 0)),
         }
@@ -875,15 +1100,14 @@ mod tests {
             crate::write_varint(bad_id, &mut b);
             assert!(LevelParticles::decode_body(&b).is_err(), "particle {bad_id}");
         }
-        // 未实现 data 型（item 57 / vibration 58 / trail 59 / effect 23 /
-        // shriek 115）整包拒绝（残留，不猜载荷）。
-        for unimplemented in [7, 15, 23, 28, 46, 48, 52, 56, 57, 58, 59, 115] {
+        // P119 十五型已实现：仅 id 本身（data 全截断）必拒绝；
+        // 完整往返/金标准见 level_particles_complex_* 测试。
+        for implemented in [7, 8, 9, 10, 15, 23, 28, 46, 48, 52, 56, 57, 58, 59, 115] {
             let mut b = Vec::new();
-            crate::write_varint(unimplemented, &mut b);
-            b.extend_from_slice(&[0x00; 64]);
+            crate::write_varint(implemented, &mut b);
             assert!(
                 LevelParticles::decode_body(&b).is_err(),
-                "particle {unimplemented} must be rejected until implemented"
+                "particle {implemented} truncated data must be rejected"
             );
         }
         // block 系负 blockstate 拒绝；dust 截断拒绝。
@@ -905,5 +1129,204 @@ mod tests {
         let mut bad_bool = body.clone();
         bad_bool[2] = 0x02;
         assert!(LevelParticles::decode_body(&bad_bool).is_err());
+    }
+
+    #[test]
+    fn level_particles_complex_ids_match_pumpkin_26_3_registry() {
+        // Pumpkin 生成表（assets/particles.json 枚举序）= 26.3 提取表 id；
+        // wiki 26.2 计数在 tinted_leaves(46) 起落后 3（见模块头对照表）。
+        assert_eq!(
+            [
+                PARTICLE_GEYSER,
+                PARTICLE_GEYSER_BASE,
+                PARTICLE_GEYSER_POOF,
+                PARTICLE_GEYSER_PLUME,
+                PARTICLE_DRAGON_BREATH,
+                PARTICLE_EFFECT,
+                PARTICLE_ENTITY_EFFECT,
+                PARTICLE_TINTED_LEAVES,
+                PARTICLE_SCULK_CHARGE,
+                PARTICLE_FLASH,
+                PARTICLE_INSTANT_EFFECT,
+                PARTICLE_ITEM,
+                PARTICLE_VIBRATION,
+                PARTICLE_TRAIL,
+                PARTICLE_SHRIEK,
+            ],
+            [7, 8, 9, 10, 15, 23, 28, 46, 48, 52, 56, 57, 58, 59, 115]
+        );
+    }
+
+    #[test]
+    fn level_particles_trail_body_is_byte_exact() {
+        // trail(59)：target(1,2,3) Double×3 + color 0x112233 Int + duration 20 VarInt。
+        let v = LevelParticles::uniform(
+            PARTICLE_TRAIL,
+            ParticleData::Trail { target: (1.0, 2.0, 3.0), color: 0x112233, duration: 20 },
+            (0.0, 64.0, 0.0),
+            (0.0, 0.0, 0.0),
+            0.0,
+            1,
+        );
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        let mut want = vec![59u8];
+        for d in [1.0f64, 2.0, 3.0] {
+            want.extend_from_slice(&d.to_be_bytes());
+        }
+        want.extend_from_slice(&0x112233i32.to_be_bytes());
+        want.push(20);
+        want.extend_from_slice(&[0x00, 0x00]); // 双 bool
+        want.extend_from_slice(&0.0f64.to_be_bytes());
+        want.extend_from_slice(&64.0f64.to_be_bytes());
+        want.extend_from_slice(&0.0f64.to_be_bytes());
+        want.extend_from_slice(&[0x00; 24]); // offset×3 + speed×3
+        want.extend_from_slice(&[0x01, 0x00]); // count + rand
+        assert_eq!(body, want);
+        let (got, used) = LevelParticles::decode_body(&body).unwrap();
+        assert_eq!(used, body.len());
+        assert_eq!(got, v);
+    }
+
+    #[test]
+    fn level_particles_vibration_block_and_entity_byte_exact() {
+        // block 源：VarInt 0 + packed Position(1,64,-1) + ticks 7。
+        // packed 与 LevelEvent 测试同向量：0x0000007F_FFF0_40。
+        let v = LevelParticles::uniform(
+            PARTICLE_VIBRATION,
+            ParticleData::Vibration {
+                source: VibrationSource::Block { x: 1, y: 64, z: -1 },
+                ticks: 7,
+            },
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            0.0,
+            1,
+        );
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        assert_eq!(
+            &body[0..11],
+            &[58, 0x00, 0x00, 0x00, 0x00, 0x7F, 0xFF, 0xFF, 0xF0, 0x40, 0x07]
+        );
+        assert_eq!(LevelParticles::decode_body(&body).unwrap().0, v);
+        // entity 源：VarInt 1 + VarInt entity 42 + Float 1.62 + ticks 0。
+        let e = LevelParticles::uniform(
+            PARTICLE_VIBRATION,
+            ParticleData::Vibration {
+                source: VibrationSource::Entity { entity_id: 42, eye_height: 1.62 },
+                ticks: 0,
+            },
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            0.0,
+            3,
+        );
+        let mut eb = Vec::new();
+        e.encode_body(&mut eb);
+        assert_eq!(&eb[0..3], &[58, 0x01, 0x2A]);
+        assert_eq!(&eb[3..7], &1.62f32.to_be_bytes());
+        assert_eq!(eb[7], 0x00);
+        assert_eq!(LevelParticles::decode_body(&eb).unwrap().0, e);
+    }
+
+    #[test]
+    fn level_particles_item_template_order_byte_exact() {
+        // item(57)：ItemStackTemplate 序 item VarInt(55=dirt) + count VarInt(1)
+        // + added 0 + removed 0。此序与库存 Slot（count 在前）不同，
+        // 以 vanilla 26.3 ItemParticleOption 真值为准（见模块头分歧注）。
+        let v = LevelParticles::uniform(
+            PARTICLE_ITEM,
+            ParticleData::Item { item_id: 55, count: 1 },
+            (0.0, 0.0, 0.0),
+            (0.0, 0.0, 0.0),
+            0.0,
+            2,
+        );
+        let mut body = Vec::new();
+        v.encode_body(&mut body);
+        assert_eq!(&body[0..5], &[57, 55, 0x01, 0x00, 0x00]);
+        assert_eq!(LevelParticles::decode_body(&body).unwrap().0, v);
+    }
+
+    #[test]
+    fn level_particles_complex_roundtrip_all_types() {
+        let cases: Vec<(i32, ParticleData)> = vec![
+            (PARTICLE_GEYSER, ParticleData::Geyser { water_blocks: 3 }),
+            (PARTICLE_GEYSER_PLUME, ParticleData::Geyser { water_blocks: 1 }),
+            (
+                PARTICLE_GEYSER_BASE,
+                ParticleData::GeyserBase { water_blocks: 2, burst_impulse_base: 0.5 },
+            ),
+            (
+                PARTICLE_GEYSER_POOF,
+                ParticleData::GeyserBase { water_blocks: 4, burst_impulse_base: 1.25 },
+            ),
+            (PARTICLE_DRAGON_BREATH, ParticleData::Power { power: 1.5 }),
+            (PARTICLE_EFFECT, ParticleData::Spell { color: 0xFF0000, power: 2.0 }),
+            (PARTICLE_INSTANT_EFFECT, ParticleData::Spell { color: -1, power: 0.5 }),
+            (PARTICLE_ENTITY_EFFECT, ParticleData::Color { color: -65536 }),
+            (PARTICLE_TINTED_LEAVES, ParticleData::Color { color: 0x7F00FF00_u32 as i32 }),
+            (PARTICLE_FLASH, ParticleData::Color { color: 0xFFFFFF }),
+            (PARTICLE_SCULK_CHARGE, ParticleData::SculkCharge { roll: 0.75 }),
+            (PARTICLE_SHRIEK, ParticleData::Shriek { delay: 30 }),
+            (PARTICLE_ITEM, ParticleData::Item { item_id: 1, count: 99 }),
+            (
+                PARTICLE_TRAIL,
+                ParticleData::Trail { target: (-1.5, 65.0, 2.5), color: 0xABCDEF, duration: 100 },
+            ),
+        ];
+        for (id, data) in cases {
+            let v =
+                LevelParticles::uniform(id, data, (1.0, 64.0, -2.0), (0.1, 0.2, 0.3), 0.05, 4);
+            let mut body = Vec::new();
+            v.encode_body(&mut body);
+            let (got, used) = LevelParticles::decode_body(&body).unwrap();
+            assert_eq!(used, body.len(), "particle {id}");
+            assert_eq!(got, v, "particle {id}");
+        }
+    }
+
+    #[test]
+    fn level_particles_complex_rejects_bad_values() {
+        // trail 负 duration / vibration 负 ticks 与未知源型 / item count=0、
+        // item 非空 patch / shriek 负 delay 一律拒绝（手工拼 data 段 + 合法尾巴）。
+        let tail = |data: &[u8], id: i32| -> Vec<u8> {
+            let mut b = Vec::new();
+            crate::write_varint(id, &mut b);
+            b.extend_from_slice(data);
+            // 双 bool + pos×3 + offset/speed×6 全 0 + count 1 + rand 0。
+            b.extend_from_slice(&[0x00; 2 + 24 + 24]);
+            b.extend_from_slice(&[0x01, 0x00]);
+            b
+        };
+        let mut d = Vec::new();
+        for f in [0.0f64; 3] {
+            d.extend_from_slice(&f.to_be_bytes());
+        }
+        d.extend_from_slice(&0i32.to_be_bytes());
+        crate::write_varint(-1, &mut d);
+        assert!(LevelParticles::decode_body(&tail(&d, PARTICLE_TRAIL)).is_err(), "trail neg duration");
+        // vibration 未知源型 2。
+        assert!(LevelParticles::decode_body(&tail(&[0x02], PARTICLE_VIBRATION)).is_err(), "bad source");
+        // vibration block 源负 ticks。
+        let mut vb = vec![0x00];
+        vb.extend_from_slice(&0i64.to_be_bytes());
+        crate::write_varint(-3, &mut vb);
+        assert!(LevelParticles::decode_body(&tail(&vb, PARTICLE_VIBRATION)).is_err(), "neg ticks");
+        // item count=0。
+        assert!(
+            LevelParticles::decode_body(&tail(&[1, 0, 0, 0], PARTICLE_ITEM)).is_err(),
+            "item count 0"
+        );
+        // item 非空 patch（added=1）。
+        assert!(
+            LevelParticles::decode_body(&tail(&[1, 1, 1, 0], PARTICLE_ITEM)).is_err(),
+            "item non-empty patch"
+        );
+        // shriek 负 delay。
+        let mut sd = Vec::new();
+        crate::write_varint(-1, &mut sd);
+        assert!(LevelParticles::decode_body(&tail(&sd, PARTICLE_SHRIEK)).is_err(), "neg delay");
     }
 }
