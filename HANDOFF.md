@@ -51,8 +51,8 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 ### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main`（P94–P115 共 22 个缺口任务全合，P111–P115 本轮合入；push 同步状态见 §8）；
-`cargo test --workspace --exclude mc-server` **972 passed**（--no-fail-fast，61 suite）+ `cargo test -p mc-server` **140 passed**（22 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过，本轮已复验）；
+**仓库状态**：`main`（P94–P119 共 26 个缺口任务全合，P116–P119 本轮合入；push 同步状态见 §8）；
+`cargo test --workspace --exclude mc-server` **999 passed**（--no-fail-fast）+ `cargo test -p mc-server` **150 passed**（26 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
 `cargo check --workspace --tests`、`scripts/check_budget.sh`（软 WARN：mod.rs/live_bot/crafting 基线 + redstone.rs P112 新增超线 + admin.rs 2050 行此前已超；恒 pass）、
 `node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
 任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
@@ -2879,12 +2879,31 @@ PlayerChat 签名链 + INITIALIZE_CHAT 密钥交换仍缺，P78 SystemChat 路�
 含书架几何/附魔选行/0x06/双格箱/红石时序/喷溅药水的客户端表现）、`/api/advancements`
 端点与 `category=villager`、蓄饮双源确认。详见 §5.86/§5.87 与下表口径。
 
+## 5.89 第四波残留任务 P116–P119 合入 + 存储清理（2026-12-11，4 个任务全绿）
+
+> 先行清理：删除构建缓存 `target/`（23G）与 `scripts/__pycache__`、空 worktree 父目录，
+> 磁盘空闲 140G→163G；无 world/logs 数据目录，存档未动。本波 4 任务独立 worktree
+> 派发、逐个 `merge --no-ff` 且**零冲突自动合并**。全量
+> `cargo test --workspace --exclude mc-server --no-fail-fast` **999 passed** +
+> `cargo test -p mc-server` **150 passed**。任务库：89 done / 1 blocked（仍仅 p32）。
+
+| 任务 | 提交 | 能力 / 口径 | 关键残留 |
+|---|---|---|---|
+| P116 后台端点 | `a70949a` | `GET /api/advancements`（读 P103 落盘真相源，1866 定义/在线离线双键合并/未知 400）+ mob-spawn `category=villager`（可列入 mobs、可开交易）；成就卡 + 内嵌包重建（48→49 零丢失） | 面板浏览器目视待验；单键历史行极端情形可能 not found（现行双写不触发）；admin.rs 2051 行软线（新逻辑已拆文件） |
+| P117 蓄饮 | `6114eec` | `RELEASE_USE_ITEM` 线上序号 **6** multi-source 确认（Pumpkin 版本映射 + vanilla 反编译枚举序 + mineflayer javap 对照，wiki 旧表 5 已判定过期不采信）；32 tick 双源（wiki Consumption + vanilla DEFAULT_CONSUME_SECONDS=1.6）；pending per-conn 表 + 唯一 ticker 到期结算，松开/切槽/断线/重生/冲突/关开关取消不消耗；`drink_hold` 库默认关、生产开 | 真机手感/32 tick 相位 ±1 待验；UseItemOn 等路径无取消钩靠到期复核；滞留效果云仍无实体模型 |
+| P118 附魔 ContainerData | `c7d829b` | 菜单 13 共 **10 属性**（3 行 costs / 种子 / 3 行 clue holder id / 3 行 level clue）wiki + jar 反编译双源；开窗全量 10 包、点击/选行差分；与预览兜底并存（服务端权威） | 客户端灰显阈值待真机（本服 lapis=等级口径与 vanilla i+1 不一致）；hover 的 legacy 数值 id 与 777 holder id 分歧待真机看名；被动外部变化等下次交互才同步 |
+| P119 复杂粒子 | `2022686` | 15 型选项粒子全实现（item/vibration/trail 等）：Pumpkin id + wiki/vanilla codec 双源（26.3 新增 3 种 leaves 使 wiki 计数自 id42 后差 3，以 Pumpkin 为准）；item 按客户端 `ItemStackTemplate` 序、非空 patch 拒绝；`/api/effects/particles` 新增可选参数向后兼容；Explode 空粒子池保持（已核元素布局，待调用方） | item 非空 patch 不支持；面板未加复杂参数控件（API 可用）；真机渲染待验 |
+
+**仍欠账**：真机目视回归（清单 111 项未勾，含本波：蓄饮手感、附魔灰显/hover 名、
+复杂粒子渲染、村民生成与交易开窗、成就卡）、p32 签名链、滞留药水效果云、
+敌对生物扩种（苦力怕等）/交易补货/载具物理/A6 自动昼夜与天气渐变（前几波残留，未派）。
+
 ## 8. Git 状态 / 提交注意
 
-- **P75 起均已 push**：P94–P115 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
+- **P75 起均已 push**：P94–P119 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
   下轮 push 前先确认 live 服无新 world 脏数据。不提交：
   `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
-- 当前分支 `main`（P94–P115 共 22 任务全合；972+140 测试全绿）；P19–P115 均已合入，历史提交见
+- 当前分支 `main`（P94–P119 共 26 任务全合；999+150 测试全绿）；P19–P119 均已合入，历史提交见
   `git log` / `tasks/events.jsonl`；任务真相源是 `tasks/*.json` + `events.jsonl`（见 `tasks/README.md`）。
   近期关键提交：P84 `7ea6259`、P85 `f9b8b51`、P86 `2ebfa2c`、P87 `46c01f9`、P88 `6d71dd0`、P89 `dd457f8`、
   P90 `e496ab7`、P91 `a372e78`、P92 `be68ab1`、P93 `2ef5a9a`；更早 P70 `3c26889`、P75 `92b9e26`。

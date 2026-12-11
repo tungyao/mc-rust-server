@@ -569,3 +569,13 @@ Pumpkin WindowType 双源），`block_entity_data 0x06` 因箱子 BlockEntityTyp
 | S2C | block_entity_data | `6 = 0x06` | P115：Position + VarInt type + NBT。箱子 type=1、陷阱箱 type=2 双源同得（Pumpkin 提取表 `blocks.json` 的 `block_entity_types[1]="chest"` + vanilla `BlockEntityTypes` 静态注册序 FURNACE→CHEST）；载荷为无名空 TAG_Compound `[0x0A,0x00]`（vanilla ChestBlockEntity 无 update packet/tag，**不塞 Items**）；开窗时排在 OpenScreen 之前、每半身一包。 |
 | S2C | container_close | `17 = 0x11` | P115：破坏箱子半身时向全部含该坐标的观看者发关窗包并清 watching。注意同数值异方向：C2S `container_button_click = 17`（P113 附魔选行，button=行号）。 |
 | S2C | open_screen（menu） | — | P115 双格箱用 `generic_9x6 = 5`（9x3 的 2 同双源链：jar 菜单注册序 + Pumpkin WindowType 枚举序），标题 "Large Chest"，54 槽（FIRST 0..=26 / SECOND 27..=53 / 背包镜像 54..=89），存储仍按单箱 27 槽键兼容。 |
+
+### §23 第四波残留任务（P116–P119）包表增补（2026-12-11）
+
+> P116 是后台端点（`/api/advancements`、mob-spawn villager 类别），无包面变化，不入此表。
+
+| 方向 | 包 / 字段 | 777 ID | 本轮口径 |
+|---|---|---|---|
+| C2S | player_action 状态 `RELEASE_USE_ITEM` | 包 `41 = 0x29` | P117：状态序号 **6**（26.3 在 1 插入 CHANGE_DESTROY_DIRECTION 后全体 +1）。4 源：Pumpkin 版本映射、vanilla 26.3 反编译枚举序、mineflayer javap 对照、PacketEvents 版本映射；wiki 协议表旧值 5 已判定过期不采信。蓄饮 32 tick（wiki Consumption + vanilla `DEFAULT_CONSUME_SECONDS=1.6`）。 |
+| S2C | container_set_data（附魔菜单 13） | `19 = 0x13` | P118：共 10 属性（Short 序）：0–2 三行 `costs`、3 enchantment seed、4–6 三行 clue（777 holder id）、7–9 三行 level clue（无则 -1）。wiki 26.3 协议表 + jar `EnchantmentMenu` 双源；开窗全量、点击/选行差分。与 P68 炉子进度同包不同菜单语义。 |
+| S2C | level_particles（选项型） | `48 = 0x30` | P119 新增 15 型：geyser 7、geyser_base 8、geyser_poof 9、geyser_plume 10、dragon_breath 15、effect 23、entity_effect 28、tinted_leaves 46、sculk_charge 48、flash 52、instant_effect 56、item 57（客户端 `ItemStackTemplate` 序，非空 patch 拒绝整包）、vibration 58（打包 Position/实体源二选一）、trail 59、shriek 115。ID 以 Pumpkin 生成表为准（26.3 新增 poplar leaves 使 wiki 26.2 计数自 42 后差 3）。Explode（0x24）粒子池仍为空，元素布局已核（ParticleOptions+Float scaling+Float speed）待调用方。 |
