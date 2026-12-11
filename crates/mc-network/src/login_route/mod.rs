@@ -1942,8 +1942,32 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 match packets::UseItem::decode_body(&payload) {
                     Ok((act, _)) => {
                         if let Some(ds) = &opts.drops {
-                            let drank = if opts.potion_effects {
-                                match potion_drink::drink_held(stream, opts, ds, act.hand).await {
+                            // P114：喷溅瓶右键 = 按朝向投掷（既有 Q 扔抛物线），
+                            // 落地由唯一 ticker 碎裂结算；命中不再走饮用/进食。
+                            let splashed = if opts.potion_effects {
+                                match mutable {
+                                    Some(world) => match potion_drink::throw_splash_held(
+                                        stream, opts, ds, world, act.hand, last_pos, (act.yaw, act.pitch),
+                                    )
+                                    .await
+                                    {
+                                        Ok(v) => v,
+                                        Err(e) => {
+                                            debug!("play uuid={} splash throw failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    },
+                                    None => false,
+                                }
+                            } else {
+                                false
+                            };
+                            let drank = if !splashed && opts.potion_effects {
+                                match potion_drink::drink_held(
+                                    stream, opts, ds, act.hand, mutable, last_pos, (act.yaw, act.pitch),
+                                )
+                                .await
+                                {
                                     Ok(drank) => drank,
                                     Err(e) => {
                                         debug!("play uuid={} drink sync failed ({e}), closing", profile.uuid);
@@ -1953,7 +1977,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             } else {
                                 false
                             };
-                            if !drank {
+                            if !splashed && !drank {
                                 if let Err(e) = survival_sync::eat_held(stream, opts, ds).await {
                                     debug!("play uuid={} eat sync failed ({e}), closing", profile.uuid);
                                     break;

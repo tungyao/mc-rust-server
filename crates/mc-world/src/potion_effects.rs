@@ -314,6 +314,60 @@ pub struct ActiveMobEffect {
     pub flags: i8,
 }
 
+/// P114 喷溅药水作用半径（方块，3D 欧氏距离到目标脚下）：vanilla
+/// `ThrownPotion` 落地以 4.0 格为半径、按距离线性衰减时长（中心全效、
+/// 边缘归零）。本服沿用同一半径/线性口径（见同节 `splash_factor`）。
+pub const SPLASH_RADIUS_BLOCKS: f64 = 4.0;
+
+/// P114：离线期间的剩余时长恢复（纯函数）：按存盘 tick 与当前全局 tick 之差
+/// 扣减剩余 ticks（与既有 `timers` 的 `planted_tick + tick_offset` 续算同口径：
+/// 服务端停服期间全局 tick 冻结，效果同步暂停；玩家断线但服务端在线时全局
+/// tick 继续推进，离线时长照样扣减）。`now_tick < saved_tick`（如 legacy 档
+/// 重启 tick 归零）按已过 0 tick 处理，到期（剩余 <=0）不恢复，无限恒保留。
+pub fn restored_effects(
+    saved_tick: u64,
+    effects: Vec<ActiveMobEffect>,
+    now_tick: u64,
+) -> Vec<ActiveMobEffect> {
+    let elapsed_ticks = now_tick.saturating_sub(saved_tick);
+    let mut out = Vec::with_capacity(effects.len());
+    for mut e in effects {
+        if e.is_infinite() {
+            out.push(e);
+            continue;
+        }
+        let remaining = e.remaining as i64 - elapsed_ticks.min(i32::MAX as u64) as i64;
+        if remaining <= 0 {
+            continue;
+        }
+        e.remaining = remaining.min(i32::MAX as i64) as i32;
+        e.elapsed = e
+            .elapsed
+            .saturating_add(elapsed_ticks.min(i32::MAX as u64) as i32);
+        out.push(e);
+    }
+    out
+}
+
+/// P114 喷溅衰减因子：距落点 `dist` 格处为 `1 - dist/4`（达到/超过
+/// [`SPLASH_RADIUS_BLOCKS`] 归零）。非有限距离按归零处理（防御脏位置）。
+pub fn splash_factor(dist: f64) -> f64 {
+    if !dist.is_finite() || dist >= SPLASH_RADIUS_BLOCKS {
+        0.0
+    } else {
+        (1.0 - dist / SPLASH_RADIUS_BLOCKS).clamp(0.0, 1.0)
+    }
+}
+
+/// P114：喷溅后某效果在 `dist` 格处的实际时长（ticks）：基础时长 × 衰减因子
+/// 向下取整；不足 1 tick（边缘或半径外）返回 0 = 不施加。
+pub fn splash_scaled_duration(base_duration: i32, dist: f64) -> i32 {
+    if base_duration <= 0 {
+        return 0;
+    }
+    (base_duration as f64 * splash_factor(dist)) as i32
+}
+
 impl ActiveMobEffect {
     /// 新建活跃效果（`duration` 为总时长；非 -1 时须 >0，调用方已校验）。
     pub fn new(effect_id: i32, amplifier: i32, duration: i32, flags: i8) -> Self {
@@ -521,6 +575,44 @@ mod tests {
         assert!(is_instant_effect(EFFECT_SATURATION));
         assert!(!is_instant_effect(EFFECT_STRENGTH));
         assert_eq!(EFFECT_FLAGS_POTION, 0x06, "show_particles|show_icon，无 ambient/blend");
+    }
+
+    #[test]
+    fn p114_restored_effects_subtract_offline_ticks_and_drop_expired() {
+        let saved = vec![
+            ActiveMobEffect::new(EFFECT_SPEED, 0, 3600, EFFECT_FLAGS_POTION),
+            ActiveMobEffect::new(EFFECT_STRENGTH, 1, -1, EFFECT_FLAGS_POTION),
+        ];
+        // 离线 600 ticks（服务端在线、玩家断线推进的全局 tick）：speed 剩 3000。
+        let back = restored_effects(100, saved.clone(), 700);
+        assert_eq!(back.len(), 2);
+        let speed = back.iter().find(|e| e.effect_id == EFFECT_SPEED).unwrap();
+        assert_eq!((speed.remaining, speed.elapsed), (3000, 600));
+        assert!(back.iter().find(|e| e.effect_id == EFFECT_STRENGTH).unwrap().is_infinite());
+        // 离线超过剩余时长：speed 过期不恢复，无限保留。
+        let expired = restored_effects(100, saved.clone(), 100 + 3600);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(expired[0].effect_id, EFFECT_STRENGTH);
+        // legacy 重启 tick 归零（now < saved）：按已过 0 tick 全额恢复。
+        let rewound = restored_effects(5000, saved.clone(), 10);
+        assert_eq!(rewound[0].remaining, 3600);
+        // 同 tick 保存/恢复：原样。
+        assert_eq!(restored_effects(42, saved.clone(), 42), saved);
+    }
+
+    #[test]
+    fn p114_splash_factor_and_scaled_duration_decay_to_zero_at_radius() {
+        assert_eq!(SPLASH_RADIUS_BLOCKS, 4.0);
+        assert_eq!(splash_factor(0.0), 1.0);
+        assert_eq!(splash_factor(2.0), 0.5);
+        assert_eq!(splash_factor(4.0), 0.0);
+        assert_eq!(splash_factor(9.0), 0.0);
+        assert_eq!(splash_factor(f64::NAN), 0.0);
+        assert_eq!(splash_scaled_duration(3600, 0.0), 3600);
+        assert_eq!(splash_scaled_duration(3600, 2.0), 1800);
+        assert_eq!(splash_scaled_duration(3600, 3.0), 900);
+        assert_eq!(splash_scaled_duration(3600, 3.999), 0, "sub-tick remainder drops the effect");
+        assert_eq!(splash_scaled_duration(3600, 4.0), 0);
     }
 
     #[test]

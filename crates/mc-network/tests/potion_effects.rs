@@ -162,8 +162,12 @@ async fn drink_strength_sends_update_and_consumes_bottle() {
     });
     assert_eq!(EFFECT_STRENGTH, 4);
     assert_eq!(u.flags, 0x06);
-    // 背包权威消耗：手持槽已空；服务端效果表有 strength 记录。
-    assert_eq!(held_potion(&drops, &hub, "Drinker"), None, "bottle must be consumed");
+    // 背包权威消耗 + P114 玻璃瓶返还：原栈只剩 1 个，槽 36 直接变玻璃瓶 ×1。
+    assert_eq!(
+        held_potion(&drops, &hub, "Drinker"),
+        Some((mc_world::drops::ITEM_GLASS_BOTTLE, 1, None)),
+        "single bottle drink must return a glass bottle in the same slot"
+    );
     let conn = hub.find_conn_by_name("Drinker").unwrap();
     let active = drops.active_effects(conn);
     assert_eq!(active.len(), 1);
@@ -214,7 +218,11 @@ async fn drink_healing_restores_health_without_hud_effect() {
     let h = read_health(&mut s, |v| (v.health - 14.0).abs() < 0.001).await;
     assert_eq!(h.health, 14.0);
     assert_eq!(h.food, 20);
-    assert_eq!(held_potion(&drops, &hub, "Healer"), None, "healing bottle must be consumed");
+    assert_eq!(
+        held_potion(&drops, &hub, "Healer"),
+        Some((mc_world::drops::ITEM_GLASS_BOTTLE, 1, None)),
+        "healing bottle drink must return a glass bottle in the same slot"
+    );
     assert!(drops.active_effects(conn).is_empty(), "instant effect must not stay active");
     assert_eq!(
         mc_world::potion_effects::mob_effect_name(EFFECT_INSTANT_HEALTH),
@@ -365,4 +373,169 @@ async fn viewer_receives_outward_entity_update_when_actor_drinks() {
     let mut v = Vec::new();
     write_varint(0x87, &mut v);
     assert_eq!(v, vec![0x87, 0x01]);
+}
+
+/// P114：喝药栈 >1 时玻璃瓶经 add_item 入包能放下的空槽（全量同步口径）；
+/// 手持槽保留剩余药水。
+#[tokio::test]
+async fn drink_stack_gt1_returns_bottle_to_inventory() {
+    let (hub, drops, mut s) = setup_single("bottle-stack", "Stacker", true).await;
+    let conn = hub.find_conn_by_name("Stacker").unwrap();
+    drops.with_inventory(conn, |inv| {
+        inv.set_slot_with_potion(36, Some((mc_world::drops::ITEM_POTION, 3, Some(34))));
+    });
+    send_use_item(&mut s, 0, 21).await;
+    let u = read_update(&mut s).await;
+    assert_eq!(u.effect_id, EFFECT_STRENGTH);
+    // 手持槽剩 2 瓶药水；玻璃瓶应在背包某槽（add_item 首选同格合并无、新开快捷栏）。
+    let found = drops.with_inventory(conn, |inv| {
+        let held = inv.get_with_potion(36);
+        let mut glass_slots = Vec::new();
+        for i in 0..46 {
+            if let Some(st) = inv.get_with_components(i) {
+                if st.item_id == mc_world::drops::ITEM_GLASS_BOTTLE {
+                    glass_slots.push((i, st.count));
+                }
+            }
+        }
+        (held, glass_slots)
+    });
+    let (held, glass_slots) = found.expect("inventory present");
+    assert_eq!(held, Some((mc_world::drops::ITEM_POTION, 2, Some(34))), "stack must decrement to 2");
+    assert_eq!(glass_slots.len(), 1, "exactly one glass bottle must land in inventory: {glass_slots:?}");
+    assert_eq!(glass_slots[0].1, 1);
+}
+
+/// P114：背包全满时玻璃瓶改为脚下掉落（既有 Q 扔路径），不凭空消失。
+#[tokio::test]
+async fn drink_full_inventory_drops_glass_bottle_at_feet() {
+    let (hub, drops, mut s) = setup_single("bottle-full", "FullBag", true).await;
+    let conn = hub.find_conn_by_name("FullBag").unwrap();
+    drops.with_inventory(conn, |inv| {
+        for i in 9..=45usize {
+            if i == 36 {
+                inv.set_slot_with_potion(36, Some((mc_world::drops::ITEM_POTION, 2, Some(34))));
+            } else {
+                inv.set_slot(i, Some((mc_world::drops::ITEM_STONE, 64)));
+            }
+        }
+    });
+    send_use_item(&mut s, 0, 31).await;
+    let u = read_update(&mut s).await;
+    assert_eq!(u.effect_id, EFFECT_STRENGTH);
+    // 权威侧：手持剩 1 瓶；玻璃瓶已生成掉落实体（脚下附近），背包内无玻璃瓶。
+    assert_eq!(held_potion(&drops, &hub, "FullBag"), Some((mc_world::drops::ITEM_POTION, 1, Some(34))));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut glass_entity = None;
+    while tokio::time::Instant::now() < deadline {
+        glass_entity = {
+            let items = drops.items.lock().unwrap();
+            items.ids().iter().find_map(|id| items.get(*id))
+                .filter(|e| e.item_id == mc_world::drops::ITEM_GLASS_BOTTLE)
+                .map(|e| (e.id, e.pos))
+        };
+        if glass_entity.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (gid, gpos) = glass_entity.expect("full-inventory bottle must drop at feet, not vanish");
+    let _ = gid;
+    // 落点在出生点附近 2 格内（Q 扔前置 0.15 + 轻初速）。
+    let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
+    let d = ((gpos.0 - (spawn.0 as f64 + 0.5)).powi(2) + (gpos.2 - (spawn.2 as f64 + 0.5)).powi(2)).sqrt();
+    assert!(d < 3.0, "bottle drop must land near feet, dist={d} pos={gpos:?}");
+}
+
+/// P114：喷溅药水右键投掷落地后半径内玩家按距离衰减受效，实体碎裂消失。
+#[tokio::test]
+async fn splash_potion_throw_lands_and_applies_to_victim_in_radius() {
+    let (hub, drops, mut s) = setup_single("splash", "Thrower", true).await;
+    let thrower_conn = hub.find_conn_by_name("Thrower").unwrap();
+    let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
+    let (fx, fy, fz) = (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5);
+    send_pos_y(&mut s, fx, fy, fz).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drops.with_inventory(thrower_conn, |inv| {
+        inv.set_slot_with_potion(
+            36,
+            Some((mc_world::drops::ITEM_SPLASH_POTION, 1, Some(holder_of("minecraft:strength")))),
+        );
+    });
+    send_use_item(&mut s, 0, 41).await;
+    // 唯一 ticker 里程碑：投掷者就在落点数格内（轻掷），本人应收到衰减 strength。
+    let u = read_update(&mut s).await;
+    assert_eq!(u.entity_id, 1);
+    assert_eq!(u.effect_id, EFFECT_STRENGTH);
+    assert!(u.duration > 0 && u.duration < 3600, "splash must decay duration, got {}", u.duration);
+    // 手持已消耗；喷溅实体已碎裂（物品池无 splash 残留）。
+    assert_eq!(held_potion(&drops, &hub, "Thrower"), None, "splash bottle must be consumed on throw");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let has_splash = {
+            let items = drops.items.lock().unwrap();
+            items.ids().iter().any(|id| {
+                items.get(*id).is_some_and(|e| e.item_id == mc_world::drops::ITEM_SPLASH_POTION)
+            })
+        };
+        if !has_splash {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "splash entity must shatter on landing");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // 服务端状态：thrower 活跃表有衰减后 strength（ticker 可能已扣数 tick）。
+    let active = drops.active_effects(thrower_conn);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].effect_id, EFFECT_STRENGTH);
+    assert!(active[0].remaining < 3600 && active[0].remaining > 2000,
+        "remaining {} must be decayed for the ~1-block landing offset", active[0].remaining);
+}
+
+/// P114：效果落盘后断线重登恢复（legacy 内存兜底，同进程；redb 重启见 lib 单测）。
+#[tokio::test]
+async fn effect_restored_on_relogin_after_disconnect() {
+    let dir = std::env::temp_dir().join(format!("mc-p114-relogin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mutable = Arc::new(MutableWorld::new(DEFAULT_SEED));
+    let cache = Arc::new(ChunkCache::new(DEFAULT_SEED, 64).with_mutable(Arc::clone(&mutable)));
+    let hub = Arc::new(BroadcastHub::new());
+    let drops = Arc::new(DropState::new(dir, DEFAULT_SEED));
+    let (events, _rx) = crossbeam_channel::unbounded();
+    let config = NetConfig::new(100, "p114-relogin".into(), Arc::new(AtomicUsize::new(0)))
+        .with_view_distance(2)
+        .with_chunk_cache(cache)
+        .with_mutable_world(Arc::clone(&mutable))
+        .with_drops(Arc::clone(&drops))
+        .with_hub(Arc::clone(&hub))
+        .with_play_events(events)
+        .with_potion_effects(true);
+    let addr = spawn_server(config).await;
+    let mut s = login_and_join(addr, "Relogin", 2).await;
+    read_content(&mut s).await;
+    give_potion_in_hand(&drops, &hub, "Relogin", holder_of("minecraft:strength"));
+    send_use_item(&mut s, 0, 51).await;
+    let u = read_update(&mut s).await;
+    assert_eq!(u.duration, 3600);
+    let conn_old = hub.find_conn_by_name("Relogin").unwrap();
+    drop(s);
+    // 等断线清理完成（unload 移除背包/运行时效果表）。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        if drops.with_inventory(conn_old, |_| ()).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(drops.with_inventory(conn_old, |_| ()).is_none(), "disconnected conn must be unloaded");
+    // 重登同一用户名：Join 应补发恢复的 UpdateMobEffect（剩余略少于 3600）。
+    let mut s2 = login_and_join(addr, "Relogin", 2).await;
+    read_content(&mut s2).await;
+    let u2 = read_update(&mut s2).await;
+    assert_eq!(u2.entity_id, 1);
+    assert_eq!(u2.effect_id, EFFECT_STRENGTH);
+    assert!(u2.duration <= 3600 && u2.duration > 3000,
+        "restored duration {} must be within ticker drift of 3600", u2.duration);
+    let conn_new = hub.find_conn_by_name("Relogin").unwrap();
+    assert!(!drops.active_effects(conn_new).is_empty(), "restored effect must be in runtime table");
 }

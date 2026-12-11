@@ -139,8 +139,36 @@ impl DropState {
             items.resume_fall(id, new_rest);
         }
         items.tick();
+        // P114：喷溅药水落地碎裂——物品物理推进后、仍在本 ticker 内摘除已落地的
+        // splash_potion 实体（普通物品/滞留瓶不受影响，照常可拾取）；效果结算
+        // 放锁后经 potion_effects 处理（半径衰减 + P88 反馈 + RemoveEntities）。
+        let landed_splash: Vec<crate::potion_effects::SplashLanding> =
+            if self.potion_effects_enabled() {
+                let mut landed = Vec::new();
+                for id in items.ids() {
+                    if let Some(e) = items.get(id) {
+                        if e.item_id == mc_world::drops::ITEM_SPLASH_POTION && e.on_ground {
+                            landed.push(crate::potion_effects::SplashLanding {
+                                entity_id: e.id,
+                                pos: e.pos,
+                                holder: e.potion,
+                            });
+                        }
+                    }
+                }
+                for l in &landed {
+                    items.remove(l.entity_id);
+                }
+                landed
+            } else {
+                Vec::new()
+            };
         self.tick_count.fetch_add(1, Ordering::Relaxed);
         drop(items);
+        if !landed_splash.is_empty() {
+            let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            crate::potion_effects::handle_splash_landings(hub.as_deref(), self, &landed_splash);
+        }
         // P22 作物生长：同一 ticker 内推进，与掉落物理同节拍（50ms），连接侧不参与。
         self.tick_crops(world);
         // P37 新植物生长：与旧作物/树苗同一个 50ms ticker，连接侧绝不推进。

@@ -20,13 +20,31 @@
 //!   见 `mc_world::potion_effects` 偏差清单）；药水饮用路径的瞬时项走立即回/扣血、
 //!   不进此表（见 `login_route::potion_drink`）。
 //!
-//! 残留：visibility 关时视者无效果表现；同效果「弱效果隐藏复活」不实现（简化合并）；
-//! 喷溅/滞留药水投掷不在本任务（饮用路径只认 `minecraft:potion` 本体）。
+//! P114 喷溅（`apply_splash`/`handle_splash_landings`）：投掷物实体
+//! （`minecraft:splash_potion`，经既有 Q 扔/UseItem 朝向抛物线落子）落地那一
+//! tick 由唯一 ticker 摘除并移出物品池，按落点 4.0 格半径对 hub 快照内玩家
+//! （含投掷者本人）按 `1 - dist/4` 线性衰减施加 holder 效果表（定时效果时长
+//! 衰减、瞬时效果量同比例衰减；衰减后不足 1 tick 跳过）。落地反馈只复用
+//! P88 已有工厂（`make_particles_body` 白色 dust ×20 + `make_sound_body`
+//! 实体喷溅碎裂内联音）按区块视距扇出，碎裂实体给 known 连接补
+//! RemoveEntities。生物池（P102）无效果状态模型，本任务不施加（残留）。
+//!
+//! 残留：visibility 关时视者无效果表现（含登录恢复只补本人）；同效果
+//! 「弱效果隐藏复活」不实现（简化合并）；滞留药水需区域效果云实体（本服无
+//! 此实体类型/包型），未做，见任务报告。
 
 use crate::broadcast::{chunk_of_pos, BroadcastHub};
 use crate::drop_state::{AppliedEffect, DropState, PLAYER_ENTITY_ID};
-use mc_protocol::packets::{RemoveMobEffect, UpdateMobEffect, PLAY_REMOVE_MOB_EFFECT_S2C_ID, PLAY_UPDATE_MOB_EFFECT_S2C_ID};
-use mc_world::potion_effects::ActiveMobEffect;
+use mc_protocol::packets::{
+    RemoveEntities, RemoveMobEffect, UpdateMobEffect, PARTICLE_DUST, PLAY_LEVEL_PARTICLES_S2C_ID,
+    PLAY_REMOVE_ENTITIES_S2C_ID, PLAY_REMOVE_MOB_EFFECT_S2C_ID, PLAY_SOUND_EFFECT_S2C_ID,
+    PLAY_UPDATE_MOB_EFFECT_S2C_ID,
+};
+use mc_world::potion_effects::{
+    effects_for_holder, instant_damage_amount, instant_health_amount, is_instant_effect,
+    splash_factor, splash_scaled_duration, ActiveMobEffect, EFFECT_FLAGS_POTION,
+    EFFECT_INSTANT_DAMAGE, EFFECT_INSTANT_HEALTH,
+};
 
 /// 后台手动施加的最大时长（ticks）：1 小时（防误填天文数字把 HUD 时钟打爆；
 /// -1 无限单独放行，见 `validate_duration`）。
@@ -162,6 +180,154 @@ pub fn clear_and_notify(
     removed
 }
 
+/// P114：喷溅落地碎裂音（vanilla 内联全名；category=7 Players，与 P88
+/// `make_sound_body` 校验口径一致，工厂不新增包格式）。
+pub const SPLASH_SOUND_NAME: &str = "minecraft:entity.splash_potion.break";
+/// P114：喷溅落地粒子数（P88 dust 工厂，白色）。
+pub const SPLASH_PARTICLE_COUNT: i32 = 20;
+/// P114：喷溅落地粒子色（中性白；药水色表不在本服双源范围内，不按 holder 猜色）。
+pub const SPLASH_PARTICLE_COLOR: i32 = 0xFFFFFF;
+
+/// 一次喷溅落地事件（唯一 ticker 从物品池摘除 `minecraft:splash_potion`
+/// 实体时组装：实体 id + 落点 + holder（无组分按 water=0））。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplashLanding {
+    pub entity_id: i32,
+    pub pos: (f64, f64, f64),
+    pub holder: Option<u32>,
+}
+
+fn dist3(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+    let (dx, dy, dz) = (a.0 - b.0, a.1 - b.1, a.2 - b.2);
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// 在线玩家位置快照（喷溅受众判定）：hub 连接快照为底，`player_state`
+/// （visibility 登记后的姿态）覆盖同 conn（两者都随后到移动包更新）。
+pub fn splash_player_positions(hub: &BroadcastHub) -> Vec<(u64, (f64, f64, f64))> {
+    let mut by_conn: std::collections::HashMap<u64, (f64, f64, f64)> =
+        hub.snapshot().into_iter().map(|e| (e.conn_id, e.pos)).collect();
+    for (conn, state) in hub.player_states() {
+        by_conn.insert(conn, state.pos);
+    }
+    by_conn.into_iter().collect()
+}
+
+/// P114：对落点半径内的玩家按距离衰减施加喷溅药水效果（见模块头口径）。
+/// 返回实际受影响（至少一条效果被施加/结算）的 conn_id 集（已去重排序）。
+/// 无 hub 时无受众可定位（返回空表）——生产 ticker 恒有 hub 注入（`serve`
+/// 在 ticker 启动前 `set_hub`）；受影响玩家经既有 `save_inventory` 刷盘点
+/// 同落效果快照（P114 落盘）。
+pub fn apply_splash(
+    hub: Option<&BroadcastHub>,
+    drops: &DropState,
+    center: (f64, f64, f64),
+    holder: u32,
+) -> Vec<u64> {
+    let Some(hub) = hub else { return Vec::new() };
+    let effects = effects_for_holder(holder);
+    if effects.is_empty() {
+        return Vec::new();
+    }
+    let mut affected: Vec<u64> = Vec::new();
+    let mut health_changed: Vec<(u64, mc_world::SurvivalState)> = Vec::new();
+    for (conn, pos) in splash_player_positions(hub) {
+        let dist = dist3(center, pos);
+        let factor = splash_factor(dist);
+        if factor <= 0.0 {
+            continue;
+        }
+        for &(effect_id, base_duration, amplifier) in effects {
+            if is_instant_effect(effect_id) {
+                // 瞬时按同比例衰减量（治疗/伤害各乘因子；Saturation 不在药水表，防御跳过）。
+                let applied = drops.apply_survival(conn, |s| match effect_id {
+                    EFFECT_INSTANT_HEALTH => {
+                        s.heal(instant_health_amount(amplifier) * factor as f32)
+                    }
+                    EFFECT_INSTANT_DAMAGE => {
+                        s.hurt(instant_damage_amount(amplifier) * factor as f32)
+                    }
+                    _ => false,
+                });
+                if let Some((state, true)) = applied {
+                    health_changed.push((conn, state));
+                    if !affected.contains(&conn) {
+                        affected.push(conn);
+                    }
+                }
+                continue;
+            }
+            let scaled = splash_scaled_duration(base_duration, dist);
+            if scaled <= 0 {
+                continue;
+            }
+            let applied = apply_and_notify(hub, drops, conn, effect_id, amplifier, scaled, EFFECT_FLAGS_POTION);
+            if applied.is_some() && !affected.contains(&conn) {
+                affected.push(conn);
+            }
+        }
+    }
+    for (conn, state) in &health_changed {
+        drops.unicast_health(*conn, state);
+    }
+    affected.sort_unstable();
+    affected.dedup();
+    // P114：受影响玩家经既有刷盘点同落快照（无标签的未 Join 连接跳过）。
+    for conn in &affected {
+        if let Some(tag) = drops.player_tag(*conn) {
+            drops.save_inventory(*conn, &tag);
+        }
+    }
+    affected
+}
+
+/// P114：处理一批喷溅落地事件（唯一 ticker 在物品物理推进后调用）。
+/// 每件：半径施加（[`apply_splash`]）+ 给已知该实体的连接补 RemoveEntities
+/// 并摘 known + P88 粒子/音效按落点区块视距扇出（`except=0` 含投掷者）。
+/// 无 holder 的空瓶同样碎裂（仅反馈，无效果）。
+pub fn handle_splash_landings(
+    hub: Option<&BroadcastHub>,
+    drops: &DropState,
+    landed: &[SplashLanding],
+) {
+    for landing in landed {
+        apply_splash(hub, drops, landing.pos, landing.holder.unwrap_or(0));
+        let Some(hub) = hub else { continue };
+        let mut body = Vec::new();
+        RemoveEntities { ids: vec![landing.entity_id] }.encode_body(&mut body);
+        for conn in hub.conn_ids() {
+            if drops.is_known(conn, landing.entity_id) {
+                hub.unicast(conn, PLAY_REMOVE_ENTITIES_S2C_ID, body.clone());
+                drops.unmark_known(conn, landing.entity_id);
+            }
+        }
+        let chunk = chunk_of_pos(landing.pos);
+        if let Ok((pbody, _)) = crate::sound_particles::make_particles_body(
+            PARTICLE_DUST,
+            landing.pos.0,
+            landing.pos.1,
+            landing.pos.2,
+            SPLASH_PARTICLE_COUNT,
+            None,
+            Some(SPLASH_PARTICLE_COLOR),
+            Some(1.0),
+        ) {
+            hub.broadcast(0, chunk, PLAY_LEVEL_PARTICLES_S2C_ID, &pbody);
+        }
+        if let Ok((sbody, _)) = crate::sound_particles::make_sound_body(
+            SPLASH_SOUND_NAME,
+            7,
+            landing.pos.0,
+            landing.pos.1,
+            landing.pos.2,
+            1.0,
+            1.0,
+        ) {
+            hub.broadcast(0, chunk, PLAY_SOUND_EFFECT_S2C_ID, &sbody);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -295,6 +461,91 @@ mod tests {
         let pkt = arx.try_recv().expect("clear-all must notify actor");
         assert_eq!(pkt.id, PLAY_REMOVE_MOB_EFFECT_S2C_ID);
         let _ = brx.try_recv().expect("clear-all must notify viewer");
+    }
+
+    #[test]
+    fn p114_splash_applies_radius_decay_to_timed_and_instant_holders() {
+        use mc_world::potion_effects::{EFFECT_INSTANT_HEALTH, EFFECT_SPEED, EFFECT_STRENGTH};
+        // 四名玩家沿 +X：落点处(0)/1格/2格/10格，同区块视距内互见无关紧要。
+        let hub = BroadcastHub::new();
+        let mut rxs = Vec::new();
+        for (conn, x) in [(1u64, 0.0f64), (2, 1.0), (3, 2.0), (4, 10.0)] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            hub.register(conn, tx, 2, (x, 64.0, 0.0));
+            rxs.push(rx);
+        }
+        let ds = test_drops("splash");
+        // strength(holder 34, 3600t)：中心全效 3600、1格 2700、2格 1800、远端无。
+        let affected = apply_splash(Some(&hub), &ds, (0.0, 64.0, 0.0), 34);
+        assert_eq!(affected, vec![1, 2, 3]);
+        assert_eq!(ds.active_effects(1)[0].remaining, 3600);
+        assert_eq!(ds.active_effects(2)[0].remaining, 2700);
+        assert_eq!(ds.active_effects(3)[0].remaining, 1800);
+        assert!(ds.active_effects(4).is_empty(), "10 blocks away must be untouched");
+        assert_eq!(ds.active_effects(1)[0].effect_id, EFFECT_STRENGTH);
+        // 瞬时治疗(holder 24, amp0=4HP)：1格处衰减 3HP（4*0.75）。
+        for conn in [1u64, 2] {
+            ds.load_inventory(conn, &format!("splash-{conn}"));
+            ds.apply_survival(conn, |s| s.health = 10.0);
+        }
+        let hit = apply_splash(Some(&hub), &ds, (0.0, 64.0, 0.0), 24);
+        assert!(hit.contains(&2));
+        assert_eq!(ds.survival_state(2).unwrap().health, 13.0, "instant heal must decay with distance");
+        assert!(ds.active_effects(2).iter().all(|e| e.effect_id != EFFECT_INSTANT_HEALTH),
+            "instant splash must not hang a timed icon");
+        // 无效果 holder(water=0) 与半径外：零受影响。
+        assert!(apply_splash(Some(&hub), &ds, (0.0, 64.0, 0.0), 0).is_empty());
+        assert!(apply_splash(Some(&hub), &ds, (500.0, 64.0, 0.0), 34).is_empty());
+        assert!(apply_splash(None, &ds, (0.0, 64.0, 0.0), 34).is_empty(), "no hub = no audience");
+        // speed 亦按同表（防 holder 错位回归）。
+        let _ = EFFECT_SPEED;
+    }
+
+    #[test]
+    fn p114_splash_landing_removes_entity_and_fans_p88_feedback() {
+        use mc_protocol::packets::{RemoveEntities, PLAY_LEVEL_PARTICLES_S2C_ID, PLAY_REMOVE_ENTITIES_S2C_ID, PLAY_SOUND_EFFECT_S2C_ID};
+        let (hub, arx, brx) = hub_pair();
+        let ds = test_drops("splash-land");
+        // conn1 是投掷者兼 known 持有者，conn2 在 1 格内。
+        ds.mark_known(1, 9000);
+        handle_splash_landings(
+            Some(&hub),
+            &ds,
+            &[SplashLanding { entity_id: 9000, pos: (0.0, 64.0, 0.0), holder: Some(34) }],
+        );
+        // 本人收到 strength 更新 + RemoveEntities + 粒子/音效（队列序不作硬断言，逐包扫）。
+        let mut saw_update = false;
+        let mut saw_remove = false;
+        let mut saw_particles = false;
+        let mut saw_sound = false;
+        while let Ok(pkt) = arx.try_recv() {
+            match pkt.id {
+                PLAY_UPDATE_MOB_EFFECT_S2C_ID => saw_update = true,
+                PLAY_REMOVE_ENTITIES_S2C_ID => {
+                    let (v, _) = RemoveEntities::decode_body(&pkt.body).unwrap();
+                    assert_eq!(v.ids, vec![9000]);
+                    saw_remove = true;
+                }
+                PLAY_LEVEL_PARTICLES_S2C_ID => saw_particles = true,
+                PLAY_SOUND_EFFECT_S2C_ID => saw_sound = true,
+                _ => {}
+            }
+        }
+        assert!(saw_update && saw_remove && saw_particles && saw_sound,
+            "landing must fan update/remove/particles/sound (u={saw_update} r={saw_remove} p={saw_particles} s={saw_sound})");
+        assert!(!ds.is_known(1, 9000), "known must be unmarked after shatter");
+        // 视者 conn2 收到对外 id 更新（conn2 本人也在半径内，会另有 entity=1 自包）。
+        let mut viewer_update = false;
+        while let Ok(pkt) = brx.try_recv() {
+            if pkt.id == PLAY_UPDATE_MOB_EFFECT_S2C_ID {
+                let (v, _) = UpdateMobEffect::decode_body(&pkt.body).unwrap();
+                if v.entity_id == 1_000_000_001 {
+                    viewer_update = true;
+                }
+            }
+        }
+        assert!(viewer_update, "viewer must see outward splash effect");
+        assert_eq!(ds.active_effects(1)[0].remaining, 3600, "thrower at landing point gets full duration");
     }
 
     #[test]

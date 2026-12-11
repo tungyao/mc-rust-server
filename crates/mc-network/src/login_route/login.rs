@@ -1020,6 +1020,26 @@ async fn send_join_inventory<S: AsyncRead + AsyncWrite + Unpin>(
             debug!("play uuid={} join health sync failed ({e})", profile.uuid);
         }
     }
+    // P114 Join 效果恢复同步：`load_inventory` 已按存盘剩余恢复运行时表；
+    // 开关开时逐条直写 UpdateMobEffect（entity=1，与饮用路径同口径）。
+    // 无效果零包，既有包流不变；视者轨道在此时玩家实体未登记（enable_player
+    // 在本函数之后），故只补本人（残留见 potion_effects 模块头）。
+    if opts.potion_effects {
+        for e in drops.active_effects(opts.conn_id) {
+            let body = crate::potion_effects::update_body(crate::drop_state::PLAYER_ENTITY_ID, &e);
+            if let Err(err) = write_packet_any(
+                stream,
+                packets::PLAY_UPDATE_MOB_EFFECT_S2C_ID,
+                &body,
+                opts.threshold,
+            )
+            .await
+            {
+                debug!("play uuid={} join effect sync failed ({err})", profile.uuid);
+                break;
+            }
+        }
+    }
 }
 
 /// 压缩感知写包：threshold>=0 走压缩帧，否则普通帧。
