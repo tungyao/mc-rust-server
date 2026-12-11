@@ -1,13 +1,17 @@
 {
   "id": "p118-enchant-container-data",
   "title": "p118 附魔GUI:ContainerData同步3行所需等级让客户端灰显(P113残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p118",
   "priority": "p3",
   "deps": [],
   "branch": "p118-enchant-container-data",
   "created": "2026-12-11T08:17:26+00:00",
-  "updated": "2026-12-11T08:17:26+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-11T08:53:59+00:00",
+  "detail": "附魔ContainerData:menu13共10属性(3行costs+seed+clue holder id+level clue)wiki+jar双源,0x13开窗全量10包+点击差分;服务端不可负担兜底不变,lapis口径与vanilla灰显已知不一致;c7d829b;protocol221+world303+network281+enchant e2e4",
+  "files": [
+    "mc-world/enchanting.rs",
+    "mc-network/login_route/enchanting.rs",
+    "mc-protocol/play_entity.rs"
+  ]
 }

@@ -249,3 +249,4 @@
 {"ts": "2026-12-11 08:17 UTC", "agent": "subagent-p117", "task": "p117-drink-hold", "status": "todo", "detail": "p117 蓄饮:RELEASE_USE_ITEM双源确认+喝药举起等待状态机(P114残留)", "files": ""}
 {"ts": "2026-12-11 08:17 UTC", "agent": "subagent-p118", "task": "p118-enchant-container-data", "status": "todo", "detail": "p118 附魔GUI:ContainerData同步3行所需等级让客户端灰显(P113残留)", "files": ""}
 {"ts": "2026-12-11 08:17 UTC", "agent": "subagent-p119", "task": "p119-complex-particles", "status": "todo", "detail": "p119 复杂粒子:item/vibration/trail选项编码解双源冲突并落地(P110残留)", "files": ""}
+{"ts": "2026-12-11 08:53 UTC", "agent": "subagent-p118", "task": "p118-enchant-container-data", "status": "done", "detail": "附魔ContainerData:menu13共10属性(3行costs+seed+clue holder id+level clue)wiki+jar双源,0x13开窗全量10包+点击差分;服务端不可负担兜底不变,lapis口径与vanilla灰显已知不一致;c7d829b;protocol221+world303+network281+enchant e2e4", "files": "mc-world/enchanting.rs,mc-network/login_route/enchanting.rs,mc-protocol/play_entity.rs"}
