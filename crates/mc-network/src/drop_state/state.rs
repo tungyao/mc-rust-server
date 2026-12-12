@@ -178,6 +178,9 @@ pub struct DropState {
     pub(super) trading_enabled: AtomicBool,
     pub(super) trade_sessions: Mutex<HashMap<u64, i32>>,
     pub(super) trade_runtime: Mutex<HashMap<(i32, usize), mc_world::TradeUseState>>,
+    /// P121：每村民补货元数据（上次补货全局 tick + 窗口内次数；与 trade_runtime
+    /// 同落 redb `trade_states` 表，键 entity_id；旧库无记录默认未补货）。
+    pub(super) trade_meta: Mutex<HashMap<i32, mc_world::TradeRestockMeta>>,
     // --- P107 载具：独立开关 + 单乘客登记（复用生物池/known/redb entities 表） ---
     /// P107：库默认关，`serve()` 从 `NetConfig.with_vehicles` 注入；
     /// 关闭时后台端点 400、Interact 只安全忽略、不发任何载具包。
@@ -288,6 +291,7 @@ impl DropState {
             trading_enabled: AtomicBool::new(false),
             trade_sessions: Mutex::new(HashMap::new()),
             trade_runtime: Mutex::new(HashMap::new()),
+            trade_meta: Mutex::new(HashMap::new()),
             vehicles_enabled: AtomicBool::new(false),
             vehicle_passengers: Mutex::new(HashMap::new()),
             mobs_enabled: AtomicBool::new(false),
@@ -319,6 +323,31 @@ impl DropState {
             // P102：恢复活体生物——先只暂存记录并抬高分配器（防新物品/经验球与
             // 恢复生物撞 id），真正落子在 serve 的 adopt_persisted_mobs（有世界时重算支撑）。
             me.load_restored_mob_records();
+            // P121：一次读入 `trade_states` 全表进运行态（entity_id → 每条报价状态 +
+            // 补货元数据）。旧库缺表/缺键为空：首次访问仍按规格满库存初始化；
+            // 读回值按现规格防御钳制（防规格表漂移/损坏记录撑出协议范围）。
+            match store.load_all_trade_states() {
+                Ok(states) => {
+                    let specs = mc_world::villager_trade_specs();
+                    let mut runtime = me.trade_runtime.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut meta = me.trade_meta.lock().unwrap_or_else(|p| p.into_inner());
+                    for (entity_id, snap) in states {
+                        for (i, raw) in snap.offers.iter().enumerate() {
+                            if let Some(spec) = specs.get(i) {
+                                runtime.insert((entity_id, i), raw.sanitized_for_spec(spec));
+                            }
+                        }
+                        meta.insert(
+                            entity_id,
+                            mc_world::TradeRestockMeta {
+                                last_restock_tick: snap.last_restock_tick,
+                                restocks_today: snap.restocks_today,
+                            },
+                        );
+                    }
+                }
+                Err(e) => warn!("redb trade_states load failed seed={} ({e})", me.seed),
+            }
         }
         me
     }

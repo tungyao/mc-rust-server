@@ -51,6 +51,8 @@ pub fn build_merchant_offers_body(ds: &DropState, villager_id: i32) -> Option<Ve
         villager_level: 1,
         experience: xp,
         is_regular_villager: true,
+        // P121：线字段维持 P108 口径恒 true（协议语义=村民可补货类，本服无职业）；
+        // 实际补货资格（工作时段/次数/冷却）以状态为准、见 /api/trades 的 restock_* 字段。
         can_restock: true,
     }
     .encode_body(&mut body);
@@ -120,7 +122,10 @@ pub(crate) async fn handle_select_trade<S: AsyncRead + AsyncWrite + Unpin>(
         if state.stock <= 0 {
             return Err(TradeError::OutOfStock);
         }
-        ds.with_inventory(opts.conn_id, |inv| mc_world::apply_trade(inv, spec))
+        // P121：按与 offers 上线同源的最终价（demand 修正、钳制 1..=64）扣买 1；
+        // 成功后 trade_record_success 即时落盘（见 drop_state::trading 落盘纪律）。
+        let price = mc_world::effective_cost_a_count(spec, &state);
+        ds.with_inventory(opts.conn_id, |inv| mc_world::apply_trade_with_price(inv, spec, price))
             .ok_or(TradeError::NoSession)??;
         ds.trade_record_success(villager, idx, spec);
         let offers = build_merchant_offers_body(ds, villager).ok_or(TradeError::NoSession)?;
