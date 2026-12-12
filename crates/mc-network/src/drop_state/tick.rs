@@ -270,12 +270,18 @@ impl DropState {
                 // 从 hub 玩家快照派生，权威扣血与真包也在 ticker 内完成（无 socket）。
                 self.tick_hostile_combat(world, &rest_for);
             } else {
-                // P102 原路径：关开关时逐字节不变（敌对规格也只按被动 hash 游走）。
-                // P129：改取完整 outcome 仅为转发到期效果事件（移动语义不变，
-                // 同 tick_with_support 内部路径），其余字段在此忽略。
+                // P102 原路径（敌对关时目标恒 None，移动语义逐字节不变）:
+                // - P129：取完整 outcome 转发本拍到期效果的 RemoveMobEffect；
+                // - P131：`block_at` 传真世界（原 `tick_with_support` 传恒 AIR
+                //   桩）仅供船浮力采样水面，LOS 只在敌对目标时才被查；
+                //   浮力挪动的船经现行载具同步（MoveVehicle）扇出旁观者。
                 let outcome = {
                     let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
-                    mobs.tick_with_support_and_targets(rest_for, |_| None)
+                    mobs.tick_with_support_targets_and_los(
+                        rest_for,
+                        |_| None,
+                        |x, y, z| world.get(x, y, z),
+                    )
                 };
                 if !outcome.effect_expired.is_empty() {
                     let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -290,6 +296,7 @@ impl DropState {
                         }
                     }
                 }
+                self.broadcast_boat_moves(&outcome.moved);
             }
         }
         if !hostile_ran {

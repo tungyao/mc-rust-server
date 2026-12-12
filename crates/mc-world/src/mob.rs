@@ -12,6 +12,9 @@
 //! `crate::potion_effects::ActiveMobEffect` 同一合并/周期口径）：只存内存、
 //! **不落盘**（`MobRecord` v1 布局不变，重启清空，与喷溅/滞留云短效语义一致）；
 //! 推进只在同 tick 内（见 `tick_targets_inner`），施加/到期事件由网络层发包。
+//! P131：船浮力在同 tick 的载具分支推进（纯逻辑见 [`crate::vehicle`]：水面
+//! 采样/吃水偏移/步长钳制，`block_at` 由生产路径传 `MutableWorld::get`）；
+//! 矿车按门禁 defer（见载具分支注释）。
 //!
 //! 与物品/经验球池同范式：
 //! - `entity_id` 由调用方分配（全局自增，与物品/经验球共用同一分配器，本模块
@@ -388,9 +391,16 @@ impl MobEntity {
         spec_by_type_id(self.entity_type_id)
     }
 
-    /// P107：是否为载具（船/矿车）。载具不游走、不受重力、由乘客移动驱动。
+    /// P107：是否为载具（船/矿车）。载具不游走；船位置由乘客移动包驱动
+    /// 并经 P131 浮力向吃水目标趋近，矿车仍只由乘客移动包驱动。
     pub fn is_vehicle(&self) -> bool {
         self.category == MobCategory::Vehicle
+    }
+
+    /// P131：是否为船（按规格名 `boat`；oak_boat 等木材变体在 777 拆分后
+    /// 规格表只取 oak_boat 一条，见 [`vehicle_specs`]）。
+    pub fn is_boat(&self) -> bool {
+        self.type_name() == "boat"
     }
 
     pub fn type_name(&self) -> &'static str {
@@ -1147,9 +1157,52 @@ impl MobEntities {
         let mut shots: Vec<SkeletonShot> = Vec::new();
         let mut effect_expired: Vec<MobEffectExpired> = Vec::new();
         for e in self.mobs.iter_mut() {
-            // P107：载具无自主 AI/浮力/重力/轨道吸附，位置只由乘客移动包驱动，
-            // 唯一 ticker 不推进它（也不改 chunk/moved），避免与 MoveVehicle 差集打架。
+            // P107/P131：载具不游走、无自主 AI。船（P131）：唯一 ticker 内做
+            // 浮力——采样脚下+四角水面（`block_at`，生产为 `MutableWorld::get`），
+            // Y 向「水面−吃水」平滑趋近（步长钳制见 `crate::vehicle`），离水则
+            // 向既有 `rest_y_for` 支撑面落（与生物/物品同口径）；位置写入后
+            // 仍由乘客移动包的 teleport 覆盖（本轮不拉扯骑乘玩家，见报告）。
+            // 空船无乘客信息依赖、同样浮（vanilla 行为；纯逻辑层不知乘客，
+            // DropState 侧乘客表不参与本分支）。age_ticks 仍冻结（载具不游走）。
+            // 矿车 defer：轨道 `shape` 状态序（10 形 × waterlogged）在生成表
+            // 里无既有已验解码，沿轨方向还需轨网连通选向、速度/推力衰减、
+            // 动力轨 powered 与停车建模——凑不出有界确定性算法前不做假物理，
+            // 保持 P107 跳过口径（位置只由乘客移动包驱动）。
             if e.is_vehicle() {
+                if e.is_boat() {
+                    let old_y = e.pos.1;
+                    let (target_y, floor_y) =
+                        match crate::vehicle::boat_water_surface_y(&block_at, e.pos) {
+                            Some(surface) => {
+                                let support =
+                                    crate::vehicle::boat_solid_support_y(&block_at, e.pos);
+                                // 吃水目标不低于河床支撑顶（浅流水搁底不沉方块）。
+                                let t =
+                                    (surface - crate::vehicle::BOAT_DRAFT_OFFSET).max(support);
+                                (t, support)
+                            }
+                            None => {
+                                let rest = rest_y_for(e.pos.0, e.pos.1, e.pos.2);
+                                (rest, rest)
+                            }
+                        };
+                    let new_y = crate::vehicle::boat_step_toward(old_y, target_y);
+                    e.pos.1 = new_y;
+                    e.vel = (0.0, new_y - old_y, 0.0);
+                    e.rest_y = floor_y;
+                    e.on_ground = (new_y - floor_y).abs() < 1e-9;
+                    let sy = e.rest_y as i32 - 1;
+                    e.support = if sy >= MIN_Y {
+                        Some((e.pos.0.floor() as i32, sy, e.pos.2.floor() as i32))
+                    } else {
+                        None
+                    };
+                    e.chunk = chunk_of_pos(e.pos.0, e.pos.2);
+                    e.moved = new_y != old_y;
+                    if e.moved {
+                        moved.push(e.id);
+                    }
+                }
                 continue;
             }
             e.age_ticks += 1;
@@ -1796,7 +1849,7 @@ mod tests {
     }
 
     #[test]
-    fn vehicle_specs_come_from_registry_and_are_never_ticked() {
+    fn vehicle_specs_come_from_registry_and_land_boat_stays_put() {
         // 777 无 `boat` 全名：`boat` 别名映射到 oak_boat，矿车独立类型。
         let boat = spec_by_name("boat").unwrap();
         let oak = spec_by_name("minecraft:oak_boat").unwrap();
@@ -1834,7 +1887,7 @@ mod tests {
         let before = mobs.get(2000).unwrap().clone();
         for _ in 0..200 {
             let moved = mobs.tick_with_support(flat_rest);
-            assert!(!moved.contains(&2000), "ticker must not wander a vehicle");
+            assert!(!moved.contains(&2000), "land boat at rest must not move");
         }
         let after = mobs.get(2000).unwrap();
         assert_eq!(after.pos, before.pos);
@@ -1847,6 +1900,190 @@ mod tests {
             .insert_restored(&MobRecord::decode(&rec.encode()).unwrap(), 65.0)
             .unwrap();
         assert!(restored.get(2000).unwrap().is_vehicle());
+    }
+
+    fn boat_type_id() -> i32 {
+        spec_by_name("boat").unwrap().entity_type_id
+    }
+
+    /// P131 测试湖：x/z∈[-3,3] 内石板 y=62（顶 63），其上一格满格水 y=63
+    /// （水面 64.0，吃水目标 63.65）。返回的闭包即湖区 `block_at`。
+    fn lake_block_at() -> impl Fn(i32, i32, i32) -> u16 {
+        let mut m: std::collections::HashMap<(i32, i32, i32), u16> =
+            std::collections::HashMap::new();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                m.insert((x, 62, z), crate::STONE_BLOCK_ID);
+                m.insert((x, 63, z), crate::water_state_id(0));
+            }
+        }
+        move |x, y, z| m.get(&(x, y, z)).copied().unwrap_or(crate::AIR_BLOCK_ID)
+    }
+
+    #[test]
+    fn boat_approaches_draft_depth_with_clamped_steps_never_jumps() {
+        let get = lake_block_at();
+        let target = 64.0 - crate::vehicle::BOAT_DRAFT_OFFSET;
+        // 从下方（船底贴河床 63.0）：首 tick 只上浮一步，末了稳在吃水线。
+        let mut mobs = MobEntities::new();
+        mobs.spawn(3100, boat_type_id(), (0.5, 63.0, 0.5), 63.0, false, None)
+            .unwrap();
+        let mut prev = 63.0;
+        let mut max_delta = 0.0f64;
+        for i in 0..60 {
+            let out = mobs.tick_with_support_targets_and_los(
+                |_, _, _| 63.0,
+                |_| None,
+                &get,
+            );
+            let y = mobs.get(3100).unwrap().pos.1;
+            max_delta = max_delta.max((y - prev).abs());
+            if i == 0 {
+                assert!(
+                    (y - prev - crate::vehicle::BOAT_MAX_STEP_PER_TICK).abs() < 1e-9,
+                    "first tick must step-clamp, not jump to draft: {y}"
+                );
+                assert!(out.moved.contains(&3100), "buoyancy move reported in moved");
+            }
+            prev = y;
+        }
+        let e = mobs.get(3100).unwrap();
+        assert!((e.pos.1 - target).abs() < 1e-9, "settles at draft line: {}", e.pos.1);
+        assert!(
+            max_delta <= crate::vehicle::BOAT_MAX_STEP_PER_TICK + 1e-12,
+            "per-tick step never exceeds clamp: {max_delta}"
+        );
+        // 稳定后不再报 moved。
+        let out =
+            mobs.tick_with_support_targets_and_los(|_, _, _| 63.0, |_| None, &get);
+        assert!(out.moved.is_empty(), "settled boat must not drift");
+
+        // 从上方 3 格落进湖里：同样逐步趋近，不瞬移进水。
+        let mut mobs = MobEntities::new();
+        mobs.spawn(3101, boat_type_id(), (0.5, 66.0, 0.5), 63.0, false, None)
+            .unwrap();
+        let mut prev = 66.0;
+        let mut max_delta = 0.0f64;
+        for _ in 0..200 {
+            mobs.tick_with_support_targets_and_los(|_, _, _| 63.0, |_| None, &get);
+            let y = mobs.get(3101).unwrap().pos.1;
+            max_delta = max_delta.max((y - prev).abs());
+            prev = y;
+        }
+        assert!(
+            (mobs.get(3101).unwrap().pos.1 - target).abs() < 1e-9,
+            "falling boat settles at draft line"
+        );
+        assert!(max_delta <= crate::vehicle::BOAT_MAX_STEP_PER_TICK + 1e-12);
+    }
+
+    #[test]
+    fn empty_boat_floats_up_from_deep_water() {
+        // 空船（纯逻辑层本无乘客登记）深水上浮：石床顶 60，水 60..=63 满格，
+        // 水面 64.0。船底从 60 起单调上行至吃水线（vanilla 空船亦浮）。
+        let mut m: std::collections::HashMap<(i32, i32, i32), u16> =
+            std::collections::HashMap::new();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                m.insert((x, 59, z), crate::STONE_BLOCK_ID);
+                for y in 60..=63 {
+                    m.insert((x, y, z), crate::water_state_id(0));
+                }
+            }
+        }
+        let get = |x: i32, y: i32, z: i32| {
+            m.get(&(x, y, z)).copied().unwrap_or(crate::AIR_BLOCK_ID)
+        };
+        let mut mobs = MobEntities::new();
+        mobs.spawn(3102, boat_type_id(), (0.5, 60.0, 0.5), 60.0, false, None)
+            .unwrap();
+        let mut prev = 60.0;
+        for _ in 0..300 {
+            mobs.tick_with_support_targets_and_los(|_, _, _| 60.0, |_| None, &get);
+            let y = mobs.get(3102).unwrap().pos.1;
+            assert!(y >= prev - 1e-12, "deep empty boat only rises: {prev} -> {y}");
+            prev = y;
+        }
+        assert!(
+            (prev - (64.0 - crate::vehicle::BOAT_DRAFT_OFFSET)).abs() < 1e-9,
+            "empty boat reaches draft line: {prev}"
+        );
+    }
+
+    #[test]
+    fn boat_off_water_lands_on_support_and_stays() {
+        // 无水：向既有 rest_y_for 支撑面（65）逐步落稳并保持 on_ground。
+        let mut mobs = MobEntities::new();
+        mobs.spawn(3103, boat_type_id(), (0.5, 68.0, 0.5), 65.0, false, None)
+            .unwrap();
+        let mut prev = 68.0;
+        let mut max_delta = 0.0f64;
+        for _ in 0..200 {
+            mobs.tick_with_support_targets_and_los(
+                |_, _, _| 65.0,
+                |_| None,
+                |_, _, _| crate::AIR_BLOCK_ID,
+            );
+            let y = mobs.get(3103).unwrap().pos.1;
+            max_delta = max_delta.max((y - prev).abs());
+            prev = y;
+        }
+        let e = mobs.get(3103).unwrap();
+        assert_eq!(e.pos.1, 65.0, "lands exactly on support");
+        assert!(e.on_ground);
+        assert!(max_delta <= crate::vehicle::BOAT_MAX_STEP_PER_TICK + 1e-12);
+        let out = mobs.tick_with_support_targets_and_los(
+            |_, _, _| 65.0,
+            |_| None,
+            |_, _, _| crate::AIR_BLOCK_ID,
+        );
+        assert!(!out.moved.contains(&3103), "landed boat stays put");
+    }
+
+    #[test]
+    fn boat_in_shallow_flowing_water_rests_on_bottom() {
+        // 浅流水（level=7@63，水面 63.125）：吃水目标 62.775 低于河床顶 63，
+        // 船底应搁在河床（63）而不是沉进石块。
+        let mut m: std::collections::HashMap<(i32, i32, i32), u16> =
+            std::collections::HashMap::new();
+        for x in -3..=3 {
+            for z in -3..=3 {
+                m.insert((x, 62, z), crate::STONE_BLOCK_ID);
+                m.insert((x, 63, z), crate::water_state_id(7));
+            }
+        }
+        let get = |x: i32, y: i32, z: i32| {
+            m.get(&(x, y, z)).copied().unwrap_or(crate::AIR_BLOCK_ID)
+        };
+        let mut mobs = MobEntities::new();
+        mobs.spawn(3104, boat_type_id(), (0.5, 63.0, 0.5), 63.0, false, None)
+            .unwrap();
+        for _ in 0..20 {
+            mobs.tick_with_support_targets_and_los(|_, _, _| 63.0, |_| None, &get);
+        }
+        let e = mobs.get(3104).unwrap();
+        assert_eq!(e.pos.1, 63.0, "shallow water: hull rests on riverbed");
+        assert!(e.on_ground);
+    }
+
+    #[test]
+    fn minecart_ignores_buoyancy_by_design_gate() {
+        // P131 门禁 defer：矿车在水里也不动（无轨道建模，不做假物理）。
+        let get = lake_block_at();
+        let cart = spec_by_name("minecart").unwrap().entity_type_id;
+        let mut mobs = MobEntities::new();
+        mobs.spawn(3105, cart, (0.5, 63.0, 0.5), 63.0, false, None)
+            .unwrap();
+        let before = mobs.get(3105).unwrap().clone();
+        for _ in 0..50 {
+            let out =
+                mobs.tick_with_support_targets_and_los(|_, _, _| 63.0, |_| None, &get);
+            assert!(!out.moved.contains(&3105), "minecart never tick-moved this round");
+        }
+        let after = mobs.get(3105).unwrap();
+        assert_eq!(after.pos, before.pos);
+        assert_eq!(after.yaw, before.yaw);
+        assert_eq!(after.age_ticks, before.age_ticks);
     }
 
     fn zombie_id() -> i32 {
