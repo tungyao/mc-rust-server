@@ -29,7 +29,7 @@ pub mod status_route;
 pub mod tab_team;
 mod timer_spec;
 
-pub use broadcast::{ChatLogEntry, GameMode, OnlineEntry, PlayerEntityState, ADMIN_KICK_PACKET_ID, BroadcastHub, QueuedPacket, DEFAULT_CHAT_LOG_CAPACITY, DEFAULT_CHAT_MIN_INTERVAL_MS, announce_join, announce_quit, broadcast_player_chat, broadcast_weather, weather_bodies};
+pub use broadcast::{ChatLogEntry, GameMode, OnlineEntry, PlayerEntityState, ADMIN_KICK_PACKET_ID, BroadcastHub, QueuedPacket, DEFAULT_CHAT_LOG_CAPACITY, DEFAULT_CHAT_MIN_INTERVAL_MS, announce_join, announce_quit, broadcast_player_chat, broadcast_weather, broadcast_weather_levels, broadcast_weather_transition, weather_bodies, weather_bodies_at, weather_level_bodies, weather_transition_bodies};
 pub use chunk_cache::{
     encode_chunk_data_body, encode_chunk_data_body_mutable, ChunkCache, ChunkCacheStats,
     DEFAULT_CHUNK_CACHE_CAPACITY,
@@ -122,9 +122,13 @@ pub async fn serve(listener: TcpListener, tx: Sender<NewConnection>, config: Net
     if let Some(drops) = &config.drops {
         drops.set_trading_enabled(config.with_trading);
     }
-    // P110：天气渐变仅推进服务端展示 state；默认关闭，生产入口显式打开。
+    // P110/P122：天气渐变推进并下发等级步；默认关闭，生产入口显式打开。
     config.world_time.set_weather_ramp(config.weather_ramp);
-    // P54 A6：唯一物理 ticker 同时推进全局时间/天气；天气到期回晴走 0x27 真包
+    // P122：自动昼夜循环（种子分段天气 + 手动让位）与 Join/周期 set_time 同步
+    // 同一总开关注入；默认关闭保持既有包流逐字节不变，生产入口显式打开。
+    config.world_time.set_auto_cycle(config.world_time_cycle);
+    config.world_time.set_time_sync(config.world_time_cycle);
+    // P54 A6：唯一物理 ticker 同时推进全局时间/天气；天气切换走 0x27 真包
     //（P79 broadcast_weather 全服广播，hub 未注入时只记日志）。
     // P18 掉落物理：全服唯一 ticker 在这里启动一次（50ms）。各连接的 play_loop
     // 只做拾取/视距同步，绝不调用 ItemEntities::tick()，否则 N 连接 = N 倍速物理。

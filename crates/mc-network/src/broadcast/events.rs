@@ -28,24 +28,28 @@ pub fn announce_join(hub: &BroadcastHub, conn_id: u64, username: &str) {
 /// - `Rain` → `[BeginRaining(1, 0.0), RainLevel(7, 1.0), ThunderLevel(8, 0.0)]`；
 /// - `Thunder` → `[BeginRaining(1, 0.0), RainLevel(7, 1.0), ThunderLevel(8, 1.0)]`。
 pub fn weather_bodies(weather: mc_world::world_time::Weather) -> Vec<Vec<u8>> {
+    let (rain, thunder) = weather.level_targets();
+    weather_bodies_at(weather, rain, thunder)
+}
+
+/// P122：指定等级的 3 包天气序列（Begin/End 按目标天气，等级按给定值）。
+/// Join 中途加入场景用：目标天气的 Begin/End + 当前（渐变中途）等级，
+/// 后续步进由 ticker 继续同一序列，不跳终态。
+pub fn weather_bodies_at(
+    weather: mc_world::world_time::Weather,
+    rain_level: f32,
+    thunder_level: f32,
+) -> Vec<Vec<u8>> {
     use mc_world::world_time::Weather as W;
-    let events: [mc_protocol::packets::GameEvent; 3] = match weather {
-        W::Clear => [
-            mc_protocol::packets::GameEvent::end_raining(),
-            mc_protocol::packets::GameEvent::rain_level(0.0),
-            mc_protocol::packets::GameEvent::thunder_level(0.0),
-        ],
-        W::Rain => [
-            mc_protocol::packets::GameEvent::begin_raining(),
-            mc_protocol::packets::GameEvent::rain_level(1.0),
-            mc_protocol::packets::GameEvent::thunder_level(0.0),
-        ],
-        W::Thunder => [
-            mc_protocol::packets::GameEvent::begin_raining(),
-            mc_protocol::packets::GameEvent::rain_level(1.0),
-            mc_protocol::packets::GameEvent::thunder_level(1.0),
-        ],
+    let begin = match weather {
+        W::Clear => mc_protocol::packets::GameEvent::end_raining(),
+        W::Rain | W::Thunder => mc_protocol::packets::GameEvent::begin_raining(),
     };
+    let events = [
+        begin,
+        mc_protocol::packets::GameEvent::rain_level(rain_level),
+        mc_protocol::packets::GameEvent::thunder_level(thunder_level),
+    ];
     events.iter().map(|e| {
         let mut body = Vec::new();
         e.encode_body(&mut body);
@@ -53,12 +57,41 @@ pub fn weather_bodies(weather: mc_world::world_time::Weather) -> Vec<Vec<u8>> {
     }).collect()
 }
 
-/// P79：把 `weather` 对应的 3 个 GameEvent 发给全服所有在线连接。
-/// 返回成功排队（3 包全部 `try_send` 成功）的 conn_id 列表（已排序；
-/// 调用方如 `/api/weather` 记 `delivered`，与 `/api/time` 同形）。
-/// 对端已走只跳过（`unicast` 失败返回 false），绝不阻塞判定线程。
-pub fn broadcast_weather(hub: &BroadcastHub, weather: mc_world::world_time::Weather) -> Vec<u64> {
-    let bodies = weather_bodies(weather);
+/// P122：渐变切换首包——只有 Begin/End（reason 1/2），等级随后由
+/// [`broadcast_weather_levels`] 分步下发（共 10 步）。与 P79 三包序的关系：
+/// 渐变期序列演进为 `Begin/End` → 逐级变化的等级包 → 末步即终态等级，
+/// 不再额外补发三包终态（见 `world_time` 模块渐变口径）。
+pub fn weather_transition_bodies(weather: mc_world::world_time::Weather) -> Vec<Vec<u8>> {
+    use mc_world::world_time::Weather as W;
+    let event = match weather {
+        W::Clear => mc_protocol::packets::GameEvent::end_raining(),
+        W::Rain | W::Thunder => mc_protocol::packets::GameEvent::begin_raining(),
+    };
+    let mut body = Vec::new();
+    event.encode_body(&mut body);
+    vec![body]
+}
+
+/// P122：一步等级包（`Some` 一侧才发，顺序雨后雷，与 P79 三包序同位）。
+pub fn weather_level_bodies(rain_level: Option<f32>, thunder_level: Option<f32>) -> Vec<Vec<u8>> {
+    let mut events = Vec::new();
+    if let Some(level) = rain_level {
+        events.push(mc_protocol::packets::GameEvent::rain_level(level));
+    }
+    if let Some(level) = thunder_level {
+        events.push(mc_protocol::packets::GameEvent::thunder_level(level));
+    }
+    events.iter().map(|e| {
+        let mut body = Vec::new();
+        e.encode_body(&mut body);
+        body
+    }).collect()
+}
+
+fn broadcast_game_event_bodies(hub: &BroadcastHub, bodies: &[Vec<u8>]) -> Vec<u64> {
+    if bodies.is_empty() {
+        return Vec::new();
+    }
     let mut delivered: Vec<u64> = hub
         .conn_ids()
         .into_iter()
@@ -70,6 +103,25 @@ pub fn broadcast_weather(hub: &BroadcastHub, weather: mc_world::world_time::Weat
         .collect();
     delivered.sort_unstable();
     delivered
+}
+
+/// P79：把 `weather` 对应的 3 个 GameEvent 发给全服所有在线连接。
+/// 返回成功排队（3 包全部 `try_send` 成功）的 conn_id 列表（已排序；
+/// 调用方如 `/api/weather` 记 `delivered`，与 `/api/time` 同形）。
+/// 对端已走只跳过（`unicast` 失败返回 false），绝不阻塞判定线程。
+pub fn broadcast_weather(hub: &BroadcastHub, weather: mc_world::world_time::Weather) -> Vec<u64> {
+    broadcast_game_event_bodies(hub, &weather_bodies(weather))
+}
+
+/// P122：渐变切换首包全服扇出（仅 Begin/End 1 包），等级步进随后由
+/// [`broadcast_weather_levels`] 承担；返回值同 [`broadcast_weather`]。
+pub fn broadcast_weather_transition(hub: &BroadcastHub, weather: mc_world::world_time::Weather) -> Vec<u64> {
+    broadcast_game_event_bodies(hub, &weather_transition_bodies(weather))
+}
+
+/// P122：一步等级全服扇出（只发 `Some` 侧；双 `None` 不发包、返回空）。
+pub fn broadcast_weather_levels(hub: &BroadcastHub, rain_level: Option<f32>, thunder_level: Option<f32>) -> Vec<u64> {
+    broadcast_game_event_bodies(hub, &weather_level_bodies(rain_level, thunder_level))
 }
 
 /// P97 玩家聊天文本校验（与 Pumpkin `validate_chat_message` 的非安全

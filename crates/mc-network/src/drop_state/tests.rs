@@ -823,3 +823,79 @@
         DropState::broadcast_placed(&hub, &[]);
         assert!(arx.try_recv().is_err());
     }
+
+    /// P122：唯一 ticker 接线（不 sleep）：入夜 tick 全服 set_time、自动段切换
+    /// 只发 Begin 首包、随后 10 步雨量等级（0.1..1.0）且无雷量包/无终态复发。
+    #[test]
+    fn p122_physics_tick_broadcasts_night_time_and_ramp_steps() {
+        use mc_world::world_time::{WorldTimeState, DEFAULT_NIGHT_TICK, WEATHER_RAMP_TICKS};
+        let world = MutableWorld::new(1);
+        let st = DropState::new(std::env::temp_dir(), 1);
+        let hub = Arc::new(crate::BroadcastHub::new());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        hub.register(41, tx, 2, (0.5, 70.0, 0.5));
+        st.set_hub(Arc::clone(&hub));
+
+        let time = Arc::new(WorldTimeState::from_seed(777));
+        time.set_auto_cycle(true);
+        time.set_time_sync(true);
+        time.set_weather_ramp(true);
+        // 不走真实 ticker 等待：直接在状态层推进到距首段切换 15 tick，
+        // 再置于入夜前一 tick，此后只经 physics_tick 本体（唯一 ticker 路径）。
+        let warm = time.weather_segment_remaining() - 15;
+        for _ in 0..warm {
+            time.advance_tick_report();
+        }
+        assert_eq!(time.weather_segment_remaining(), 15);
+        time.set_tick(DEFAULT_NIGHT_TICK - 1);
+        st.set_world_time(Arc::clone(&time));
+
+        let drain = |rx: &crossbeam_channel::Receiver<crate::QueuedPacket>| -> Vec<crate::QueuedPacket> {
+            let mut out = Vec::new();
+            while let Ok(pkt) = rx.try_recv() {
+                out.push(pkt);
+            }
+            out
+        };
+        // 第 1 tick：跨入夜 → 全服 set_time(13000, true)。
+        st.physics_tick(&world);
+        let pkts = drain(&rx);
+        assert_eq!(pkts.len(), 1, "nightfall tick must emit exactly the set_time packet");
+        assert_eq!(pkts[0].id, mc_protocol::packets::PLAY_SET_TIME_ID);
+        assert_eq!(pkts[0].id, 0x73);
+        assert_eq!(i64::from_be_bytes(pkts[0].body[..8].try_into().unwrap()), DEFAULT_NIGHT_TICK);
+        assert_eq!(pkts[0].body[8], 1);
+
+        // 再 14 tick：自动段到期（seed 777 第 1 段为雨）→ 只发 Begin 首包。
+        for _ in 0..14 {
+            st.physics_tick(&world);
+        }
+        let pkts = drain(&rx);
+        assert_eq!(pkts.len(), 1, "auto transition must emit only the Begin packet: {pkts:?}");
+        assert_eq!(pkts[0].id, mc_protocol::packets::PLAY_GAME_EVENT_ID);
+        let (ev, _) = mc_protocol::packets::GameEvent::decode_body(&pkts[0].body).unwrap();
+        assert_eq!(ev.reason, 1, "rain transition starts with BeginRaining");
+        assert_eq!(time.weather(), mc_world::world_time::Weather::Rain);
+
+        // 余下渐变全程：恰 10 步雨量（每 10 tick 一步 0.1），无线包、无复发 Begin。
+        let mut levels = Vec::new();
+        for _ in 0..WEATHER_RAMP_TICKS {
+            st.physics_tick(&world);
+            for pkt in drain(&rx) {
+                assert_eq!(pkt.id, mc_protocol::packets::PLAY_GAME_EVENT_ID, "ramp must emit only level steps, got {pkt:?}");
+                let (ev, _) = mc_protocol::packets::GameEvent::decode_body(&pkt.body).unwrap();
+                assert_eq!(ev.reason, 7, "rain target must step rain level only");
+                levels.push(ev.value);
+            }
+        }
+        assert_eq!(levels.len(), 10, "exactly 10 stepped level packets: {levels:?}");
+        for (i, value) in levels.iter().enumerate() {
+            assert!((value - (i as f32 + 1.0) * 0.1).abs() < 1e-4, "step {i} = {value}");
+        }
+        assert_eq!(*levels.last().unwrap(), 1.0);
+        // 终态后静默：再推 30 tick 无包（无重复终态）。
+        for _ in 0..30 {
+            st.physics_tick(&world);
+        }
+        assert!(drain(&rx).is_empty(), "settled weather must not re-emit final packets");
+    }

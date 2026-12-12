@@ -111,26 +111,48 @@ impl DropState {
     /// 避免连接侧看到「已解除静息但还没下落」的中间态。
     pub(super) fn physics_tick(&self, world: &MutableWorld) {
         // P54 A6：时间/天气随**本唯一 ticker**推进（每连接不重复）。
-        // P79：天气到期回晴是真实状态切换，给全服补 0x27（End + 双 level 0）；
+        // P79：天气切换是真实状态变化，给全服补 0x27；P122：报告驱动——
+        // 切换时渐变开只发 Begin/End 首包（等级由后续步进承担），渐变关仍是
+        // P79 三包 snap；等级步只发变化侧；周期/相位点全服直发 set_time。
         // hub 未注入（旧单测入口）时只记日志，不断言、不发包。
         let time = self.world_time();
-        let weather_changed = time.advance_tick();
-        if weather_changed {
-            if let Some(hub) = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-                let delivered = crate::broadcast::broadcast_weather(
-                    &hub,
-                    mc_world::world_time::Weather::Clear,
-                );
-                debug!("world weather expired → clear (0x27 broadcast delivered={delivered:?})");
-            } else {
-                debug!("world weather expired → clear (no hub; server state only)");
+        let report = time.advance_tick_report();
+        let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(hub) = &hub {
+            if let Some(new_weather) = report.weather_changed {
+                let delivered = if time.weather_ramp_enabled() {
+                    crate::broadcast::broadcast_weather_transition(hub, new_weather)
+                } else {
+                    crate::broadcast::broadcast_weather(hub, new_weather)
+                };
+                debug!("world weather changed → {new_weather:?} (0x27 broadcast delivered={delivered:?})");
             }
+            if time.weather_ramp_enabled() {
+                if let Some(step) = report.level_step {
+                    let rain = step.rain_changed.then_some(step.rain);
+                    let thunder = step.thunder_changed.then_some(step.thunder);
+                    crate::broadcast::broadcast_weather_levels(hub, rain, thunder);
+                }
+            }
+            if time.time_sync_enabled() && report.time_sync_due {
+                let mut body = Vec::new();
+                mc_protocol::packets::encode_set_time_body(time.tick(), true, &mut body);
+                for conn_id in hub.conn_ids() {
+                    hub.unicast(conn_id, mc_protocol::packets::PLAY_SET_TIME_ID, body.clone());
+                }
+            }
+        } else if report.weather_changed.is_some() {
+            debug!("world weather changed → {:?} (no hub; server state only)", report.weather_changed);
         }
         let now_tick = self.tick_count.load(Ordering::Relaxed) + 1;
         if now_tick % 200 == 0 {
             if let Some(store) = &self.store {
                 let (tick, weather) = time.snapshot();
-                if let Err(e) = store.set_world_time(tick).and_then(|_| store.set_weather(weather)) {
+                let cycle = time.cycle_snapshot();
+                if let Err(e) = store.set_world_time(tick)
+                    .and_then(|_| store.set_weather(weather))
+                    .and_then(|_| store.set_world_cycle(&cycle))
+                {
                     debug!("world time persist failed ({e})");
                 }
             }

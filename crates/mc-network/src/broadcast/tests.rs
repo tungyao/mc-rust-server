@@ -332,6 +332,53 @@ fn broadcast_weather_reaches_everyone_regardless_of_distance() {
         assert_eq!(ev.reason, 2, "clear starts with EndRaining");
     }
 }
+/// P122：渐变包序——切换只有 Begin/End 首包，等级步只发变化侧，
+/// 指定等级三包（Join 中途补发）Begin/End + 当前等级逐字节可解。
+#[test]
+fn weather_ramp_transition_and_level_bodies_are_stepped() {
+    use mc_world::world_time::Weather as W;
+    let decode = |body: &[u8]| mc_protocol::packets::GameEvent::decode_body(body).unwrap().0;
+    // 首包：晴 End(2)、雨/雷 Begin(1)，各 1 包。
+    assert_eq!(super::weather_transition_bodies(W::Clear).len(), 1);
+    assert_eq!(decode(&super::weather_transition_bodies(W::Clear)[0]).reason, 2);
+    assert_eq!(decode(&super::weather_transition_bodies(W::Thunder)[0]).reason, 1);
+    // 等级步：双侧 / 单侧（雨恒定时只发雷量）/ 空（不发）。
+    let both = super::weather_level_bodies(Some(0.5), Some(0.5));
+    assert_eq!(both.len(), 2);
+    assert_eq!(decode(&both[0]).reason, 7);
+    assert_eq!(decode(&both[0]).value, 0.5);
+    assert_eq!(decode(&both[1]).reason, 8);
+    let thunder_only = super::weather_level_bodies(None, Some(0.25));
+    assert_eq!(thunder_only.len(), 1);
+    assert_eq!(decode(&thunder_only[0]).reason, 8);
+    assert_eq!(decode(&thunder_only[0]).value, 0.25);
+    assert!(super::weather_level_bodies(None, None).is_empty());
+    // 指定等级三包与二值 snap 同形（Join 补发中途等级用）。
+    let at = super::weather_bodies_at(W::Rain, 0.4, 0.0);
+    assert_eq!(at.len(), 3);
+    assert_eq!(decode(&at[0]).reason, 1);
+    assert_eq!(decode(&at[1]).value, 0.4);
+    assert_eq!(decode(&at[2]).value, 0.0);
+    assert_eq!(super::weather_bodies_at(W::Thunder, 1.0, 1.0), super::weather_bodies(W::Thunder));
+
+    // 扇出：首包 1 个/人，等级步只发单侧 1 个/人，双 None 全员不收。
+    let (hub, arx, brx) = hub_with((0.0, 64.0, 0.0), (1.0, 64.0, 0.0));
+    assert_eq!(super::broadcast_weather_transition(&hub, W::Rain), vec![1, 2]);
+    for rx in [&arx, &brx] {
+        let pkt = rx.try_recv().unwrap();
+        assert_eq!(decode(&pkt.body).reason, 1);
+        assert!(rx.try_recv().is_err(), "transition is exactly one packet");
+    }
+    assert_eq!(super::broadcast_weather_levels(&hub, None, Some(0.5)), vec![1, 2]);
+    for rx in [&arx, &brx] {
+        let pkt = rx.try_recv().unwrap();
+        assert_eq!(decode(&pkt.body).reason, 8);
+        assert!(rx.try_recv().is_err());
+    }
+    assert!(super::broadcast_weather_levels(&hub, None, None).is_empty());
+    assert!(arx.try_recv().is_err(), "empty step must not fan out");
+}
+
 /// P78：`broadcast_all` 全服扇出（不按视距过滤；`except` 本人不收）。
 #[test]
 fn broadcast_all_reaches_everyone_except_sender_regardless_of_distance() {

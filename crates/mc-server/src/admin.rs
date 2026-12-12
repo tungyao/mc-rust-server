@@ -595,9 +595,15 @@ fn handle_world(state: &AdminState) -> AdminResponse {
             "world_time": world_tick,
             "weather": mc_world::world_time::Weather::from_code(weather_code).as_str(),
             "weather_until": ex.world_time.weather_until(),
-            // P110：渐变等级仅供后台展示；0x27 发包仍二值 snap。
+            // P110/P122：渐变等级供后台展示；天气渐变开时 0x27 等级同步分步下发。
             "rain_level": ex.world_time.weather_levels().0,
             "thunder_level": ex.world_time.weather_levels().1,
+            // P122：自动昼夜循环/时间同步开关与让位剩余（只读展示）。
+            "world_time_cycle": ex.world_time.auto_cycle_enabled(),
+            "time_sync": ex.world_time.time_sync_enabled(),
+            "weather_ramp": ex.world_time.weather_ramp_enabled(),
+            "manual_weather_remaining": ex.world_time.manual_weather_remaining(),
+            "auto_elapsed": ex.world_time.auto_elapsed(),
             "craft_session_persist": ex.craft_persist,
         }),
     )
@@ -1128,7 +1134,11 @@ fn handle_time_get() -> AdminResponse {
         "ok": true, "tick": tick, "day_time": tick % 24_000,
         "is_day": (0..13_000).contains(&(tick % 24_000)),
         "ticks_per_day": mc_world::world_time::TICKS_PER_DAY,
-        "note": "set_time 0x73 (Long+Bool) is verified; Join does NOT send time (packet stream frozen)",
+        // P122：时间同步开时 Join 直补当前 tick 且 ticker 周期/入夜/跨日同步；
+        // 库缺省关时仍零时间包（旧包流）。POST /api/time 手动跳时立即全服直发。
+        "time_sync": time.time_sync_enabled(),
+        "auto_cycle": time.auto_cycle_enabled(),
+        "note": "set_time 0x73 (Long+Bool); P122: Join resends current tick and unique ticker resyncs when time_sync is on",
     }))
 }
 
@@ -1147,7 +1157,10 @@ fn handle_time_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     let time = extras().world_time;
     time.set_tick(tick);
     if let Some(store) = extras().store.as_deref() {
-        if let Err(e) = store.set_world_time(tick) {
+        // P122：相位与自动循环位置同点落盘（手动跳时不改段剩余/elapsed，
+        // 循环键组原样保持，仅 tick 键更新）。
+        let cycle = time.cycle_snapshot();
+        if let Err(e) = store.set_world_time(tick).and_then(|_| store.set_world_cycle(&cycle)) {
             return AdminResponse::err(500, format!("time persist failed: {e}"));
         }
     }
@@ -1176,10 +1189,14 @@ fn handle_weather_get() -> AdminResponse {
         "weather": ex.world_time.weather().as_str(),
         "weather_until": ex.world_time.weather_until(),
         "weather_broadcast": true,
-        // P110：渐变值仅服务端 state/后台展示；0x27 仍按 P79 二值 snap 下发。
+        // P110/P122：等级即线上渐变值；渐变开时 0x27 等级由 ticker 分步下发，
+        // 关时仍按 P79 二值 snap（等级字段仅展示）。
         "rain_level": rain_level,
         "thunder_level": thunder_level,
-        "note": "GameEvent 0x27 real packets (reason 1/2/7/8, u8+f32 BE); POST /api/weather sets state + broadcasts to all online conns; P110 ramp is display-only",
+        "weather_ramp": ex.world_time.weather_ramp_enabled(),
+        "auto_cycle": ex.world_time.auto_cycle_enabled(),
+        "manual_weather_remaining": ex.world_time.manual_weather_remaining(),
+        "note": "GameEvent 0x27 real packets (reason 1/2/7/8, u8+f32 BE); POST /api/weather sets state + broadcasts to all online conns; P122 ramp steps levels when weather_ramp is on (snap when off)",
     }))
 }
 
@@ -1187,6 +1204,9 @@ fn handle_weather_get() -> AdminResponse {
 /// 坏 json / 未知天气串 / duration 越界一律 400），落盘后真发包。
 /// 不做 P78 式 1000ms 节流（与 `/api/time` 同口径：管理员状态端点幂等，
 /// 抖动只会重复下发同一终态，不刷屏；聊天才需防刷节流门）。
+/// P122：自动循环开时手动天气只让位（无 duration 让位
+/// `MANUAL_WEATHER_HOLD_TICKS`，到期回被冻结的自动段），响应带
+/// `manual_weather_remaining`；关时仍为旧永久/到期回晴口径。
 fn handle_weather_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     let req: WeatherReq = match serde_json::from_slice(body) {
         Ok(r) => r,
@@ -1204,13 +1224,20 @@ fn handle_weather_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     let ex = extras();
     ex.world_time.set_weather(weather, req.duration_ticks);
     if let Some(store) = ex.store.as_deref() {
-        if let Err(e) = store.set_weather(weather.code()) {
+        // P122：天气与自动循环位置（手动让位剩余）同点落盘，重启相位连续。
+        let cycle = ex.world_time.cycle_snapshot();
+        if let Err(e) = store.set_weather(weather.code()).and_then(|_| store.set_world_cycle(&cycle)) {
             return AdminResponse::err(500, format!("weather persist failed: {e}"));
         }
     }
-    // 真发包：全服在线连接各收 3 个 GameEvent（reason 序列见 broadcast_weather）；
+    // 真发包：渐变关时全服各收 P79 三包 snap；渐变开时只收 Begin/End 首包，
+    // 等级由唯一 ticker 分步下发（见 broadcast_weather_transition）。
     // `delivered` 与 `/api/time` 同形（成功排队的 conn_id）。
-    let delivered = mc_network::broadcast_weather(&state.hub, weather);
+    let delivered = if ex.world_time.weather_ramp_enabled() {
+        mc_network::broadcast_weather_transition(&state.hub, weather)
+    } else {
+        mc_network::broadcast_weather(&state.hub, weather)
+    };
     let (rain_level, thunder_level) = ex.world_time.weather_levels();
     AdminResponse::json(200, serde_json::json!({
         "ok": true, "weather": weather.as_str(),
@@ -1218,7 +1245,12 @@ fn handle_weather_post(state: &AdminState, body: &[u8]) -> AdminResponse {
         "rain_level": rain_level,
         "thunder_level": thunder_level,
         "delivered": delivered,
-        "note": "P79: state + meta persisted, GameEvent 0x27 broadcast to all online conns",
+        // P122：手动让位剩余（自动开且无 duration 时 = MANUAL_WEATHER_HOLD_TICKS，
+        // 到期回到被冻结的自动段；自动关恒 0 且为旧永久/到期回晴口径）。
+        "manual_weather_remaining": ex.world_time.manual_weather_remaining(),
+        "auto_cycle": ex.world_time.auto_cycle_enabled(),
+        "weather_ramp": ex.world_time.weather_ramp_enabled(),
+        "note": "P79/P122: state + meta persisted, GameEvent 0x27 broadcast to all online conns (begin-only + stepped levels when ramp on, three-packet snap when off)",
     }))
 }
 
@@ -1592,7 +1624,8 @@ mod tests {
             let v = body_json(&r)[key].as_f64().expect("ramp level must be a number");
             assert!((0.0..=1.0).contains(&v), "{key} out of range: {v}");
         }
-        assert!(body_json(&r)["note"].as_str().unwrap().contains("display-only"));
+        // P122：note 改述渐变分步下发口径（旧“display-only”仅指渐变关时的等级展示）。
+        assert!(body_json(&r)["note"].as_str().unwrap().contains("ramp steps levels"));
         // 空服 POST 形状不变（delivered 为空数组，不 500）。
         let empty = test_state();
         let r = route(&post("/api/weather", r#"{"weather":"clear"}"#), &empty);

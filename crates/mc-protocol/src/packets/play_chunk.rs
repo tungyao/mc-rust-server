@@ -751,7 +751,8 @@ pub fn encode_game_event_level_chunks_load_start(out: &mut Vec<u8>) {
 ///   1 BeginRaining / 2 EndRaining / … / 7 RainLevelChange / 8 ThunderLevelChange /
 ///   … / 13 StartWaitingChunks＝既有 `LEVEL_CHUNKS_LOAD_START` 同值）；
 /// - 天气语义：1 开始下雨（value 0）、2 停雨（value 0）、7 雨量（0.0–1.0）、
-///   8 雷量（0.0–1.0）。本服 level 只取二值（晴 0.0 / 雨·雷 1.0），不做渐变。
+///   8 雷量（0.0–1.0）。二值 snap 取晴 0.0 / 雨·雷 1.0；P122 渐变开时等级
+///   由 ticker 分步下发 0.1..1.0（线格式不变，见 `mc-world::world_time`）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GameEvent {
     pub reason: u8,
