@@ -60,6 +60,12 @@ pub fn enchant_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
     format!("enchant|{owner}|{},{},{}", pos.0, pos.1, pos.2)
 }
 
+/// P127：铁砧会话快照键（与 enchant 同口径：`<kind>|<owner>|pos`；
+/// 值编码见 mc-network `session_persist::encode_anvil`，双槽带组件）。
+pub fn anvil_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
+    format!("anvil|{owner}|{},{},{}", pos.0, pos.1, pos.2)
+}
+
 /// P70：酿造台快照键。
 pub fn brew_session_key(owner: &str, pos: (i32, i32, i32)) -> String {
     format!("brew|{owner}|{},{},{}", pos.0, pos.1, pos.2)

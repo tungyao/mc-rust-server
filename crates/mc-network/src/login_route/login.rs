@@ -129,6 +129,8 @@ pub struct PlayOptions {
     pub with_creative_slot: bool,
     /// P106 附魔台（窗口 13/menu=13）开关：默认关闭，生产入口显式打开。
     pub enchant_table: bool,
+    /// P127 铁砧（窗口 10/menu=8）开关：默认关闭，生产入口显式打开。
+    pub anvil_repair: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -160,6 +162,7 @@ impl PlayOptions {
             chest_container: false,
             with_creative_slot: false,
             enchant_table: false,
+            anvil_repair: false,
             player_info: false,
             tab_list: false,
             player_team: false,

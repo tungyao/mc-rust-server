@@ -168,6 +168,10 @@ pub struct NetConfig {
     /// P106 附魔台（窗口 13/menu=13）开关：库默认关保持旧 e2e 包流，
     /// 生产入口显式开；关闭时不发 0x3c/0x12，窗口 13 的 click 原样忽略。
     pub enchant_table: bool,
+    /// P127 铁砧（窗口 10/menu=8）开关：库默认关保持旧 e2e 包流，
+    /// 生产入口显式开；关闭时不发 0x3c/0x12，窗口 10 的 click 与
+    /// container_close 原样忽略（右键铁砧回退只 Ack 的现状路径）。
+    pub anvil_repair: bool,
     // P55 B6：工作台 GUI 写死常开（基本功能）。菜单恒为 12
     //（`CRAFTING_MENU_TYPE_ID`，真机已校准标题为无名 tag）。
 }
@@ -230,6 +234,7 @@ impl Default for NetConfig {
             chest_container: false,
             with_creative_slot: false,
             enchant_table: false,
+            anvil_repair: false,
         }
     }
 }
@@ -297,6 +302,7 @@ impl NetConfig {
             chest_container: false,
             with_creative_slot: false,
             enchant_table: false,
+            anvil_repair: false,
         }
     }
 
@@ -626,6 +632,14 @@ impl NetConfig {
         self.enchant_table = enabled;
         self
     }
+
+    /// P127：开启铁砧（右键方块发 0x3c + 0x12，C2S 点击窗口 10 走会话；
+    /// 合并/材料修理 + XP 成本）。默认关闭以保持既有包流；生产入口显式打开，
+    /// 回退即关此开关（铁砧会话快照保留但不再开窗，物品不丢）。
+    pub fn with_anvil_repair(mut self, enabled: bool) -> Self {
+        self.anvil_repair = enabled;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -666,6 +680,11 @@ mod tests {
         assert!(
             NetConfig::default().with_enchant_table(true).enchant_table,
             "P106 enchant table passthrough"
+        );
+        assert!(!cfg.anvil_repair, "P127 anvil repair must be opt-in to preserve legacy packet streams");
+        assert!(
+            NetConfig::default().with_anvil_repair(true).anvil_repair,
+            "P127 anvil repair passthrough"
         );
         assert_eq!(cfg.max_players, 42);
         assert!(

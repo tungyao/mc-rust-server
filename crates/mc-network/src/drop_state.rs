@@ -51,8 +51,8 @@ pub use lingering::{
 };
 pub use mob::MobSyncedState;
 pub use sessions::{
-    BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState, EnchantSession,
-    FurnaceSession, PendingDrink, SmithSession, StoneSession,
+    AnvilSession, BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState,
+    EnchantSession, FurnaceSession, PendingDrink, SmithSession, StoneSession,
 };
 pub use state::{
     DropState, DEFAULT_HUNGER_TICKS, DEFAULT_STARVATION_TICKS, DROP_TICK_MS, FIRST_DROP_ENTITY_ID,
