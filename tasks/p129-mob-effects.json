@@ -1,0 +1,13 @@
+{
+  "id": "p129-mob-effects",
+  "title": "p129 生物效果状态:mob池接药水效果(喷溅/滞留云/后台施加+同步+周期tick,P114/P123残留)",
+  "status": "todo",
+  "owner": "subagent-p129",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p129-mob-effects",
+  "created": "2026-12-12T08:42:23+00:00",
+  "updated": "2026-12-12T08:42:23+00:00",
+  "detail": "",
+  "files": []
+}

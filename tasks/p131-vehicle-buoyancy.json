@@ -1,0 +1,13 @@
+{
+  "id": "p131-vehicle-buoyancy",
+  "title": "p131 载具浮力:船随水面浮沉(矿车轨道视可行性,P107残留)",
+  "status": "todo",
+  "owner": "subagent-p131",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p131-vehicle-buoyancy",
+  "created": "2026-12-12T08:42:23+00:00",
+  "updated": "2026-12-12T08:42:23+00:00",
+  "detail": "",
+  "files": []
+}

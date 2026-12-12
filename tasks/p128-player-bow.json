@@ -1,0 +1,13 @@
+{
+  "id": "p128-player-bow",
+  "title": "p128 玩家持弓:拉弓蓄力+松开射箭(复用P125箭池,RELEASE_USE_ITEM序号已确认)",
+  "status": "todo",
+  "owner": "subagent-p128",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p128-player-bow",
+  "created": "2026-12-12T08:42:23+00:00",
+  "updated": "2026-12-12T08:42:23+00:00",
+  "detail": "",
+  "files": []
+}

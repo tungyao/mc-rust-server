@@ -1,0 +1,13 @@
+{
+  "id": "p130-villager-reputation",
+  "title": "p130 村民声望:per-player声望落盘+special_price折价(P108/P121残留,无AI/职业)",
+  "status": "todo",
+  "owner": "subagent-p130",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p130-villager-reputation",
+  "created": "2026-12-12T08:42:23+00:00",
+  "updated": "2026-12-12T08:42:23+00:00",
+  "detail": "",
+  "files": []
+}
