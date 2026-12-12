@@ -4,7 +4,8 @@
 //! - `POST /api/mob-spawn` `{type, category?, near?, baby?, custom_name?}`：只入队
 //!   （`DropState::enqueue_mob_command`），落子由全服 ticker / 连接侧 mob tick
 //!   drain 执行并经差集同步发包——admin 线程绝不直写 socket、也不直接落子池。
-//!   P109：`category:"hostile"` 才能生成敌对（僵尸/骷髅/蜘蛛）；不传 category
+//!   P109：`category:"hostile"` 才能生成敌对（僵尸/骷髅/蜘蛛）；P120 加苦力怕
+//!   （同走 `hostile_spec_by_name`，进池后由敌对 AI 点火引爆）；不传 category
 //!   仍按 P102 被动语义（传 `"type":"zombie"` 不指定类别依旧 400）。
 //!   P116：`category:"villager"` 生成村民（`mc_world::villager_spec()` 的
 //!   类别是独立的 `Villager`，此前面板生成不了村民、交易列表只能列池里已有的）；
@@ -75,17 +76,21 @@ pub(crate) fn handle_mob_spawn_post(state: &AdminState, body: &[u8]) -> AdminRes
         .filter(|s| !s.is_empty())
         .unwrap_or("passive")
         .to_ascii_lowercase();
-    let spec = match category.as_str() {
-        "passive" => mc_world::spec_by_name(name)
-            .filter(|s| s.category == mc_world::MobCategory::Passive),
-        "hostile" => mc_world::hostile_spec_by_name(name),
-        // P116：村民类别独立（`villager_spec().category == Villager`），同被动口径按名查规格再验类别。
-        "villager" => mc_world::spec_by_name(name)
-            .filter(|s| s.category == mc_world::MobCategory::Villager),
-        _ => None,
-    };
+    let spec =
+        match category.as_str() {
+            "passive" => mc_world::spec_by_name(name)
+                .filter(|s| s.category == mc_world::MobCategory::Passive),
+            "hostile" => mc_world::hostile_spec_by_name(name),
+            // P116：村民类别独立（`villager_spec().category == Villager`），同被动口径按名查规格再验类别。
+            "villager" => mc_world::spec_by_name(name)
+                .filter(|s| s.category == mc_world::MobCategory::Villager),
+            _ => None,
+        };
     let Some(spec) = spec else {
-        return AdminResponse::err(400, format!("unsupported mob type: {name} (category={category})"));
+        return AdminResponse::err(
+            400,
+            format!("unsupported mob type: {name} (category={category})"),
+        );
     };
     // 锚点：near 在线玩家脚边（+2 格东），缺省出生点脚边（同一偏移口径）。
     let anchor = match req.near.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -417,6 +422,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(st.drops.save_dir());
     }
 
+    /// P120：苦力怕走 `category:"hostile"` 同一入口进池（type id 查生成表=32，
+    /// 类别 hostile；不带 category 仍按被动语义 400）。
+    #[test]
+    fn creeper_hostile_category_spawn() {
+        let st = test_state(true);
+        assert_eq!(
+            route(&post("/api/mob-spawn", r#"{"type":"creeper"}"#), &st).status,
+            400,
+            "creeper without category keeps passive semantics"
+        );
+        let r = route(
+            &post(
+                "/api/mob-spawn",
+                r#"{"type":"creeper","category":"hostile"}"#,
+            ),
+            &st,
+        );
+        assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+        let v = body_json(&r);
+        assert_eq!(v["category"], "hostile");
+        assert_eq!(v["type"], "creeper");
+        assert_eq!(
+            v["entity_type_id"],
+            mc_registry::entity_id("minecraft:creeper").unwrap()
+        );
+        let (spawned, _) = st.drops.drain_mob_commands(&st.mutable);
+        assert_eq!(spawned.len(), 1);
+        let mob = st.drops.mob_get(spawned[0]).expect("creeper in pool");
+        assert_eq!(mob.category(), Some(mc_world::MobCategory::Hostile));
+        assert!(mob.is_creeper());
+        let _ = std::fs::remove_dir_all(st.drops.save_dir());
+    }
+
     /// P116：`category:"villager"` 与 passive/hostile 同一请求形状；进池后
     /// `/api/mobs` 列为 villager、`/api/trades` 可见、`/api/trade-open` 可开窗。
     /// 不带 category 的 villager 请求仍走被动语义（400），类别配错类型/未知类别也 400。
@@ -430,12 +468,23 @@ mod tests {
             "old no-category request keeps passive semantics"
         );
         assert_eq!(
-            route(&post("/api/mob-spawn", r#"{"type":"pig","category":"villager"}"#), &st).status,
+            route(
+                &post("/api/mob-spawn", r#"{"type":"pig","category":"villager"}"#),
+                &st
+            )
+            .status,
             400,
             "villager category must reject non-villager types"
         );
         assert_eq!(
-            route(&post("/api/mob-spawn", r#"{"type":"villager","category":"weird"}"#), &st).status,
+            route(
+                &post(
+                    "/api/mob-spawn",
+                    r#"{"type":"villager","category":"weird"}"#
+                ),
+                &st
+            )
+            .status,
             400
         );
         let r = route(
@@ -449,10 +498,7 @@ mod tests {
         let v = body_json(&r);
         assert_eq!(v["category"], "villager");
         assert_eq!(v["type"], "villager");
-        assert_eq!(
-            v["entity_type_id"],
-            mc_world::villager_entity_type_id()
-        );
+        assert_eq!(v["entity_type_id"], mc_world::villager_entity_type_id());
         assert_eq!(st.drops.mob_pending_len(), 1);
         let (spawned, _) = st.drops.drain_mob_commands(&st.mutable);
         assert_eq!(spawned.len(), 1);

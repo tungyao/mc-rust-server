@@ -263,7 +263,7 @@ impl DropState {
             if self.hostile_combat_enabled() {
                 // P109：同一 50ms 拍、同一支撑闭包；仇恨目标/攻击意图由 hostile 模块
                 // 从 hub 玩家快照派生，权威扣血与真包也在 ticker 内完成（无 socket）。
-                self.tick_hostile_combat(&rest_for);
+                self.tick_hostile_combat(world, &rest_for);
             } else {
                 // P102 原路径：关开关时逐字节不变（敌对规格也只按被动 hash 游走）。
                 let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());

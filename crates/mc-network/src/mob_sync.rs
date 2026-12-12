@@ -40,7 +40,10 @@ fn data_body(mob: &MobEntity) -> Vec<u8> {
     let mut body = Vec::new();
     packets::MobEntityData {
         entity_id: mob.id,
-        flags: 0,
+        // P120：苦力怕点火闪烁代偿——用既有 flags 字段 bit0（on-fire，见
+        // play_mob 文件头双源字段表）随引信相位闪烁；真 swell 元数据索引
+        // 未双源确认不发明新布局（残留）。其余生物恒 0，旧包流不变。
+        flags: if mob.fuse_flash_on() { 1 } else { 0 },
         custom_name: mob.custom_name.clone(),
         no_gravity: false,
         health: mob.hp,
@@ -264,10 +267,28 @@ fn broadcast_mob_hurt(opts: &PlayOptions, mob: &MobEntity, eye: (f64, f64, f64))
     )
     .encode_body(&mut damage);
     // 攻击者本人 + 视距内其它连接（hub.broadcast 排除 except，故补一次 unicast）。
-    hub.unicast(opts.conn_id, packets::PLAY_HURT_ANIMATION_S2C_ID, hurt.clone());
-    hub.unicast(opts.conn_id, packets::PLAY_DAMAGE_EVENT_S2C_ID, damage.clone());
-    hub.broadcast(opts.conn_id, chunk, packets::PLAY_HURT_ANIMATION_S2C_ID, &hurt);
-    hub.broadcast(opts.conn_id, chunk, packets::PLAY_DAMAGE_EVENT_S2C_ID, &damage);
+    hub.unicast(
+        opts.conn_id,
+        packets::PLAY_HURT_ANIMATION_S2C_ID,
+        hurt.clone(),
+    );
+    hub.unicast(
+        opts.conn_id,
+        packets::PLAY_DAMAGE_EVENT_S2C_ID,
+        damage.clone(),
+    );
+    hub.broadcast(
+        opts.conn_id,
+        chunk,
+        packets::PLAY_HURT_ANIMATION_S2C_ID,
+        &hurt,
+    );
+    hub.broadcast(
+        opts.conn_id,
+        chunk,
+        packets::PLAY_DAMAGE_EVENT_S2C_ID,
+        &damage,
+    );
 }
 
 pub(crate) async fn handle_mob_attack<S: AsyncRead + AsyncWrite + Unpin>(
@@ -411,6 +432,23 @@ mod tests {
     }
 
     #[test]
+    fn fusing_creeper_data_body_sets_flash_flag() {
+        let mut mob = {
+            let mut mobs = mc_world::MobEntities::new();
+            let creeper = mc_world::spec_by_name("creeper").unwrap().entity_type_id;
+            mobs.spawn(1000, creeper, (1.5, 65.0, 2.5), 65.0, false, None)
+                .unwrap();
+            mobs.get(1000).unwrap().clone()
+        };
+        let (data, _) = packets::MobEntityData::decode_body(&data_body(&mob)).unwrap();
+        assert_eq!(data.flags, 0, "unfused creeper keeps P102 zero flags");
+        mob.creeper_fuse_ticks = mc_world::CREEPER_FUSE_TICKS; // 相位 on
+        assert!(mob.fuse_flash_on());
+        let (data, _) = packets::MobEntityData::decode_body(&data_body(&mob)).unwrap();
+        assert_eq!(data.flags, 1, "fuse flash phase uses existing flags bit0");
+    }
+
+    #[test]
     fn synced_state_compares_place_and_data_separately() {
         let mut mobs = mc_world::MobEntities::new();
         let pig = mc_world::spec_by_name("pig").unwrap().entity_type_id;
@@ -428,5 +466,13 @@ mod tests {
         hurt.hp = 8.0;
         assert!(a.same_place(&hurt));
         assert!(!a.same_data(&hurt));
+        // P120：引信闪烁相位翻转也算元数据变化（触发 0x65 补发）。
+        let mut flash = a.clone();
+        flash.fuse_flash = true;
+        assert!(a.same_place(&flash));
+        assert!(
+            !a.same_data(&flash),
+            "fuse flash phase must resend metadata"
+        );
     }
 }

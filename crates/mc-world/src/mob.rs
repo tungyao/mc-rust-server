@@ -2,7 +2,9 @@
 //!
 //! 阶段边界：P102 被动生物（猪/牛/羊/鸡）的生成/确定性游走/伤害结算/掉落表；
 //! P109 在同一池上加敌对生物（僵尸/骷髅/蜘蛛）规格、确定性仇恨追击、接触攻击
-//! 冷却与击退速度分量（见 [`MobEntities::tick_with_support_and_targets`]）。
+//! 冷却与击退速度分量（见 [`MobEntities::tick_with_support_and_targets`]）；
+//! P120 加苦力怕规格/引信引爆纯逻辑（[`CreeperExplosion`]）与全敌对共用的
+//! 直线视线遮挡（[`has_line_of_sight`]，仇恨/攻击前置门）。
 //! 驯服/繁殖/骑乘/交易接口仍只留门（[`MobSpec::category`]、`get_mut`/`teleport`/
 //! `set_custom_name`），不在本模块实现（p107 载具 / p108 交易在此之上扩展）。
 //!
@@ -53,6 +55,30 @@ pub const KNOCKBACK_DAMPING: f64 = 0.5;
 /// 击退分量低于该阈值即归零（避免浮点尾数长期残留）。
 pub const KNOCKBACK_EPS: f64 = 1e-4;
 
+// --- P120 苦力怕 / LOS 口径（具名常量，理想化简化，待双源校准） ---
+/// 苦力怕点火触发水平距离（格，脚点到脚点）：仇恨目标进入此距离开始引信。
+/// 任务口径「接近到阈值内开始点火」；确切 vanilla 阈值未双源确认，待校准。
+pub const CREEPER_FUSE_RANGE: f64 = 3.0;
+/// 苦力怕引线时长（tick）：50ms/拍 × 30 = 1.5s（任务口径「约 1.5s 引线」）。
+pub const CREEPER_FUSE_TICKS: u16 = 30;
+/// 苦力怕爆炸包 `Explode 0x24` 的半径/强度（传给 P110 工厂的 radius）。
+/// 与弹坑球半径同值（见 [`CREEPER_CRATER_RADIUS`]）。简化常量待校准。
+pub const CREEPER_EXPLODE_RADIUS: f32 = 3.0;
+/// 弹坑球半径（格，方块中心到爆心距离 ≤ 此值才破坏）：与爆炸包半径同口径，
+/// 走服务端权威方块编辑路径落盘（见网络层爆炸结算）。简化常量待校准。
+pub const CREEPER_CRATER_RADIUS: f64 = 3.0;
+/// 爆炸伤害半径（格，3D 脚点距离）：半径外零伤害，半径内线性衰减到零。
+/// 取弹坑半径的 2 倍（简化口径，待校准）。
+pub const CREEPER_DAMAGE_RADIUS: f64 = 6.0;
+/// 爆炸最大伤害（距爆心 0 格，HP）：`damage = MAX * (1 - d/RADIUS)`。简化常量待校准。
+pub const CREEPER_MAX_DAMAGE: f32 = 24.0;
+/// 玩家眼位相对脚点高度（格）：与 `MutableWorld::EYE_HEIGHT`（站立 1.62）同口径。
+pub const PLAYER_EYE_HEIGHT: f64 = crate::mutable::EYE_HEIGHT;
+/// LOS 完全不透明阈值：`data/777/full/blocks.json` 每 blockstate 的 `opacity`
+/// 等于此值（15）才阻挡视线；0/1（空气/玻璃/水/树叶）不阻挡。见
+/// [`has_line_of_sight`] 与 `mc_registry::block_opacity`。
+pub const LOS_OPAQUE_OPACITY: u8 = 15;
+
 /// 生物大类。本阶段只有被动类有规格；其余变体是给 p107/p108/p109 留门
 /// （枚举变体本身不实现行为，避免提前过度设计字段）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +121,9 @@ pub struct MobSpec {
     /// 掉落物品全名 + 张数（成年适用；幼崽本阶段不掉肉，见模块说明）。
     pub drops: &'static [(&'static str, i32)],
     pub category: MobCategory,
+    /// 眼位相对脚点高度（格），真值来源 `data/777/full/entities.json` 每种的
+    /// `eye_height`（P120 LOS 用；载具取本体 `eye_height`，无玩法语义）。
+    pub eye_height: f64,
 }
 
 impl MobSpec {
@@ -128,6 +157,7 @@ pub fn passive_specs() -> Vec<MobSpec> {
             xp: 3,
             drops: &[("minecraft:porkchop", 2)],
             category: MobCategory::Passive,
+            eye_height: 0.765,
         },
         MobSpec {
             name: "cow",
@@ -136,6 +166,7 @@ pub fn passive_specs() -> Vec<MobSpec> {
             xp: 3,
             drops: &[("minecraft:beef", 2)],
             category: MobCategory::Passive,
+            eye_height: 1.3,
         },
         MobSpec {
             name: "sheep",
@@ -144,6 +175,7 @@ pub fn passive_specs() -> Vec<MobSpec> {
             xp: 3,
             drops: &[("minecraft:white_wool", 1)],
             category: MobCategory::Passive,
+            eye_height: 1.235,
         },
         MobSpec {
             name: "chicken",
@@ -152,6 +184,7 @@ pub fn passive_specs() -> Vec<MobSpec> {
             xp: 2,
             drops: &[("minecraft:chicken", 1), ("minecraft:feather", 1)],
             category: MobCategory::Passive,
+            eye_height: 0.644,
         },
     ]
 }
@@ -167,6 +200,7 @@ pub fn villager_spec() -> MobSpec {
         xp: 0,
         drops: &[],
         category: MobCategory::Villager,
+        eye_height: 1.62,
     }
 }
 
@@ -188,6 +222,7 @@ pub fn vehicle_specs() -> Vec<MobSpec> {
             xp: 0,
             drops: &[],
             category: MobCategory::Vehicle,
+            eye_height: 0.5625,
         },
         MobSpec {
             name: "minecart",
@@ -196,13 +231,19 @@ pub fn vehicle_specs() -> Vec<MobSpec> {
             xp: 0,
             drops: &[],
             category: MobCategory::Vehicle,
+            eye_height: 0.595,
         },
     ]
 }
 
-/// P109 敌对生物规格（僵尸/骷髅/蜘蛛）。entity type id / 掉落物品 id 全部编译期查
-/// registry 生成表，不写死数字。血量/经验/掉落张数为**简化理想化表**（非 vanilla
-/// 精确表：原版僵尸 20、骷髅 20、蜘蛛 16；骷髅这里取 16 让手持档位差异可测）。
+/// P109 敌对生物规格（僵尸/骷髅/蜘蛛）；P120 加苦力怕。entity type id / 掉落
+/// 物品 id 全部编译期查 registry 生成表，不写死数字。血量/经验/掉落张数为
+/// **简化理想化表**（非 vanilla 精确表：原版僵尸 20、骷髅 20、蜘蛛 16；骷髅
+/// 这里取 16 让手持档位差异可测。苦力怕血量 20 / 经验 5 与
+/// `data/777/full/entities.json` 的 `max_health`/`experience_reward` 一致，
+/// 掉落火药 2 为简化表：原版为 0-2 随机）。
+/// 苦力怕行为（引信/引爆）不在规格里，见 [`CREEPER_FUSE_TICKS`] 等常量与
+/// [`MobEntities::tick_with_support_targets_and_los`]。
 pub fn hostile_specs() -> Vec<MobSpec> {
     let ty = |short: &str| {
         mc_registry::entity_id(short)
@@ -217,6 +258,7 @@ pub fn hostile_specs() -> Vec<MobSpec> {
             xp: 5,
             drops: &[("minecraft:rotten_flesh", 2)],
             category: MobCategory::Hostile,
+            eye_height: 1.74,
         },
         MobSpec {
             name: "skeleton",
@@ -225,6 +267,7 @@ pub fn hostile_specs() -> Vec<MobSpec> {
             xp: 5,
             drops: &[("minecraft:bone", 2)],
             category: MobCategory::Hostile,
+            eye_height: 1.74,
         },
         MobSpec {
             name: "spider",
@@ -233,6 +276,16 @@ pub fn hostile_specs() -> Vec<MobSpec> {
             xp: 5,
             drops: &[("minecraft:string", 2), ("minecraft:spider_eye", 1)],
             category: MobCategory::Hostile,
+            eye_height: 0.65,
+        },
+        MobSpec {
+            name: "creeper",
+            entity_type_id: ty("creeper"),
+            max_hp: 20.0,
+            xp: 5,
+            drops: &[("minecraft:gunpowder", 2)],
+            category: MobCategory::Hostile,
+            eye_height: 1.445,
         },
     ]
 }
@@ -265,9 +318,7 @@ pub fn spec_by_name(name: &str) -> Option<MobSpec> {
 /// 生物当敌对生成；不带 category 的旧请求仍走被动语义，逐字节兼容 P102）。
 pub fn hostile_spec_by_name(name: &str) -> Option<MobSpec> {
     let id = mc_registry::entity_id(name)? as i32;
-    hostile_specs()
-        .into_iter()
-        .find(|s| s.entity_type_id == id)
+    hostile_specs().into_iter().find(|s| s.entity_type_id == id)
 }
 
 /// 单个生物实体（池条目）。`kind` 信息拆为 `category`（规格大类，借规格查）
@@ -305,6 +356,12 @@ pub struct MobEntity {
     /// P109：击退速度分量 `(vx, vz)`，每拍按 `KNOCKBACK_DAMPING` 衰减并叠加到
     /// 水平位移上（不做 vanilla 的碰撞/弹跳/抗性计算，见报告）。
     pub knockback: (f64, f64),
+    /// P120：苦力怕引信剩余 tick；`0` = 未点火，其余敌对恒 `0`。
+    /// 不进持久化记录（重启归零，与 `attack_cooldown` 同口径）。
+    pub creeper_fuse_ticks: u16,
+    /// P120：点火时的仇恨目标键（生产为玩家 conn_id）；引信仅当同一目标仍
+    /// 可见（仇恨范围内且 LOS 通）且未离开点火距离时推进，见 tick 内口径。
+    pub creeper_fuse_target: Option<u64>,
 }
 
 impl MobEntity {
@@ -319,6 +376,23 @@ impl MobEntity {
 
     pub fn type_name(&self) -> &'static str {
         self.spec().map(|s| s.name).unwrap_or("unknown")
+    }
+
+    /// P120：是否为苦力怕（按规格名，规格表唯一来源）。
+    pub fn is_creeper(&self) -> bool {
+        self.type_name() == "creeper"
+    }
+
+    /// P120：引信是否点燃中（同步层据此在既有 SetEntityData flags 上闪烁）。
+    pub fn is_fusing(&self) -> bool {
+        self.creeper_fuse_ticks > 0
+    }
+
+    /// P120：闪白代偿相位：点火期间每 3 tick（150ms）一相，同步层用既有
+    /// `MobEntityData.flags` bit0（on-fire，见 play_mob 文件头）表达闪烁；
+    /// 真 creeper swell 元数据索引未双源确认，本轮不发（残留）。
+    pub fn fuse_flash_on(&self) -> bool {
+        self.creeper_fuse_ticks > 0 && (self.creeper_fuse_ticks / 3) % 2 == 0
     }
 
     /// P109：所属大类（后台 `GET /api/mobs` 返回；与规格表一致）。
@@ -385,6 +459,26 @@ pub struct HostileAttack {
     pub mob_pos: (f64, f64, f64),
     /// 从 mob 指向目标的 yaw（HurtAnimation 的角度，MC 朝向约定）。
     pub yaw: f32,
+}
+
+/// P120 一次苦力怕引爆（纯逻辑产物，不含 IO；由网络层广播 Explode 0x24、
+/// 半径伤害、弹坑与自身掉落）。引爆的苦力怕已在 tick 内移出池，`entity`
+/// 为其移除前快照（死亡掉落/经验按快照结算，池里不残留本体）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreeperExplosion {
+    pub mob_id: i32,
+    /// 爆炸瞬间脚点（伤害距离以脚点到脚点 3D 距离计；爆炸包中心由网络层
+    /// 在此基础上 +0.85 格高度，见 hostile 结算口径）。
+    pub pos: (f64, f64, f64),
+    pub entity: MobEntity,
+}
+
+/// 一次带目标 tick 的纯逻辑产物（移动集由调用方发 Teleport 0x23 差集）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MobTickOutcome {
+    pub moved: Vec<i32>,
+    pub attacks: Vec<HostileAttack>,
+    pub explosions: Vec<CreeperExplosion>,
 }
 
 /// 后台待执行命令（admin 线程只入队，ticker/连接侧 tick 时统一执行；
@@ -524,8 +618,10 @@ fn wander_hash(entity_id: i32, block: u64) -> u64 {
     x
 }
 
-/// 仇恨判定（纯函数）：水平 <16 格且垂直半高 <16 格（"同视距"简化口径，
-/// 无视线遮挡判定）。距离用平方比较避免 sqrt 抖动。
+/// 仇恨判定（纯函数）：水平 <16 格且垂直半高 <16 格（"同视距"简化口径）。
+/// P120 起生产路径额外要求 [`has_line_of_sight`] 通畅才算仇恨（见 tick 内）；
+/// 本函数仍只做距离判定（既有单测口径不变）。
+/// 距离用平方比较避免 sqrt 抖动。
 pub fn hostile_in_aggro(mob_pos: (f64, f64, f64), target: (f64, f64, f64)) -> bool {
     let dx = target.0 - mob_pos.0;
     let dy = target.1 - mob_pos.1;
@@ -540,6 +636,172 @@ pub fn yaw_toward(from: (f64, f64, f64), to: (f64, f64)) -> f64 {
     let dx = to.0 - from.0;
     let dz = to.1 - from.2;
     (-dx).atan2(dz).to_degrees() // dx=dz=0 时 atan2(0,0)=0，朝向 +Z，无副作用
+}
+
+/// P120：生物眼位（脚点 + 规格 `eye_height`，规格缺失回落玩家眼高）。
+pub fn entity_eye_pos(mob: &MobEntity) -> (f64, f64, f64) {
+    let eye = mob
+        .spec()
+        .map(|s| s.eye_height)
+        .unwrap_or(PLAYER_EYE_HEIGHT);
+    (mob.pos.0, mob.pos.1 + eye, mob.pos.2)
+}
+
+/// P120：玩家眼位（脚点 + 站立眼高 1.62，与 `MutableWorld::EYE_HEIGHT` 同口径；
+/// 蹲伏/游泳眼位差异本轮不建模，列残留）。
+pub fn player_eye_pos(feet: (f64, f64, f64)) -> (f64, f64, f64) {
+    (feet.0, feet.1 + PLAYER_EYE_HEIGHT, feet.2)
+}
+
+/// P120：苦力怕爆炸伤害衰减（纯函数）：距爆心（脚点到脚点 3D 距离）d 格时
+/// `CREEPER_MAX_DAMAGE * (1 - d / CREEPER_DAMAGE_RADIUS)`，d ≥ 半径或非有限为 0。
+pub fn creeper_explosion_damage(distance: f64) -> f32 {
+    if !distance.is_finite() || distance >= CREEPER_DAMAGE_RADIUS {
+        return 0.0;
+    }
+    let d = distance.max(0.0);
+    (CREEPER_MAX_DAMAGE as f64 * (1.0 - d / CREEPER_DAMAGE_RADIUS)) as f32
+}
+
+/// P120 LOS：从 `from_eye` 到 `to_eye` 的线段是否被完全不透明方块阻挡。
+///
+/// 判定标准（口径写明）：沿途每个被穿过的方块调 `block_at(x,y,z)` 取
+/// blockstate，再查 `data/777/full/blocks.json` 的 per-state `opacity`
+/// （经 `mc_registry::block_opacity` 生成表）；`opacity == 15`
+/// （[`LOS_OPAQUE_OPACITY`]）才阻挡，0/1（空气/玻璃/水/树叶等）不阻挡；
+/// 未知 blockstate 视为不阻挡。起点与终点所在体素豁免（实体站在方块上时
+/// 眼位偶尔擦到支撑块顶沿不应自挡；眼睛正下方的格子也不会误挡）。
+///
+/// 算法：标准体素 DDA（Amanatides & Woo）沿线段格间推进，只查线段穿过的
+/// 体素（≤ 约 3×轴跨度个），不做全图扫描；`block_at` 是既有世界查询接口
+/// （生产为 `MutableWorld::get`），本函数只在全服 ticker 的仇恨判定里被调，
+/// 连接侧不重复调用。
+pub fn has_line_of_sight<F>(from_eye: (f64, f64, f64), to_eye: (f64, f64, f64), block_at: F) -> bool
+where
+    F: Fn(i32, i32, i32) -> u16,
+{
+    fn voxel(p: (f64, f64, f64)) -> (i32, i32, i32) {
+        (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32)
+    }
+    if !from_eye.0.is_finite()
+        || !from_eye.1.is_finite()
+        || !from_eye.2.is_finite()
+        || !to_eye.0.is_finite()
+        || !to_eye.1.is_finite()
+        || !to_eye.2.is_finite()
+    {
+        return false;
+    }
+    let start = voxel(from_eye);
+    let end = voxel(to_eye);
+    if start == end {
+        return true;
+    }
+    let dir = (
+        to_eye.0 - from_eye.0,
+        to_eye.1 - from_eye.1,
+        to_eye.2 - from_eye.2,
+    );
+    let step = (
+        if dir.0 > 0.0 {
+            1
+        } else if dir.0 < 0.0 {
+            -1
+        } else {
+            0
+        },
+        if dir.1 > 0.0 {
+            1
+        } else if dir.1 < 0.0 {
+            -1
+        } else {
+            0
+        },
+        if dir.2 > 0.0 {
+            1
+        } else if dir.2 < 0.0 {
+            -1
+        } else {
+            0
+        },
+    );
+    // tMax：参数 t（点 = from + dir*t，t∈[0,1]）到达下一格界面的值；
+    // tDelta：穿过一整格所需的 Δt。dir 分量为 0 的轴用 ∞ 永不推进。
+    let inf = f64::INFINITY;
+    let mut t_max = (
+        if dir.0 > 0.0 {
+            ((start.0 + 1) as f64 - from_eye.0) / dir.0
+        } else if dir.0 < 0.0 {
+            (from_eye.0 - start.0 as f64) / -dir.0
+        } else {
+            inf
+        },
+        if dir.1 > 0.0 {
+            ((start.1 + 1) as f64 - from_eye.1) / dir.1
+        } else if dir.1 < 0.0 {
+            (from_eye.1 - start.1 as f64) / -dir.1
+        } else {
+            inf
+        },
+        if dir.2 > 0.0 {
+            ((start.2 + 1) as f64 - from_eye.2) / dir.2
+        } else if dir.2 < 0.0 {
+            (from_eye.2 - start.2 as f64) / -dir.2
+        } else {
+            inf
+        },
+    );
+    let t_delta = (
+        if dir.0 != 0.0 {
+            (1.0 / dir.0).abs()
+        } else {
+            inf
+        },
+        if dir.1 != 0.0 {
+            (1.0 / dir.1).abs()
+        } else {
+            inf
+        },
+        if dir.2 != 0.0 {
+            (1.0 / dir.2).abs()
+        } else {
+            inf
+        },
+    );
+    let mut vox = start;
+    // 格数上界：每步至少推进一个轴一格，总推进 ≤ 三轴格跨度之和。
+    let max_steps = (end.0 - start.0).unsigned_abs()
+        + (end.1 - start.1).unsigned_abs()
+        + (end.2 - start.2).unsigned_abs()
+        + 2;
+    for _ in 0..max_steps {
+        let t = t_max.0.min(t_max.1).min(t_max.2);
+        if !(t < 1.0) {
+            break;
+        }
+        // 同距到达的轴一起推进（掠角穿角点时不误查棱边相邻格）。
+        let eps = 1e-9;
+        if (t_max.0 - t).abs() <= eps {
+            vox.0 += step.0;
+            t_max.0 += t_delta.0;
+        }
+        if (t_max.1 - t).abs() <= eps {
+            vox.1 += step.1;
+            t_max.1 += t_delta.1;
+        }
+        if (t_max.2 - t).abs() <= eps {
+            vox.2 += step.2;
+            t_max.2 += t_delta.2;
+        }
+        if vox == end {
+            return true;
+        }
+        let id = block_at(vox.0, vox.1, vox.2);
+        if mc_registry::block_opacity(u32::from(id)) == Some(LOS_OPAQUE_OPACITY) {
+            return false;
+        }
+    }
+    true
 }
 
 fn truncate_name(name: &str) -> String {
@@ -637,6 +899,8 @@ impl MobEntities {
             moved: true,
             attack_cooldown: 0,
             knockback: (0.0, 0.0),
+            creeper_fuse_ticks: 0,
+            creeper_fuse_target: None,
         });
         Ok(())
     }
@@ -677,6 +941,8 @@ impl MobEntities {
             moved: true,
             attack_cooldown: 0,
             knockback: (0.0, 0.0),
+            creeper_fuse_ticks: 0,
+            creeper_fuse_target: None,
         });
         Ok(())
     }
@@ -686,29 +952,64 @@ impl MobEntities {
     /// `MutableWorld::drop_rest_y(bx, bz, by)`，与物品掉落同源）。
     /// 返回本 tick 移动过的 id（同步层据此发 Teleport 0x23）。
     /// P102 形态：不提供目标，敌对生物也按被动 hash 游走（开关关时行为逐字节不变）。
-    pub fn tick_with_support<F: FnMut(f64, f64, f64) -> f64>(
-        &mut self,
-        rest_y_for: F,
-    ) -> Vec<i32> {
-        self.tick_with_support_and_targets(rest_y_for, |_| None).0
+    pub fn tick_with_support<F: FnMut(f64, f64, f64) -> f64>(&mut self, rest_y_for: F) -> Vec<i32> {
+        self.tick_with_support_and_targets(rest_y_for, |_| None)
+            .moved
     }
 
     /// P109 物理 tick + 敌对仇恨：在 [`Self::tick_with_support`] 的同一套“方向 →
     /// 锚点钳制 → 支撑/重力”逻辑上，给 `Hostile` 生物加确定性追击方向：
     /// `target_for(mob)` 返回 `Option<(目标坐标, 不透明目标键)>`，生产为最近玩家脚点
     /// + conn_id（由网络层过滤距离/死亡）；只有近距离目标才覆盖 hash 方向。
-    /// 返回 `(移动 id 集合, 本 tick 接触攻击意图)`；伤害/发包交给网络层，本函数纯逻辑。
+    /// 返回 [`MobTickOutcome`]（移动集/接触攻击意图/苦力怕引爆事件）；
+    /// 伤害/发包交给网络层，本函数纯逻辑。本入口 LOS 恒通（无世界），
+    /// 生产路径走 [`Self::tick_with_support_targets_and_los`]。
     pub fn tick_with_support_and_targets<F, G>(
         &mut self,
-        mut rest_y_for: F,
-        mut target_for: G,
-    ) -> (Vec<i32>, Vec<HostileAttack>)
+        rest_y_for: F,
+        target_for: G,
+    ) -> MobTickOutcome
     where
         F: FnMut(f64, f64, f64) -> f64,
         G: FnMut(&MobEntity) -> Option<(f64, f64, f64, u64)>,
     {
+        self.tick_targets_inner(rest_y_for, target_for, |_, _, _| crate::AIR_BLOCK_ID)
+    }
+
+    /// P120：同 [`Self::tick_with_support_and_targets`]，额外做 LOS 视线门：
+    /// 仇恨目标先过距离（<16 格）再过直线遮挡（[`has_line_of_sight`]，
+    /// 实体眼位 → 玩家眼位，方块经 `block_at` 世界查询、完全不透明才挡）。
+    /// 被遮挡 ⇒ 本拍视为无目标（脱战回 hash 游走、不攻击、苦力怕泄压）。
+    /// 攻击只从过门目标产生，故「攻击前」同口径过门。重新可见且在仇恨
+    /// 半径内即立刻再仇恨（无额外记忆窗，本轮口径）。
+    pub fn tick_with_support_targets_and_los<F, G, B>(
+        &mut self,
+        rest_y_for: F,
+        target_for: G,
+        block_at: B,
+    ) -> MobTickOutcome
+    where
+        F: FnMut(f64, f64, f64) -> f64,
+        G: FnMut(&MobEntity) -> Option<(f64, f64, f64, u64)>,
+        B: Fn(i32, i32, i32) -> u16,
+    {
+        self.tick_targets_inner(rest_y_for, target_for, block_at)
+    }
+
+    fn tick_targets_inner<F, G, B>(
+        &mut self,
+        mut rest_y_for: F,
+        mut target_for: G,
+        block_at: B,
+    ) -> MobTickOutcome
+    where
+        F: FnMut(f64, f64, f64) -> f64,
+        G: FnMut(&MobEntity) -> Option<(f64, f64, f64, u64)>,
+        B: Fn(i32, i32, i32) -> u16,
+    {
         let mut moved = Vec::new();
         let mut attacks = Vec::new();
+        let mut explosions: Vec<CreeperExplosion> = Vec::new();
         for e in self.mobs.iter_mut() {
             // P107：载具无自主 AI/浮力/重力/轨道吸附，位置只由乘客移动包驱动，
             // 唯一 ticker 不推进它（也不改 chunk/moved），避免与 MoveVehicle 差集打架。
@@ -724,14 +1025,31 @@ impl MobEntities {
             let (kx, kz) = e.knockback;
             let decay = |v: f64| {
                 let n = v * KNOCKBACK_DAMPING;
-                if n.abs() > KNOCKBACK_EPS { n } else { 0.0 }
+                if n.abs() > KNOCKBACK_EPS {
+                    n
+                } else {
+                    0.0
+                }
             };
             e.knockback = (decay(kx), decay(kz));
 
             // 目标只作用于敌对生物；非敌对（含开关关时的敌对）走原 hash 游走。
-            let target = if e.spec().is_some_and(|s| s.category == MobCategory::Hostile) {
+            // P120：先距离仇恨（<16 格）再 LOS 直线遮挡；被挡视为无目标。
+            let spec = e.spec();
+            let is_hostile = spec
+                .as_ref()
+                .is_some_and(|s| s.category == MobCategory::Hostile);
+            let is_creeper = spec.as_ref().is_some_and(|s| s.name == "creeper");
+            let target = if is_hostile {
                 target_for(e)
                     .filter(|(tx, ty, tz, _)| hostile_in_aggro(e.pos, (*tx, *ty, *tz)))
+                    .filter(|(tx, ty, tz, _)| {
+                        has_line_of_sight(
+                            entity_eye_pos(e),
+                            player_eye_pos((*tx, *ty, *tz)),
+                            &block_at,
+                        )
+                    })
             } else {
                 None
             };
@@ -745,20 +1063,67 @@ impl MobEntities {
                 // 只是把 hash 给的 yaw 换成朝向目标的 yaw，速度换成 HOSTILE_CHASE_SPEED。
                 let yaw_deg = yaw_toward(e.pos, (tx, tz));
                 e.yaw = yaw_deg as f32;
-                let rad = yaw_deg.to_radians();
-                vx = -rad.sin() * HOSTILE_CHASE_SPEED;
-                vz = rad.cos() * HOSTILE_CHASE_SPEED;
-                // 接触 <1.5 格且冷却归零 → 产生一次攻击意图并重置 1s 冷却。
                 let flat = ((tx - e.pos.0).powi(2) + (tz - e.pos.2).powi(2)).sqrt();
-                if flat < HOSTILE_ATTACK_RANGE && e.attack_cooldown == 0 {
-                    attacks.push(HostileAttack {
-                        mob_id: e.id,
-                        target_key: key,
-                        damage: HOSTILE_ATTACK_DAMAGE,
-                        mob_pos: e.pos,
-                        yaw: e.yaw,
-                    });
-                    e.attack_cooldown = HOSTILE_ATTACK_COOLDOWN_TICKS;
+                if is_creeper {
+                    // P120 苦力怕：无近战，改为引信状态机。
+                    // - 已点火且同一目标仍在点火距离内可见：本拍倒计，停步；
+                    //   倒计归零 ⇒ 本拍引爆（事件入队，本体在循环后移出池）。
+                    // - 已点火但目标失效（距离离开/换人；无目标与 LOS 丢失在
+                    //   else 分支泄压）：泄压取消，恢复追击/点火判定。
+                    // - 未点火且目标进入点火距离：点火（停步，面向目标）。
+                    let fuse_valid = e.creeper_fuse_ticks > 0
+                        && e.creeper_fuse_target == Some(key)
+                        && flat <= CREEPER_FUSE_RANGE;
+                    if fuse_valid {
+                        e.creeper_fuse_ticks -= 1;
+                        if e.creeper_fuse_ticks == 0 {
+                            e.creeper_fuse_target = None;
+                            explosions.push(CreeperExplosion {
+                                mob_id: e.id,
+                                pos: e.pos,
+                                entity: e.clone(),
+                            });
+                        }
+                        // vx/vz 保持 0：点火期间停在原地（击退/重力仍走下方物理）。
+                    } else {
+                        e.creeper_fuse_ticks = 0;
+                        e.creeper_fuse_target = None;
+                        if flat <= CREEPER_FUSE_RANGE {
+                            e.creeper_fuse_ticks = CREEPER_FUSE_TICKS;
+                            e.creeper_fuse_target = Some(key);
+                        } else {
+                            let rad = yaw_deg.to_radians();
+                            vx = -rad.sin() * HOSTILE_CHASE_SPEED;
+                            vz = rad.cos() * HOSTILE_CHASE_SPEED;
+                        }
+                    }
+                } else {
+                    let rad = yaw_deg.to_radians();
+                    vx = -rad.sin() * HOSTILE_CHASE_SPEED;
+                    vz = rad.cos() * HOSTILE_CHASE_SPEED;
+                    // 接触 <1.5 格且冷却归零 → 产生一次攻击意图并重置 1s 冷却。
+                    if flat < HOSTILE_ATTACK_RANGE && e.attack_cooldown == 0 {
+                        attacks.push(HostileAttack {
+                            mob_id: e.id,
+                            target_key: key,
+                            damage: HOSTILE_ATTACK_DAMAGE,
+                            mob_pos: e.pos,
+                            yaw: e.yaw,
+                        });
+                        e.attack_cooldown = HOSTILE_ATTACK_COOLDOWN_TICKS;
+                    }
+                }
+            } else if is_creeper {
+                // P120：无可见仇恨目标（死亡被网络层过滤 / 离开仇恨半径 /
+                // LOS 被挡）⇒ 引信泄压取消，本拍回 hash 游走（下方 idle 分支）。
+                e.creeper_fuse_ticks = 0;
+                e.creeper_fuse_target = None;
+                if !idle {
+                    let yaw_deg = ((h >> 16) % 360) as f64;
+                    e.yaw = yaw_deg as f32;
+                    let rad = yaw_deg.to_radians();
+                    vx = -rad.sin() * WALK_SPEED;
+                    vz = rad.cos() * WALK_SPEED;
                 }
             } else if !idle {
                 let yaw_deg = ((h >> 16) % 360) as f64;
@@ -828,15 +1193,27 @@ impl MobEntities {
                 moved.push(e.id);
             }
         }
+        // P120：本拍引爆的苦力怕移出池（不残留），其快照已在事件里供掉落。
+        if !explosions.is_empty() {
+            let gone: std::collections::HashSet<i32> =
+                explosions.iter().map(|x| x.mob_id).collect();
+            self.mobs.retain(|m| !gone.contains(&m.id));
+        }
         for e in self.mobs.iter_mut() {
             e.moved = false;
         }
-        (moved, attacks)
+        MobTickOutcome {
+            moved,
+            attacks,
+            explosions,
+        }
     }
 
     /// 设置击退速度分量（被玩家命中时由网络层调用；方向为攻击者 → 生物）。
     pub fn knockback(&mut self, id: i32, dx: f64, dz: f64) -> bool {
-        let Some(e) = self.get_mut(id) else { return false };
+        let Some(e) = self.get_mut(id) else {
+            return false;
+        };
         let len = (dx * dx + dz * dz).sqrt();
         if !len.is_finite() || len <= 0.0 {
             return false;
@@ -992,7 +1369,9 @@ mod tests {
         // P109：敌对类型现在有独立规格表（与被动表分离，见 hostile_specs）。
         let zombie = spec_by_name("zombie").expect("P109 hostile spec");
         assert_eq!(zombie.category, MobCategory::Hostile);
-        assert!(passive_specs().iter().all(|s| s.category == MobCategory::Passive));
+        assert!(passive_specs()
+            .iter()
+            .all(|s| s.category == MobCategory::Passive));
         assert!(spec_by_name("not_a_mob").is_none());
         // 掉落为简化确定性表（物品 id 来自 registry，不写死数字）。
         let pig = spec_by_name("pig").unwrap();
@@ -1234,11 +1613,21 @@ mod tests {
         );
         assert_eq!(boat.category, MobCategory::Vehicle);
         assert_eq!(cart.category, MobCategory::Vehicle);
-        assert_eq!(spec_by_name("zombie").unwrap().category, MobCategory::Hostile);
+        assert_eq!(
+            spec_by_name("zombie").unwrap().category,
+            MobCategory::Hostile
+        );
 
         let mut mobs = MobEntities::new();
-        mobs.spawn(2000, boat.entity_type_id, (3.5, 65.0, 4.5), 65.0, false, None)
-            .unwrap();
+        mobs.spawn(
+            2000,
+            boat.entity_type_id,
+            (3.5, 65.0, 4.5),
+            65.0,
+            false,
+            None,
+        )
+        .unwrap();
         mobs.spawn(2001, pig_id(), (3.5, 65.0, 4.5), 65.0, false, None)
             .unwrap();
         assert!(mobs.get(2000).unwrap().is_vehicle());
@@ -1255,7 +1644,9 @@ mod tests {
         // 载具照样进 records（redb entities 表整表替换复用同一记录格式）。
         let rec = after.to_record();
         let mut restored = MobEntities::new();
-        restored.insert_restored(&MobRecord::decode(&rec.encode()).unwrap(), 65.0).unwrap();
+        restored
+            .insert_restored(&MobRecord::decode(&rec.encode()).unwrap(), 65.0)
+            .unwrap();
         assert!(restored.get(2000).unwrap().is_vehicle());
     }
 
@@ -1265,7 +1656,12 @@ mod tests {
 
     #[test]
     fn hostile_specs_come_from_registry_and_have_deterministic_drops() {
-        for (name, hp) in [("zombie", 20.0f32), ("skeleton", 16.0), ("spider", 16.0)] {
+        for (name, hp) in [
+            ("zombie", 20.0f32),
+            ("skeleton", 16.0),
+            ("spider", 16.0),
+            ("creeper", 20.0),
+        ] {
             let s = hostile_spec_by_name(name).unwrap();
             assert_eq!(s.category, MobCategory::Hostile, "{name}");
             assert_eq!(s.max_hp, hp, "{name}");
@@ -1276,7 +1672,10 @@ mod tests {
             );
             assert!(spec_by_name(&format!("minecraft:{name}")).is_some());
         }
-        assert!(hostile_spec_by_name("pig").is_none(), "passive stays passive");
+        assert!(
+            hostile_spec_by_name("pig").is_none(),
+            "passive stays passive"
+        );
         assert!(hostile_spec_by_name("not_a_mob").is_none());
         let z = hostile_spec_by_name("zombie").unwrap();
         assert_eq!(
@@ -1291,7 +1690,10 @@ mod tests {
             sp.drop_items(),
             vec![
                 (mc_registry::item_id("minecraft:string").unwrap() as i32, 2),
-                (mc_registry::item_id("minecraft:spider_eye").unwrap() as i32, 1),
+                (
+                    mc_registry::item_id("minecraft:spider_eye").unwrap() as i32,
+                    1
+                ),
             ]
         );
     }
@@ -1300,9 +1702,15 @@ mod tests {
     fn aggro_range_and_yaw_are_pure_and_deterministic() {
         let mob = (0.0, 65.0, 0.0);
         assert!(hostile_in_aggro(mob, (15.9, 65.0, 0.0)));
-        assert!(!hostile_in_aggro(mob, (16.0, 65.0, 0.0)), "radius is strict <16");
+        assert!(
+            !hostile_in_aggro(mob, (16.0, 65.0, 0.0)),
+            "radius is strict <16"
+        );
         assert!(hostile_in_aggro(mob, (0.0, 80.9, 0.0)));
-        assert!(!hostile_in_aggro(mob, (0.0, 81.0, 0.0)), "vertical half-height 16");
+        assert!(
+            !hostile_in_aggro(mob, (0.0, 81.0, 0.0)),
+            "vertical half-height 16"
+        );
         assert!(!hostile_in_aggro(mob, (100.0, 65.0, 0.0)));
         // yaw=0 → +Z（x=-sin、z=cos）；目标在 -X → yaw=+90°，+X → yaw=-90°。
         assert!(yaw_toward(mob, (0.0, 5.0)).abs() < 1e-9);
@@ -1317,7 +1725,9 @@ mod tests {
         mobs.spawn(1000, zombie_id(), (0.0, 65.0, 0.0), 65.0, false, None)
             .unwrap();
         let target = (0.0, 65.0, 3.0, 42u64);
-        let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| Some(target));
+        let attacks = mobs
+            .tick_with_support_and_targets(flat_rest, |_| Some(target))
+            .attacks;
         assert!(attacks.is_empty(), "3 blocks away is not contact yet");
         let e = mobs.get(1000).unwrap();
         assert!(e.yaw.abs() < 1e-6, "chase yaw should point at +Z target");
@@ -1328,7 +1738,9 @@ mod tests {
         let near = (0.2, 65.0, 0.2, 42u64);
         let mut hit_once = false;
         for _ in 0..HOSTILE_ATTACK_COOLDOWN_TICKS as usize {
-            let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+            let attacks = mobs
+                .tick_with_support_and_targets(flat_rest, |_| Some(near))
+                .attacks;
             if !attacks.is_empty() {
                 assert!(!hit_once, "only one hit per cooldown window");
                 hit_once = true;
@@ -1336,17 +1748,22 @@ mod tests {
                 assert_eq!(a.mob_id, 1000);
                 assert_eq!(a.target_key, 42);
                 assert_eq!(a.damage, HOSTILE_ATTACK_DAMAGE);
-                assert!((a.mob_pos.0.abs() < 1.0 && a.mob_pos.2.abs() < 1.0), "attack source is mob");
+                assert!(
+                    (a.mob_pos.0.abs() < 1.0 && a.mob_pos.2.abs() < 1.0),
+                    "attack source is mob"
+                );
             }
         }
         assert!(hit_once, "contact must produce exactly one attack in 1s");
 
         // 冷却走完 → 再打一次；目标移出仇恨范围 → 回退 hash 游走且不再攻击。
-        let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        let attacks = mobs
+            .tick_with_support_and_targets(flat_rest, |_| Some(near))
+            .attacks;
         assert_eq!(attacks.len(), 1, "cooldown expired, attack again");
-        let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| {
-            Some((1000.0, 65.0, 1000.0, 42u64))
-        });
+        let attacks = mobs
+            .tick_with_support_and_targets(flat_rest, |_| Some((1000.0, 65.0, 1000.0, 42u64)))
+            .attacks;
         assert!(attacks.is_empty());
     }
 
@@ -1358,7 +1775,9 @@ mod tests {
         // P102 不变性：给被动猪一个"玩家"目标也不追、不攻击。
         let target = (0.2, 65.0, 0.2, 42u64);
         for _ in 0..10 {
-            let (_, attacks) = mobs.tick_with_support_and_targets(flat_rest, |_| Some(target));
+            let attacks = mobs
+                .tick_with_support_and_targets(flat_rest, |_| Some(target))
+                .attacks;
             assert!(attacks.is_empty(), "passive mobs never attack");
         }
         // 击退：速度分量被叠加到位移上，并按阻尼指数衰减到 0。
@@ -1398,5 +1817,239 @@ mod tests {
             )]
         );
         assert_eq!(out.entity.death_xp(), 5);
+    }
+
+    fn creeper_id() -> i32 {
+        spec_by_name("creeper").unwrap().entity_type_id
+    }
+
+    #[test]
+    fn creeper_spec_comes_from_registry_with_gunpowder_drops() {
+        // entity id 32 由生成表保证（data/777/entities.json），断言与表一致而非手写期望另行锁定。
+        let c = hostile_spec_by_name("creeper").expect("P120 creeper hostile spec");
+        assert_eq!(
+            Some(c.entity_type_id as u32),
+            mc_registry::entity_id("creeper")
+        );
+        assert_eq!(c.entity_type_id, 32, "data/777/entities.json creeper id");
+        assert_eq!(c.max_hp, 20.0);
+        assert_eq!(c.category, MobCategory::Hostile);
+        assert_eq!(
+            c.drop_items(),
+            vec![(
+                mc_registry::item_id("minecraft:gunpowder").unwrap() as i32,
+                2
+            )]
+        );
+        assert!(
+            (c.eye_height - 1.445).abs() < 1e-9,
+            "full/entities.json eye_height"
+        );
+        assert!(spec_by_type_id(c.entity_type_id).is_some());
+    }
+
+    #[test]
+    fn los_blocked_by_opaque_but_not_by_glass_or_leaves() {
+        let stone = crate::STONE_BLOCK_ID;
+        let glass = mc_registry::block_id("minecraft:glass").unwrap() as u16;
+        let leaves = mc_registry::block_id("minecraft:oak_leaves").unwrap() as u16;
+        let mut blocks: std::collections::HashMap<(i32, i32, i32), u16> =
+            std::collections::HashMap::new();
+        let from = (0.5, 66.7, 0.5);
+        let to = (5.5, 66.6, 0.5);
+        assert!(
+            has_line_of_sight(from, to, |x, y, z| blocks
+                .get(&(x, y, z))
+                .copied()
+                .unwrap_or(crate::AIR_BLOCK_ID)),
+            "no wall: clear"
+        );
+        blocks.insert((2, 66, 0), stone);
+        assert!(
+            !has_line_of_sight(from, to, |x, y, z| blocks
+                .get(&(x, y, z))
+                .copied()
+                .unwrap_or(crate::AIR_BLOCK_ID)),
+            "stone wall (opacity 15) blocks"
+        );
+        blocks.insert((2, 66, 0), glass);
+        assert!(
+            has_line_of_sight(from, to, |x, y, z| blocks
+                .get(&(x, y, z))
+                .copied()
+                .unwrap_or(crate::AIR_BLOCK_ID)),
+            "glass (opacity 0) does not block"
+        );
+        blocks.insert((2, 66, 0), leaves);
+        assert!(
+            has_line_of_sight(from, to, |x, y, z| blocks
+                .get(&(x, y, z))
+                .copied()
+                .unwrap_or(crate::AIR_BLOCK_ID)),
+            "leaves (opacity 1) do not block LOS"
+        );
+        // 起点/终点体素豁免：眼睛所在格是墙也不自挡。
+        blocks.clear();
+        blocks.insert((0, 66, 0), stone);
+        blocks.insert((5, 66, 0), stone);
+        assert!(
+            has_line_of_sight(from, to, |x, y, z| blocks
+                .get(&(x, y, z))
+                .copied()
+                .unwrap_or(crate::AIR_BLOCK_ID)),
+            "endpoint voxels are exempt"
+        );
+    }
+
+    #[test]
+    fn creeper_ignites_in_range_and_explodes_after_fuse() {
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, creeper_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        let near = (2.5, 65.0, 0.5, 42u64); // 距 2.0 格，进点火距离
+        let out = mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        assert!(out.attacks.is_empty(), "creeper never melee-attacks");
+        assert!(out.explosions.is_empty());
+        let e = mobs.get(1000).unwrap();
+        assert_eq!(
+            e.creeper_fuse_ticks, CREEPER_FUSE_TICKS,
+            "ignition sets full fuse"
+        );
+        assert_eq!(e.creeper_fuse_target, Some(42));
+        let fuse_pos = e.pos;
+        // 引线推进期间停步：位置不变（除非击退），引爆恰在倒计归零那拍。
+        let mut exploded_at = None;
+        for i in 1..=CREEPER_FUSE_TICKS as u64 {
+            let out = mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+            if !out.explosions.is_empty() {
+                exploded_at = Some(i);
+                assert_eq!(out.explosions[0].mob_id, 1000);
+                assert_eq!(
+                    out.explosions[0].pos, fuse_pos,
+                    "explosion at ignition spot"
+                );
+                break;
+            }
+            assert!(mobs.get(1000).is_some(), "still fusing at +{i}");
+        }
+        assert_eq!(
+            exploded_at,
+            Some(CREEPER_FUSE_TICKS as u64),
+            "1.5s fuse = 30 ticks"
+        );
+        assert!(mobs.get(1000).is_none(), "exploded creeper leaves the pool");
+        // 衰减公式：中心满伤、半径边缘零伤、中点半伤。
+        assert_eq!(creeper_explosion_damage(0.0), CREEPER_MAX_DAMAGE);
+        assert_eq!(creeper_explosion_damage(CREEPER_DAMAGE_RADIUS), 0.0);
+        assert!((creeper_explosion_damage(3.0) - 12.0).abs() < 1e-4);
+        assert_eq!(creeper_explosion_damage(100.0), 0.0);
+    }
+
+    #[test]
+    fn creeper_fuse_defuses_when_target_leaves_dies_or_is_hidden() {
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, creeper_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        let near = (2.5, 65.0, 0.5, 42u64);
+        // 点火后目标离开点火距离 → 泄压，之后不再引爆。
+        mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        assert!(mobs.get(1000).unwrap().is_fusing());
+        let far = (10.5, 65.0, 0.5, 42u64); // 仇恨范围内(<16)但远离点火距离(3)
+        let out = mobs.tick_with_support_and_targets(flat_rest, |_| Some(far));
+        assert!(out.explosions.is_empty());
+        assert!(
+            !mobs.get(1000).unwrap().is_fusing(),
+            "leaving fuse range defuses"
+        );
+        for _ in 0..CREEPER_FUSE_TICKS {
+            let out = mobs.tick_with_support_and_targets(flat_rest, |_| Some(far));
+            assert!(out.explosions.is_empty(), "defused fuse must never explode");
+        }
+        // 目标死亡（网络层过滤后 target_for=None）同样泄压。
+        mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        assert!(
+            mobs.get(1000).unwrap().is_fusing(),
+            "re-ignites when close again"
+        );
+        let out = mobs.tick_with_support_and_targets(flat_rest, |_| None);
+        assert!(out.explosions.is_empty());
+        assert!(!mobs.get(1000).unwrap().is_fusing(), "target gone defuses");
+        // LOS 丢失也泄压：墙出现后同一目标不再可见。先挪回出生点（前面追击
+        // 已把它带到玩家脚边，墙已在其身后不再横跨线段）。
+        assert!(mobs.teleport(1000, (0.5, 65.0, 0.5), 0.0, 0.0, 65.0));
+        mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        assert!(mobs.get(1000).unwrap().is_fusing());
+        let stone = crate::STONE_BLOCK_ID;
+        let out = mobs.tick_with_support_targets_and_los(
+            flat_rest,
+            |_| Some(near),
+            |x, y, z| {
+                if (x, y, z) == (1, 66, 0) {
+                    stone
+                } else {
+                    crate::AIR_BLOCK_ID
+                }
+            },
+        );
+        assert!(out.explosions.is_empty());
+        assert!(!mobs.get(1000).unwrap().is_fusing(), "LOS loss defuses");
+        // 引信中被打死：池移除且不会再引爆（apply_damage 同步结算）。
+        mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        assert!(mobs.get(1000).unwrap().is_fusing());
+        assert!(mobs.apply_damage(1000, 999.0).unwrap().died);
+        let out = mobs.tick_with_support_and_targets(flat_rest, |_| None);
+        assert!(
+            out.explosions.is_empty(),
+            "killed fusing creeper must not explode"
+        );
+    }
+
+    #[test]
+    fn hostile_behind_wall_never_aggros_or_attacks() {
+        let stone = crate::STONE_BLOCK_ID;
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, zombie_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        mobs.spawn(1001, creeper_id(), (0.5, 65.0, 5.5), 65.0, false, None)
+            .unwrap();
+        // 两只都在玩家正前方同墙后 2~3 格处：有墙时无仇恨/无攻击/不点火。
+        let target_z = (3.5, 65.0, 0.5, 42u64);
+        let target_c = (3.5, 65.0, 5.5, 42u64);
+        for _ in 0..10 {
+            let out = mobs.tick_with_support_targets_and_los(
+                flat_rest,
+                |m| Some(if m.id == 1000 { target_z } else { target_c }),
+                |x, y, z| {
+                    if x == 2 && (y == 65 || y == 66) && (z == 0 || z == 5) {
+                        stone
+                    } else {
+                        crate::AIR_BLOCK_ID
+                    }
+                },
+            );
+            assert!(out.attacks.is_empty(), "walled-off zombie must not attack");
+            assert!(out.explosions.is_empty());
+        }
+        assert!(
+            !mobs.get(1001).unwrap().is_fusing(),
+            "walled-off creeper must not ignite"
+        );
+        // 无遮挡时同一目标立即仇恨（苦力怕在距离内点火）：先把游走过的它挪回
+        // 出生点，排除 10 tick 游走位移对恰好 3.0 距离的干扰。
+        assert!(mobs.teleport(1001, (0.5, 65.0, 5.5), 0.0, 0.0, 65.0));
+        // 无遮挡时同一目标立即仇恨（僵尸追击转向 + 苦力怕在距离内点火）。
+        let out = mobs.tick_with_support_targets_and_los(
+            flat_rest,
+            |m| Some(if m.id == 1000 { target_z } else { target_c }),
+            |_, _, _| crate::AIR_BLOCK_ID,
+        );
+        assert!(
+            out.attacks.is_empty(),
+            "3 blocks away zombie chases, no contact yet"
+        );
+        assert!(
+            mobs.get(1001).unwrap().is_fusing(),
+            "clear LOS creeper ignites at 3.0"
+        );
     }
 }

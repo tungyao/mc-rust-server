@@ -42,8 +42,11 @@ pub use fluid::{
 pub use survival::{SurvivalState, food_for_item};
 pub use items::{ItemEntities, ItemEntity};
 pub use mob::{
-    spec_by_name, spec_by_type_id, MobCategory, MobCommand, MobDamageOutcome, MobEntities,
-    MobEntity, MobRecord, MobSpec, MOB_BAREHAND_DAMAGE, villager_spec,
+    creeper_explosion_damage, entity_eye_pos, has_line_of_sight, player_eye_pos, spec_by_name,
+    spec_by_type_id, CreeperExplosion, MobCategory, MobCommand, MobDamageOutcome, MobEntities,
+    MobEntity, MobRecord, MobSpec, MobTickOutcome, MOB_BAREHAND_DAMAGE,
+    CREEPER_CRATER_RADIUS, CREEPER_DAMAGE_RADIUS, CREEPER_EXPLODE_RADIUS, CREEPER_FUSE_RANGE,
+    CREEPER_FUSE_TICKS, CREEPER_MAX_DAMAGE, LOS_OPAQUE_OPACITY, PLAYER_EYE_HEIGHT, villager_spec,
     hostile_in_aggro, hostile_spec_by_name, hostile_specs, passive_specs, yaw_toward,
     HostileAttack, HOSTILE_AGGRO_HEIGHT, HOSTILE_AGGRO_RADIUS, HOSTILE_ATTACK_COOLDOWN_TICKS,
     HOSTILE_ATTACK_DAMAGE, HOSTILE_ATTACK_RANGE, HOSTILE_CHASE_SPEED, KNOCKBACK_DAMPING,

@@ -19,8 +19,8 @@ mod generated {
 
 /// 26.3 方块表：`&[(blockstate_id, namespaced_name)]`，由 build.rs 从 JSON 生成。
 pub use generated::{
-    BLOCK_HARDNESS, BLOCKS, BLOCK_STATES, ITEM_MAX_DAMAGE, by_id as block_by_id, by_name,
-    ENTITIES, ITEMS, PACKETS,
+    BLOCK_HARDNESS, BLOCK_OPACITY, BLOCKS, BLOCK_STATES, ITEM_MAX_DAMAGE, by_id as block_by_id,
+    by_name, ENTITIES, ITEMS, PACKETS,
 };
 
 /// P37：按方块名 + 属性组合索引取真实 blockstate ID（区间起点 + 索引）。
@@ -108,6 +108,19 @@ pub fn block_hardness(state_id: u32) -> Option<f32> {
             state_id >= *first && state_id < first.saturating_add(u32::from(*count))
         })
         .map(|(_, _, h)| *h)
+}
+
+/// P120：方块不透明度（真值来源 `data/777/full/blocks.json` 每 blockstate 的
+/// `opacity`）；入参是 blockstate ID，区间按 first 二分命中。完全不透明为 15，
+/// 半透明/透明（水/树叶 1、玻璃/空气 0）<15。未知 id 返回 `None`。
+pub fn block_opacity(state_id: u32) -> Option<u8> {
+    // BLOCK_OPACITY 按 first_state_id 升序（build.rs 合并时已排序）。
+    let idx = BLOCK_OPACITY.partition_point(|(first, _, _)| *first <= state_id);
+    if idx == 0 {
+        return None;
+    }
+    let (first, count, opacity) = BLOCK_OPACITY[idx - 1];
+    (state_id < first.saturating_add(u32::from(count))).then_some(opacity)
 }
 
 /// 按名查实体类型 ID（`minecraft:zombie` / `zombie` 均可）。
@@ -227,6 +240,16 @@ mod tests {
         assert_eq!(block_hardness(9), Some(0.6), "grass_block");
         assert_eq!(block_hardness(4925), Some(50.0), "obsidian");
         assert_eq!(block_hardness(9_999_999), None);
+    }
+
+    #[test]
+    fn p120_block_opacity_comes_from_client_data() {
+        assert_eq!(block_opacity(0), Some(0), "air");
+        assert_eq!(block_opacity(1), Some(15), "stone");
+        assert_eq!(block_opacity(block_id("minecraft:glass").unwrap()), Some(0), "glass");
+        assert_eq!(block_opacity(block_id("minecraft:oak_leaves").unwrap()), Some(1), "oak_leaves");
+        assert_eq!(block_opacity(9_999_999), None);
+        assert!(!BLOCK_OPACITY.is_empty());
     }
 
     #[test]
