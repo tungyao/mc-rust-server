@@ -1,13 +1,17 @@
 {
   "id": "p123-lingering-potions",
   "title": "p123 滞留药水:区域效果云实体(先双源核metadata布局,确认后落地,P114/P117残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p123",
   "priority": "p3",
   "deps": [],
   "branch": "p123-lingering-potions",
   "created": "2026-12-12T02:07:42+00:00",
-  "updated": "2026-12-12T02:07:42+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T02:28:47+00:00",
+  "detail": "滞留药水:area_effect_cloud type=3,metadata 8半径Float/9等待Bool四源一致(10粒子省略用客户端默认,无双源不猜色);600tick/半径3每tick-0.005施效-0.5/20tick再效/瞬时x0.5,仅玩家纯内存;4a9b498;protocol228+network298+potion11(合并后,含tick冲突手工合并补货+云两块)",
+  "files": [
+    "mc-protocol/play_mob.rs",
+    "drop_state/lingering.rs",
+    "lingering_sync.rs"
+  ]
 }
