@@ -1,13 +1,18 @@
 {
   "id": "p121-trade-completion",
   "title": "p121 交易补全:村民库存落盘+补货窗口+需求/特殊价动态(P108残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p121",
   "priority": "p3",
   "deps": [],
   "branch": "p121-trade-completion",
   "created": "2026-12-12T02:07:42+00:00",
-  "updated": "2026-12-12T02:07:42+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T02:26:15+00:00",
+  "detail": "交易补全:trade_states独立redb表落盘(单键即时写,旧库默认满,不升SCHEMA)+补货(工作时段2000-9000/每日2次/12000t重置,wiki双源,第二冷却2400t单源+常量待校准)+demand价格动态(clamp1..64,声望项恒0);线格式零改动;d3c34aa;world308+network292+server51+merchant e2e2(合并后)",
+  "files": [
+    "mc-world/trading.rs",
+    "mc-world/store/p121.rs",
+    "drop_state/trading.rs",
+    "admin_trades.rs"
+  ]
 }
