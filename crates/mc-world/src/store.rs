@@ -197,8 +197,9 @@ mod p114; // P114：redb `mob_effects` 表（活跃药水效果；旧库缺表�
 mod p121; // P121：redb `trade_states` 表（村民交易状态；旧库缺表按满库存默认）
 mod p124; // P124：redb meta gamerule 四键组（世界级单例；旧库缺键按原版默认）
 pub use p54::{
-    brew_session_key, campfire_state_key, chest_state_key, craft_container_key, enchant_session_key,
-    ender_chest_key, furnace_session_key, smith_session_key, stone_session_key, CraftSnapshot,
+    anvil_session_key, brew_session_key, campfire_state_key, chest_state_key, craft_container_key,
+    enchant_session_key, ender_chest_key, furnace_session_key, smith_session_key, stone_session_key,
+    CraftSnapshot,
     WorldTimeCycleRecord,
 };
 

@@ -234,6 +234,10 @@ fn main() {
         .with_creative_slot(true)
         // P106：生产入口开启附魔台（窗口 13/menu=13，真附魔写物品组件；库默认关）。
         .with_enchant_table(true)
+        // P127：生产入口开启铁砧（窗口 10/menu=8，同种合并 + 材料修理 + XP 成本；
+        // 库默认关。回退：删本行即关——窗口 10 不再发包、右键铁砧回到只
+        // Ack，旧会话快照保留在 redb 不丢物；下次开本行即恢复开窗）。
+        .with_anvil_repair(true)
         // P47：生产入口开启挖掘进度 0x05 广播（旧 e2e 默认关闭，包流不变）。
         .with_destroy_stage(true)
         // P47：生产入口开启工具等级/时运/精准采集（旧 e2e 默认关闭，掉落口径不变）。

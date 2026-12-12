@@ -4,6 +4,7 @@
 //! 视距来自 `ServerConfig.view_distance`（`clamp_view_radius` 限制 2..=10），
 //! 区块包体优先走共享 `ChunkCache`；连接结束在所有退出路径恰好投递一次 Disconnect。
 use tokio::io::{AsyncRead, AsyncWrite};
+pub mod anvil; // P127：铁砧窗口 10（menu=8，合并 + 材料修理，带组件）
 pub mod block_edit;
 pub mod chest;
 pub mod command_exec;
@@ -277,6 +278,32 @@ async fn open_enchant_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
         z,
         mc_protocol::packets::ENCHANTMENT_MENU_TYPE_ID,
         Some(power),
+    ) else {
+        return Ok(false);
+    };
+    for pkt in packets_to_send {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(true)
+}
+
+/// P127：右键铁砧方块 -> 打开窗口 10（menu=8），同序 0x3c + 0x12。
+/// 开关 `opts.anvil_repair` 关闭时完全不发（回退现状只 Ack）。
+async fn open_anvil_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> io::Result<bool> {
+    let Some(packets_to_send) = anvil::open_anvil_gui(
+        ds,
+        opts.conn_id,
+        x,
+        y,
+        z,
+        mc_protocol::packets::ANVIL_MENU_TYPE_ID,
     ) else {
         return Ok(false);
     };
@@ -1390,6 +1417,37 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         Ok(false) => {}
                                         Err(e) => {
                                             debug!("play uuid={} enchant gui open failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // P127：右键已存在铁砧方块 -> 窗口 10（menu=8），同序 0x3c + 0x12。
+                        // 开关关闭时什么都不做，落到下面现状路径（只 Ack）。
+                        if opts.anvil_repair {
+                            if let (Some(ds), Some(world)) = (&opts.drops, mutable) {
+                                let in_reach_a = (mc_world::MIN_Y..=mc_world::WORLD_TOP_Y)
+                                    .contains(&act.y)
+                                    && block_edit::in_view(view.center(), view.radius(), act.x, act.z)
+                                    && block_edit::eye_block_dist(
+                                        eye_of(last_pos),
+                                        act.x,
+                                        act.y,
+                                        act.z,
+                                    ) <= mc_world::MAX_REACH;
+                                if in_reach_a
+                                    && mc_world::anvil::is_anvil_block(world.get(act.x, act.y, act.z))
+                                {
+                                    match open_anvil_gui_for(
+                                        stream, opts, ds, act.x, act.y, act.z,
+                                    )
+                                    .await
+                                    {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} anvil gui open failed ({e}), closing", profile.uuid);
                                             break;
                                         }
                                     }
@@ -2863,6 +2921,44 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             }
                             continue;
                         }
+                        // P127：铁砧窗口 10 走独立会话（取结果扣经验后补 0x69，
+                        // 与附魔台同形态；无 0x13 差分，预览以全量 0x12 为权威）。
+                        // 开关关闭时不接管，落到下面原样路径（非窗口 0 忽略）。
+                        if opts.anvil_repair && click.container_id == mc_world::anvil::WINDOW_ID {
+                            if let Some(ds) = &opts.drops {
+                                debug!(
+                                    "play uuid={} anvil click win={} slot={} button={} type={} state={}",
+                                    profile.uuid, click.container_id, click.slot, click.button,
+                                    click.click_type, click.state_id
+                                );
+                                let (handled, xp) = anvil::apply_click(ds, opts.conn_id, &click);
+                                if handled {
+                                    if let Some(body) =
+                                        anvil::build_anvil_content_body(ds, opts.conn_id)
+                                    {
+                                        if let Err(e) = write_packet_any(
+                                            stream,
+                                            packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+                                            &body,
+                                            threshold,
+                                        )
+                                        .await
+                                        {
+                                            debug!("play uuid={} anvil sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    if xp {
+                                        if let Err(e) = send_experience(stream, opts, ds).await {
+                                            debug!("play uuid={} anvil xp sync failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                    ds.save_inventory(opts.conn_id, &conn_user);
+                                }
+                            }
+                            continue;
+                        }
                         let mut thrown = None;
                         if click.container_id != packets::PLAYER_INVENTORY_WINDOW_ID {
                             debug!(
@@ -3193,6 +3289,9 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             Ok((id, payload)) if id == packets::PLAY_CLOSE_CONTAINER_C2S_ID => {
                 // P96：C2S 关闭容器（19，包体仅 VarInt window_id）。只清观看关系，
                 // 27 槽内容按坐标留存（重开仍见）；未知/截断包只忽略，不断线。
+                // P127：窗口 10 关窗 = 两槽退回背包/光标（退不下则留回会话，
+                // 见 anvil::close_anvil_gui 头注）；退料后刷背包全量让客户端
+                // 立刻看见回包物品，随后落盘。开关关时什么都不做。
                 if let Ok((window_id, _)) = packets::decode_close_container(&payload) {
                     if window_id == chest::WINDOW_ID {
                         if let Some(ds) = &opts.drops {
@@ -3201,6 +3300,20 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             //（末影只清观看、不删异空间，见 ender_chest close）。
                             ds.close_chest(opts.conn_id);
                             ds.close_ender_chest(opts.conn_id);
+                        }
+                    } else if opts.anvil_repair
+                        && window_id == mc_world::anvil::WINDOW_ID
+                    {
+                        if let Some(ds) = &opts.drops {
+                            if anvil::close_anvil_gui(ds, opts.conn_id) {
+                                if let Err(e) =
+                                    send_full_inventory(stream, opts, ds).await
+                                {
+                                    debug!("play uuid={} anvil close sync failed ({e}), closing", profile.uuid);
+                                    break;
+                                }
+                                ds.save_inventory(opts.conn_id, &conn_user);
+                            }
                         }
                     }
                 }

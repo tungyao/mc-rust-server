@@ -16,8 +16,8 @@
 //! 内存锁之后做（P38 锁纪律）。ticker 只推进内存态，完成/变更时直写 redb。
 
 use super::{
-    BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState, DropState,
-    EnchantSession, FurnaceSession, SmithSession, StoneSession,
+    AnvilSession, BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState,
+    DropState, EnchantSession, FurnaceSession, SmithSession, StoneSession,
 };
 use mc_world::store::{self as S, CraftSnapshot, craft_container_key};
 use tracing::{debug, warn};
@@ -483,6 +483,93 @@ fn decode_enchant(b: &[u8]) -> Option<EnchantSession> {
     Some(EnchantSession { x, y, z, input, lapis, power, selected, last_data: None })
 }
 
+/// P127 附魔同口径的组件栈槽编码（flag + id + count + potion + 组件块；
+/// 空槽 9 字节占位，与 `encode_enchant` 输入槽字节形一致）。
+fn w_comp_stack(out: &mut Vec<u8>, s: &Option<mc_world::inventory_components::StackWithComponents>) {
+    match s {
+        Some(st) => {
+            out.push(1);
+            w_i32(out, st.item_id);
+            w_i32(out, st.count);
+            match st.potion {
+                Some(p) => {
+                    out.push(1);
+                    w_u32(out, p);
+                }
+                None => out.extend_from_slice(&[0, 0, 0, 0, 0]),
+            }
+            mc_world::inventory_components::encode_components_block(
+                out,
+                &st.components,
+                &st.removed,
+            );
+        }
+        None => out.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    }
+}
+
+fn r_comp_stack(
+    r: &mut Reader,
+    b: &[u8],
+) -> Option<Option<mc_world::inventory_components::StackWithComponents>> {
+    let flag = r.u8()?;
+    if flag == 1 {
+        let item_id = r.i32()?;
+        let count = r.i32()?;
+        if count <= 0 || count > 64 {
+            return None;
+        }
+        let potion_flag = r.u8()?;
+        let potion = if potion_flag == 1 {
+            Some(r.u32()?)
+        } else {
+            let _ = r.u32()?;
+            None
+        };
+        let mut off = r.off;
+        let (components, removed) =
+            mc_world::inventory_components::decode_components_block(b, &mut off).ok()?;
+        r.off = off;
+        Some(Some(mc_world::inventory_components::StackWithComponents {
+            item_id,
+            count,
+            potion,
+            components,
+            removed,
+        }))
+    } else {
+        let _ = r.i32()?;
+        let _ = r.i32()?;
+        Some(None)
+    }
+}
+
+/// P127：铁砧快照 = 版本 + last_saved + pos + 输入栈 + 附加栈（两栈皆
+/// 组件块口径同附魔）。结果槽是 `(输入,附加,玩家等级)` 纯函数重算，
+/// 不落盘（断线重开右键即得同一预览）。
+fn encode_anvil(s: &AnvilSession, last_saved: u64) -> Vec<u8> {
+    let mut out = vec![VER];
+    w_u64(&mut out, last_saved);
+    w_i32(&mut out, s.x);
+    w_i32(&mut out, s.y);
+    w_i32(&mut out, s.z);
+    w_comp_stack(&mut out, &s.input);
+    w_comp_stack(&mut out, &s.additional);
+    out
+}
+
+fn decode_anvil(b: &[u8]) -> Option<AnvilSession> {
+    let mut r = Reader { b, off: 0 };
+    if r.u8()? != VER {
+        return None;
+    }
+    let _saved = r.u64()?;
+    let (x, y, z) = (r.i32()?, r.i32()?, r.i32()?);
+    let input = r_comp_stack(&mut r, b)?;
+    let additional = r_comp_stack(&mut r, b)?;
+    Some(AnvilSession { x, y, z, input, additional })
+}
+
 // ---------------------------------------------------------------------------
 // DropState 方法：落盘 / 恢复 / 营火共享
 // ---------------------------------------------------------------------------
@@ -665,7 +752,32 @@ impl DropState {
         }
     }
 
-    /// Join 时恢复五种窗口会话（只填内存，不补发任何包；GUI 重开同坐标即见）。
+    // --- P127 anvil（与 enchant 同口径：有料才存，空会话删快照防僵尸恢复） ---
+
+    fn anvil_live(s: &AnvilSession) -> bool {
+        s.input.is_some() || s.additional.is_some()
+    }
+
+    pub fn persist_anvil_session(&self, conn_id: u64, owner: &str) {
+        if !self.store_or_skip("anvil") || owner.is_empty() {
+            return;
+        }
+        let Some(session) = self.anvil_session(conn_id) else { return };
+        let Some(store) = &self.store else { return };
+        let key = S::anvil_session_key(owner, (session.x, session.y, session.z));
+        if !Self::anvil_live(&session) {
+            if let Err(e) = store.delete_raw_block_entity(&key) {
+                warn!("anvil persist delete failed ({e})");
+            }
+            return;
+        }
+        let val = encode_anvil(&session, now_unix());
+        if let Err(e) = store.save_raw_block_entity(&key, &val) {
+            warn!("anvil persist failed ({e})");
+        }
+    }
+
+    /// Join 时恢复六种窗口会话（只填内存，不补发任何包；GUI 重开同坐标即见）。
     pub fn restore_window_sessions(&self, conn_id: u64, owner: &str) {
         if !self.craft_session_persist() || owner.is_empty() {
             return;
@@ -692,9 +804,13 @@ impl DropState {
             self.enchant.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, s.clone());
             debug!("enchant session restored conn_id={conn_id} owner={owner}");
         }
+        if let Some(s) = Self::pick_latest(get("anvil|"), owner, decode_anvil) {
+            self.anvil.lock().unwrap_or_else(|p| p.into_inner()).insert(conn_id, s.clone());
+            debug!("anvil session restored conn_id={conn_id} owner={owner}");
+        }
     }
 
-    /// 断线时落五种窗口会话（调用点在 `unload_inventory`，uuid 还在 map 里）。
+    /// 断线时落六种窗口会话（调用点在 `unload_inventory`，uuid 还在 map 里）。
     pub fn persist_window_sessions(&self, conn_id: u64, user_tag: &str) {
         let owner = self
             .player_uuids
@@ -708,6 +824,7 @@ impl DropState {
         self.persist_smith_session(conn_id, &owner);
         self.persist_brew_session(conn_id, &owner);
         self.persist_enchant_session(conn_id, &owner);
+        self.persist_anvil_session(conn_id, &owner);
     }
 
     // --- campfire 共享 ---
@@ -1113,6 +1230,61 @@ impl DropState {
     /// P106：在附魔台会话锁内执行闭包（锁顺序：先 enchant、再 inventory）。
     pub fn with_enchant<R>(&self, conn_id: u64, f: impl FnOnce(&mut EnchantSession) -> R) -> Option<R> {
         self.enchant.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
+    }
+
+    /// P127：右键铁砧后开会话（同格重复开保留两槽；跨格重开先把旧会话
+    /// 落盘再建新会话，与 enchant 同口径）。
+    pub fn open_anvil(&self, conn_id: u64, x: i32, y: i32, z: i32) {
+        let same = self
+            .anvil
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&conn_id)
+            .map(|s| (s.x, s.y, s.z) == (x, y, z))
+            .unwrap_or(false);
+        if same {
+            return;
+        }
+        if let Some(owner) = self.session_owner(conn_id) {
+            self.persist_anvil_session(conn_id, &owner);
+        }
+        self.anvil.lock().unwrap_or_else(|p| p.into_inner()).insert(
+            conn_id,
+            AnvilSession { x, y, z, input: None, additional: None },
+        );
+    }
+
+    /// P127：关窗时摘除会话并删落盘快照，返回 `(pos, input, additional)`；
+    /// 调用方（GUI 层）负责把两槽退回背包/光标（退不下的余量必须放回
+    /// 会话并重落盘，不许吞物）。无会话返回 None。
+    pub fn close_anvil(
+        &self,
+        conn_id: u64,
+    ) -> Option<((i32, i32, i32), Option<mc_world::inventory_components::StackWithComponents>, Option<mc_world::inventory_components::StackWithComponents>)> {
+        let old = self
+            .anvil
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&conn_id)?;
+        if let Some(store) = &self.store {
+            if let Some(owner) = self.session_owner(conn_id) {
+                let key = S::anvil_session_key(&owner, (old.x, old.y, old.z));
+                if let Err(e) = store.delete_raw_block_entity(&key) {
+                    warn!("anvil close delete snapshot failed ({e})");
+                }
+            }
+        }
+        Some(((old.x, old.y, old.z), old.input, old.additional))
+    }
+
+    /// P127：铁砧会话快照。
+    pub fn anvil_session(&self, conn_id: u64) -> Option<AnvilSession> {
+        self.anvil.lock().unwrap_or_else(|p| p.into_inner()).get(&conn_id).cloned()
+    }
+
+    /// P127：在铁砧会话锁内执行闭包（锁顺序：先 anvil、再 inventory）。
+    pub fn with_anvil<R>(&self, conn_id: u64, f: impl FnOnce(&mut AnvilSession) -> R) -> Option<R> {
+        self.anvil.lock().unwrap_or_else(|p| p.into_inner()).get_mut(&conn_id).map(f)
     }
 
     /// P68：右键炉子/高炉/烟熏炉后开会话（同格重复开保留进度；换格/换种先落旧盘）。
@@ -1838,6 +2010,84 @@ mod tests {
         ds.load_inventory_with_uuid(9, "EnchantPersist", uuid);
         let again = ds.enchant_session(9).expect("old pos snapshot must remain latest non-empty");
         assert_eq!(again.input, Some(stack));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P127：铁砧快照 codec 往返（双槽组件保真、空槽占位对齐、坏 count 拒绝）。
+    #[test]
+    fn anvil_codec_roundtrip_preserves_both_stacks() {
+        use mc_protocol::packets::ComponentEntry;
+        let mut left = mc_world::inventory_components::StackWithComponents {
+            item_id: mc_world::tools::PICKAXES[3].item_id,
+            count: 1,
+            potion: None,
+            components: vec![ComponentEntry::damage(50)],
+            removed: Vec::new(),
+        };
+        mc_world::enchanting::write_enchantment(
+            &mut left,
+            mc_world::enchanting::FORTUNE_HOLDER,
+            2,
+        );
+        let right = mc_world::inventory_components::StackWithComponents {
+            item_id: mc_world::tools::PICKAXES[3].item_id,
+            count: 1,
+            potion: None,
+            components: vec![ComponentEntry::damage(90)],
+            removed: vec![14],
+        };
+        let s = AnvilSession { x: 5, y: 64, z: -3, input: Some(left.clone()), additional: Some(right.clone()) };
+        let d = decode_anvil(&encode_anvil(&s, 42)).expect("roundtrip");
+        assert_eq!((d.x, d.y, d.z), (5, 64, -3));
+        assert_eq!(d.input, Some(left), "left stack incl. components must survive");
+        assert_eq!(d.additional, Some(right.clone()), "right stack incl. removed must survive");
+        // 空槽往返（9 字节占位对齐）。
+        let e = AnvilSession { x: 0, y: 64, z: 0, input: None, additional: Some(right.clone()) };
+        let d2 = decode_anvil(&encode_anvil(&e, 1)).expect("empty-left roundtrip");
+        assert_eq!((d2.input, d2.additional), (None, Some(right)));
+        // 截断（在首槽中段）拒绝。
+        assert!(decode_anvil(&encode_anvil(&s, 42)[..12]).is_none());
+        // 版本不对拒绝。
+        let mut bad = encode_anvil(&s, 42);
+        bad[0] = 0x7F;
+        assert!(decode_anvil(&bad).is_none());
+    }
+
+    /// P127：铁砧会话断线落 `anvil|` 快照、重进恢复；同坐标右键保留；
+    /// 跨格开新砧不覆盖旧坐标快照（与 enchant 同口径）。
+    #[test]
+    fn anvil_session_survives_disconnect_and_reconnect() {
+        let (ds, dir) = redb();
+        let uuid = "550e8400-e29b-41d4-a716-4466554400a1";
+        ds.load_inventory_with_uuid(7, "AnvilPersist", uuid);
+        ds.open_anvil(7, 4, 64, 4);
+        let pick = mc_world::tools::PICKAXES[3].item_id;
+        let mk = |dmg: i32| mc_world::inventory_components::StackWithComponents {
+            item_id: pick,
+            count: 1,
+            potion: None,
+            components: vec![mc_protocol::packets::ComponentEntry::damage(dmg)],
+            removed: Vec::new(),
+        };
+        ds.with_anvil(7, |s| {
+            s.input = Some(mk(50));
+            s.additional = Some(mk(90));
+        });
+        ds.unload_inventory(7, "AnvilPersist");
+        assert!(ds.anvil_session(7).is_none(), "memory session must be released on unload");
+        ds.load_inventory_with_uuid(8, "AnvilPersist", uuid);
+        let restored = ds.anvil_session(8).expect("anvil session must restore");
+        assert_eq!(restored.input, Some(mk(50)));
+        assert_eq!(restored.additional, Some(mk(90)));
+        ds.open_anvil(8, 4, 64, 4);
+        assert_eq!(ds.anvil_session(8).unwrap().input, Some(mk(50)), "same pos reopen keeps slots");
+        ds.open_anvil(8, 9, 64, 9);
+        let cur = ds.anvil_session(8).unwrap();
+        assert!(cur.input.is_none() && cur.additional.is_none(), "cross-pos open starts empty");
+        ds.unload_inventory(8, "AnvilPersist");
+        ds.load_inventory_with_uuid(9, "AnvilPersist", uuid);
+        let again = ds.anvil_session(9).expect("old pos snapshot must remain latest non-empty");
+        assert_eq!(again.input, Some(mk(50)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -144,6 +144,18 @@ pub struct EnchantSession {
     pub last_data: Option<[i16; mc_world::enchanting::CONTAINER_DATA_COUNT]>,
 }
 
+/// P127 铁砧会话：右键铁砧后按连接登记；槽 0 输入 / 1 附加，两槽皆带
+/// 通用组件（左件的 damage/enchantments 全在栈里，结果是纯函数重算、
+/// 不落盘；断线经 `session_persist` 按 P113 附魔同口径落盘恢复）。
+#[derive(Debug, Clone)]
+pub struct AnvilSession {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub input: Option<mc_world::inventory_components::StackWithComponents>,
+    pub additional: Option<mc_world::inventory_components::StackWithComponents>,
+}
+
 /// P69 锻造会话：右键锻造台后按连接登记；槽 template/base/addition。
 /// **MVP**：只存内存会话（不写存档），断线即丢（与 StoneSession 同口径）。
 #[derive(Debug, Clone)]

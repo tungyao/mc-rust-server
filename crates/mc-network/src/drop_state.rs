@@ -54,7 +54,7 @@ pub use lingering::{
 pub use mob::MobSyncedState;
 pub use projectile::ArrowSyncedState;
 pub use sessions::{
-    BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState,
+    AnvilSession, BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState,
     EnchantSession, EnderChestSession, EnderChestWatch, FurnaceSession, PendingDrink,
     SmithSession, StoneSession,
 };

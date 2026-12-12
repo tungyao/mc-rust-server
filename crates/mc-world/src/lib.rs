@@ -1,6 +1,7 @@
 //! mc-world: Chunk 存储 + 生成 + 存档，不依赖网络
 //! 对标 FerrumC world + SteelMC parity 思路
 pub mod blockitems; // P64：通用方块物品口径（同名即方块物品）
+pub mod anvil; // P127：铁砧合并/材料修理纯逻辑（窗口 10/menu 8）
 pub mod brewing; // P69：酿造 279（含 potion_contents 组分，服务端按槽跟踪类型）
 pub mod crafting;
 pub mod crops;

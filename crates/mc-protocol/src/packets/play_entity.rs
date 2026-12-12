@@ -63,6 +63,19 @@ pub const PLAY_OPEN_SCREEN_S2C_ID: i32 = super::packet_id("clientbound.play", "o
 ///  （`0x08` + payload 直写，无空根名），不是 `writeNbt` 具名形式。
 /// `server.toml::workbench_menu_id` 仍可覆盖以便 A/B；真机抓包可作为最终复核。
 pub const CRAFTING_MENU_TYPE_ID: i32 = 12;
+/// P127 铁砧菜单 `anvil` = **8**（双源一致才发 GUI，不猜字节）：
+/// 1. jar 源：上方 `MenuType.<clinit>` 注册序 `generic_9x1..9x6(0–5),
+///    generic_3x3(6), crafter_3x3(7), anvil(8), …`（与已真机校准的
+///    crafting=12 同一推导链互证）。
+/// 2. Pumpkin 源（只读参照，**26.3 钉版** `0.2.2+26.3-26.60`）：
+///    `crates/pumpkin-data/src/generated/screen.rs` 的 `WindowType` 枚举序
+///    `Generic9x1(0)/…/Crafter3x3(7)/Anvil(8)/Beacon(9)/…`，与其
+///    `assets/screens.json` 同序列表一致。
+/// 注意：Pumpkin master 在 26.3 之后插入了 `Jukebox`（会把 Anvil 推到 9），
+/// 那是新版本口径，**不适用**于本服 26.3/777 目标——引用 Pumpkin 时必须
+/// 钉 26.3 版本。标题口径同工作台（P57）：纯文本无名 StringTag
+/// （`OpenScreen::encode_body` 已是该形），无 menu 附加字段。
+pub const ANVIL_MENU_TYPE_ID: i32 = 8;
 /// P106: 同一条 `MenuType.<clinit>` 推导链的 enchantment（紧随 crafting=12）。
 pub const ENCHANTMENT_MENU_TYPE_ID: i32 = 13;
 /// P67: jar MenuType.<clinit> ldc顺序真值 crafting(12) enchantment(13) furnace(14) grindstone(15) hopper(16) lectern(17) loom(18) merchant(19) shulker_box(20) smithing(21) smoker(22) cartography_table(23) stonecutter(24)；切石机 INPUT=0/RESULT=1，经C2S container_button_click(0x11)选配方。
