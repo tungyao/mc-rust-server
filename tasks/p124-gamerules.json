@@ -1,13 +1,18 @@
 {
   "id": "p124-gamerules",
   "title": "p124 gamerule真系统:doDaylightCycle/doWeatherCycle/mobGriefing/keepInventory落盘+效果接线(P95/P120/P122残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p124",
   "priority": "p2",
   "deps": [],
   "branch": "p124-gamerules",
   "created": "2026-12-12T07:50:48+00:00",
-  "updated": "2026-12-12T07:50:48+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T08:20:05+00:00",
+  "detail": "gamerule真系统:四条规则(meta四键组,不升schema,旧库缺省原版值)统一入口set_gamerule先落盘后改内存;/gamerule命令(声明收窄4条,余回Unknown)+POST /api/gamerule共用写入,/api/world暴露值;doDaylightCycle冻相位停周期set_time/doWeatherCycle冻段手动永久/mobGriefing关只伤实体不毁方块/keepInventory保留全背包;611f731;world337+network323+command6+weather2+hostile1+survival5+server53/gamerule e2e1(合并后,含hostile测试追加冲突手工合并)",
+  "files": [
+    "mc-world/gamerules.rs",
+    "mc-world/store/p124.rs",
+    "login_route/command_exec.rs",
+    "admin.rs"
+  ]
 }
