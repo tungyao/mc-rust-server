@@ -40,14 +40,31 @@ fn data_body(mob: &MobEntity) -> Vec<u8> {
     let mut body = Vec::new();
     packets::MobEntityData {
         entity_id: mob.id,
-        // P120：苦力怕点火闪烁代偿——用既有 flags 字段 bit0（on-fire，见
-        // play_mob 文件头双源字段表）随引信相位闪烁；真 swell 元数据索引
-        // 未双源确认不发明新布局（残留）。其余生物恒 0，旧包流不变。
-        flags: if mob.fuse_flash_on() { 1 } else { 0 },
+        // P132：flags 拆分边界——bit0（on-fire）不再被苦力怕引信借用
+        // （P120 代偿已移除，见 `creeper_data_body`）；其余生物此前也
+        // 恒 0，故现全实体恒 0，`MobEntityData` 包流对非苦力怕不变。
+        flags: 0,
         custom_name: mob.custom_name.clone(),
         no_gravity: false,
         health: mob.hp,
         baby: mob.baby,
+    }
+    .encode_body(&mut body);
+    body
+}
+
+/// P132：苦力怕真 swell 元数据包体（index 16 VarInt swell_dir + 18
+/// Boolean ignited；双源见 `play_mob::CreeperEntityData`）。只在
+/// swell_dir 翻转（点火 -1→1 / 泄压 1→-1）或首次进视距时发——进度
+/// 与闪烁由客户端按方向本地累加，故一次引信至多 2 包（P120 代偿
+/// 约 10 包/次，见测试注）。`ignited` 恒 false：邻近点火不等于手动
+/// 火石点火（置真会顶回泄压方向），火石点火未实现。
+fn creeper_data_body(mob: &MobEntity) -> Vec<u8> {
+    let mut body = Vec::new();
+    packets::CreeperEntityData {
+        entity_id: mob.id,
+        swell_dir: mob.creeper_swell_dir(),
+        ignited: false,
     }
     .encode_body(&mut body);
     body
@@ -198,6 +215,19 @@ pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
                 opts.threshold,
             )
             .await?;
+            // P132：苦力怕进视距补发真 swell_dir（首次可见时若已在点火，
+            // 客户端据此从本地 0 起累加；非苦力怕不受影响）。须排在
+            // `MobEntityData` 之后：后者 index16 是 Ageable 的 baby
+            // Boolean，与苦力怕 index16 VarInt 同号，后发者为准。
+            if mob.is_creeper() {
+                write_packet_any(
+                    stream,
+                    packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+                    &creeper_data_body(mob),
+                    opts.threshold,
+                )
+                .await?;
+            }
             drops.mob_mark_known(opts.conn_id, mob.id);
             drops.mob_set_synced(opts.conn_id, mob.id, MobSyncedState::from_mob(mob));
             continue;
@@ -216,6 +246,17 @@ pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
                 opts.threshold,
             )
             .await?;
+            // P132：同上，苦力怕补一次当前 swell_dir（缺该包客户端方向
+            // 仍停留在缺省 -1，点火中首次可见会漏膨胀）。
+            if mob.is_creeper() {
+                write_packet_any(
+                    stream,
+                    packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+                    &creeper_data_body(mob),
+                    opts.threshold,
+                )
+                .await?;
+            }
             drops.mob_set_synced(opts.conn_id, mob.id, cur);
             continue;
         };
@@ -233,6 +274,19 @@ pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
                 stream,
                 packets::PLAY_SET_ENTITY_DATA_S2C_ID,
                 &data_body(mob),
+                opts.threshold,
+            )
+            .await?;
+        }
+        // P132：swell_dir 独立差分——只在点火/泄压翻转时发一包
+        // `CreeperEntityData`（频控 = 方向变化驱动，无周期重发；引信
+        // 进行中的逐 tick 推进不发包，进度由客户端本地累加）。
+        // 与 hp/名字同拍变化时排在 `MobEntityData` 之后。
+        if mob.is_creeper() && prev.creeper_swell_dir != cur.creeper_swell_dir {
+            write_packet_any(
+                stream,
+                packets::PLAY_SET_ENTITY_DATA_S2C_ID,
+                &creeper_data_body(mob),
                 opts.threshold,
             )
             .await?;
@@ -432,7 +486,13 @@ mod tests {
     }
 
     #[test]
-    fn fusing_creeper_data_body_sets_flash_flag() {
+    fn fusing_creeper_sends_swell_dir_not_flash_flag() {
+        // P132 期望变更（有据）：P120 用 MobEntityData.flags bit0 以
+        // 150ms 相位翻转代偿闪烁；双源确认真字段为 index16 VarInt
+        // swell_dir（-1/1）后改发 `CreeperEntityData`，flags 恒 0。
+        // 包量：旧相位每 3 tick 翻转、30 tick 引信约 10 个相位
+        // → 约 10 包/引信/视者；新口径方向翻转才发（点火+泄压至多
+        // 2 包；引爆时实体直接移除、不再发泄压包）。
         let mut mob = {
             let mut mobs = mc_world::MobEntities::new();
             let creeper = mc_world::spec_by_name("creeper").unwrap().entity_type_id;
@@ -440,12 +500,43 @@ mod tests {
                 .unwrap();
             mobs.get(1000).unwrap().clone()
         };
+        // 未点火：flags 0、swell_dir -1、ignited false。
         let (data, _) = packets::MobEntityData::decode_body(&data_body(&mob)).unwrap();
         assert_eq!(data.flags, 0, "unfused creeper keeps P102 zero flags");
-        mob.creeper_fuse_ticks = mc_world::CREEPER_FUSE_TICKS; // 相位 on
-        assert!(mob.fuse_flash_on());
+        let (creep, _) = packets::CreeperEntityData::decode_body(&creeper_data_body(&mob)).unwrap();
+        assert_eq!(
+            creep,
+            packets::CreeperEntityData { entity_id: 1000, swell_dir: -1, ignited: false }
+        );
+        // 点火：flags 仍 0（bit0 代偿已移除），swell_dir 翻为 1；
+        // ignited 保持 false（邻近点火 != 手动火石点火，见协议层注）。
+        mob.creeper_fuse_ticks = mc_world::CREEPER_FUSE_TICKS;
+        assert!(mob.is_fusing());
         let (data, _) = packets::MobEntityData::decode_body(&data_body(&mob)).unwrap();
-        assert_eq!(data.flags, 1, "fuse flash phase uses existing flags bit0");
+        assert_eq!(data.flags, 0, "fusing creeper must not borrow flags bit0 anymore");
+        let (creep, _) = packets::CreeperEntityData::decode_body(&creeper_data_body(&mob)).unwrap();
+        assert_eq!(creep.swell_dir, 1, "fusing direction +1");
+        assert!(!creep.ignited, "proximity fuse must not set manual-ignite flag");
+        // 客户端本地累加模型（vanilla/Pumpkin 同款 tick 口径，
+        // swell += dir 钳 0..30）：点火期间进度单调递增，泄压后回落。
+        // 服务端在此期间不逐 tick 发包——方向不变即零差分。
+        let mut client_swell: i32 = 0;
+        while mob.creeper_fuse_ticks > 1 {
+            assert_eq!(mob.creeper_swell_dir(), 1, "direction stays +1 while fusing");
+            let prev = client_swell;
+            client_swell = (client_swell + mob.creeper_swell_dir())
+                .clamp(0, i32::from(mc_world::CREEPER_FUSE_TICKS));
+            assert!(client_swell > prev, "client swelling must increase while fusing");
+            mob.creeper_fuse_ticks -= 1;
+        }
+        assert_eq!(client_swell, 29, "after 29 fusing ticks client swell is 29/30");
+        // 泄压（模拟目标离开）：swell_dir 回 -1，客户端膨胀随之回落。
+        mob.creeper_fuse_ticks = 0;
+        assert_eq!(mob.creeper_swell_dir(), -1, "defused direction back to -1");
+        let (creep, _) = packets::CreeperEntityData::decode_body(&creeper_data_body(&mob)).unwrap();
+        assert_eq!(creep.swell_dir, -1);
+        client_swell = (client_swell + creep.swell_dir).clamp(0, 30);
+        assert_eq!(client_swell, 28, "defuse tick decrements client swelling by 1");
     }
 
     #[test]
@@ -466,13 +557,17 @@ mod tests {
         hurt.hp = 8.0;
         assert!(a.same_place(&hurt));
         assert!(!a.same_data(&hurt));
-        // P120：引信闪烁相位翻转也算元数据变化（触发 0x65 补发）。
-        let mut flash = a.clone();
-        flash.fuse_flash = true;
-        assert!(a.same_place(&flash));
+        // P132：swell_dir 翻转走独立差分（CreeperEntityData 包），不进
+        // same_data——纯点火/泄压不得触发 MobEntityData 重发，但字段
+        // 不等会让 tick 落盘新已同步状态（prev != cur）。
+        let mut swell = a.clone();
+        swell.creeper_swell_dir = 1;
+        assert!(a.same_place(&swell));
         assert!(
-            !a.same_data(&flash),
-            "fuse flash phase must resend metadata"
+            a.same_data(&swell),
+            "swell_dir is a separate diff channel, not MobEntityData"
         );
+        assert_ne!(a, swell, "swell flip must update stored synced state");
+        assert_eq!(a.creeper_swell_dir, -1, "pig (non-creeper) swell sentinel");
     }
 }

@@ -396,16 +396,22 @@ impl MobEntity {
         self.type_name() == "skeleton"
     }
 
-    /// P120：引信是否点燃中（同步层据此在既有 SetEntityData flags 上闪烁）。
+    /// P120：引信是否点燃中（同步层据此发真 swell_dir，见下）。
     pub fn is_fusing(&self) -> bool {
         self.creeper_fuse_ticks > 0
     }
 
-    /// P120：闪白代偿相位：点火期间每 3 tick（150ms）一相，同步层用既有
-    /// `MobEntityData.flags` bit0（on-fire，见 play_mob 文件头）表达闪烁；
-    /// 真 creeper swell 元数据索引未双源确认，本轮不发（残留）。
-    pub fn fuse_flash_on(&self) -> bool {
-        self.creeper_fuse_ticks > 0 && (self.creeper_fuse_ticks / 3) % 2 == 0
+    /// P132：真 swell 元数据方向（双源见 `play_mob::CreeperEntityData`）：
+    /// 点火中 1、其余（未点火/已泄压/非苦力怕）-1。客户端收到方向后
+    /// 本地逐 tick 累加膨胀量（钳 0..30）呈现膨胀+闪烁，故服务端只
+    /// 在点火/泄压翻转时发差分、不发进度值。P120 的 flags bit0
+    /// 150ms 相位代偿已于本轮移除（不再借用 on-fire 位）。
+    pub fn creeper_swell_dir(&self) -> i32 {
+        if self.is_creeper() && self.creeper_fuse_ticks > 0 {
+            1
+        } else {
+            -1
+        }
     }
 
     /// P109：所属大类（后台 `GET /api/mobs` 返回；与规格表一致）。
@@ -1943,6 +1949,40 @@ mod tests {
                 .copied()
                 .unwrap_or(crate::AIR_BLOCK_ID)),
             "endpoint voxels are exempt"
+        );
+    }
+
+    #[test]
+    fn creeper_swell_dir_is_direction_not_progress() {
+        // P132：真 swell_dir 只取 -1/1（双源见 play_mob 结构体注）；
+        // 膨胀进度由客户端按方向本地累加，本服状态只暴露方向。
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, creeper_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        assert_eq!(mobs.get(1000).unwrap().creeper_swell_dir(), -1, "unfused idle");
+        let near = (2.5, 65.0, 0.5, 42u64);
+        mobs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        let e = mobs.get(1000).unwrap();
+        assert!(e.is_fusing());
+        assert_eq!(e.creeper_swell_dir(), 1, "fusing direction +1");
+        // 非苦力怕恒 -1（同步层据此对非苦力怕不发 creeper 包）。
+        mobs.spawn(
+            1001,
+            spec_by_name("zombie").unwrap().entity_type_id,
+            (3.5, 65.0, 0.5),
+            65.0,
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(mobs.get(1001).unwrap().creeper_swell_dir(), -1);
+        // 泄压（目标离开）回 -1。
+        let far = (10.5, 65.0, 0.5, 42u64);
+        mobs.tick_with_support_and_targets(flat_rest, |_| Some(far));
+        assert_eq!(
+            mobs.get(1000).unwrap().creeper_swell_dir(),
+            -1,
+            "defused direction back to -1"
         );
     }
 

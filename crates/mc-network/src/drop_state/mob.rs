@@ -21,10 +21,12 @@ pub struct MobSyncedState {
     pub on_ground: bool,
     pub hp: f32,
     pub custom_name: Option<String>,
-    /// P120：苦力怕引信闪烁相位（每 3 tick 一相）；非苦力怕/未点火恒 false。
-    /// 进 `same_data`：相位翻转即补发 SetEntityData 0x65（flags bit0），
-    /// 连接侧只做差集发包、不推进引信（推进只在唯一 ticker）。
-    pub fuse_flash: bool,
+    /// P132：苦力怕真 swell 方向（-1 未点火/泄压、1 点火中；非苦力怕恒 -1，
+    /// 见 [`MobEntity::creeper_swell_dir`]）。与 `same_data`（hp/名字，
+    /// 走 `MobEntityData`）分开差分：本字段变化走独立的
+    /// `CreeperEntityData` 包（index 16/18），连接侧只做差集发包、
+    /// 不推进引信（推进只在唯一 ticker）。P120 的闪烁相位已移除。
+    pub creeper_swell_dir: i32,
 }
 
 impl MobSyncedState {
@@ -36,7 +38,7 @@ impl MobSyncedState {
             on_ground: mob.on_ground,
             hp: mob.hp,
             custom_name: mob.custom_name.clone(),
-            fuse_flash: mob.fuse_flash_on(),
+            creeper_swell_dir: mob.creeper_swell_dir(),
         }
     }
 
@@ -48,10 +50,10 @@ impl MobSyncedState {
             && self.on_ground == other.on_ground
     }
 
+    /// 只比走 `MobEntityData` 的 hp/名字；swell_dir 走独立差分
+    /// （见字段注），不在此比——纯点火/泄压不触发 `MobEntityData` 重发。
     pub fn same_data(&self, other: &Self) -> bool {
-        self.hp == other.hp
-            && self.custom_name == other.custom_name
-            && self.fuse_flash == other.fuse_flash
+        self.hp == other.hp && self.custom_name == other.custom_name
     }
 }
 
