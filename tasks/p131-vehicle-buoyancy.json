@@ -1,13 +1,17 @@
 {
   "id": "p131-vehicle-buoyancy",
   "title": "p131 载具浮力:船随水面浮沉(矿车轨道视可行性,P107残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p131",
   "priority": "p3",
   "deps": [],
   "branch": "p131-vehicle-buoyancy",
   "created": "2026-12-12T08:42:23+00:00",
-  "updated": "2026-12-12T08:42:23+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T09:18:45+00:00",
+  "detail": "船浮力:五列采样±2窗口最高水面(level折算满格y+1/1-7按(8-l)/8/falling钳1/8),吃水-0.35自定简化(量级互证船高0.5625/ride_height),每tick钳0.05趋近,离水落既有支撑面,空船亦浮;ticker两路径均经broadcast_boat_moves扇出MoveVehicle;矿车门禁defer(shape<->state无既验解码+缺速度/连通状态),有位置不变pin测试;890a8e6;world360+network354+vehicle3/mob3/hostile1/skeleton1/potion11(合并后,含tick/hostile/mob三冲突手工合并)",
+  "files": [
+    "mc-world/vehicle.rs",
+    "drop_state/vehicle.rs",
+    "mc-world/mob.rs"
+  ]
 }
