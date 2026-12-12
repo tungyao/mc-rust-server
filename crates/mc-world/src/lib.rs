@@ -14,6 +14,7 @@ pub mod inventory_potion; // P77：背包组分扩展（与 inventory 同体的�
 pub mod items;
 pub mod load;
 pub mod potion_effects; // P94：药水 holder -> 状态效果映射 + 活跃效果纯状态
+pub mod projectile; // P125：投射物一期（箭池/物理/碰撞纯逻辑；骷髅开火意图在 mob）
 pub mod survival;
 pub mod mutable;
 pub mod redstone; // P101：红石信号 MVP（纯逻辑 + MutableWorld 派生 overlay）
@@ -51,6 +52,16 @@ pub use mob::{
     HostileAttack, HOSTILE_AGGRO_HEIGHT, HOSTILE_AGGRO_RADIUS, HOSTILE_ATTACK_COOLDOWN_TICKS,
     HOSTILE_ATTACK_DAMAGE, HOSTILE_ATTACK_RANGE, HOSTILE_CHASE_SPEED, KNOCKBACK_DAMPING,
     KNOCKBACK_EPS, vehicle_specs,
+};
+pub use projectile::{
+    arrow_entity_type_id, skeleton_shot, ArrowEntity, ArrowMobHit, ArrowPlayerHit,
+    ProjectileEntities, ProjectileOwner, ProjectileTickOutcome, SkeletonShot,
+    ARROW_DAMAGE, ARROW_ENTITY_TYPE_NAME, ARROW_GRAVITY_BLOCKS_PER_SECOND2,
+    ARROW_HIT_RADIUS, ARROW_MAX_LIFE_TICKS, ARROW_OWNER_GRACE_TICKS,
+    ARROW_SPAWN_OFFSET_BLOCKS, ARROW_SPEED_BLOCKS_PER_SECOND, ARROW_SUBSTEP_MAX_BLOCKS,
+    ARROW_TARGET_CENTER_HEIGHT, PROJECTILE_TICK_SECONDS, SKELETON_MAX_FIRE_RANGE,
+    SKELETON_MIN_FIRE_RANGE, SKELETON_SCATTER_PITCH_DEG, SKELETON_SCATTER_YAW_DEG,
+    SKELETON_SHOOT_COOLDOWN_TICKS,
 };
 pub use inventory::PlayerInventory;
 pub use inventory_components::StackWithComponents;

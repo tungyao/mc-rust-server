@@ -932,6 +932,11 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.potion_effects {
         crate::lingering_sync::tick_lingering_clouds(stream, opts, drops, view).await?;
     }
+    // P125：箭差集同步同节拍（推进只在唯一 ticker 的敌对战斗步，本处只发包）；
+    // 敌对战斗开关关时 tick 内部门控零包。独立 known 集，不干扰前述差集。
+    if opts.with_hostile_combat {
+        crate::projectile_sync::tick_arrows(stream, opts, drops, view).await?;
+    }
     Ok(())
 }
 

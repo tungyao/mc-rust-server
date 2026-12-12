@@ -16,6 +16,7 @@ pub mod handshake_route;
 pub mod lingering_sync; // P123：区域效果云连接侧差集同步（池在 drop_state::lingering）
 pub mod login_route;
 pub mod mob_sync; // P102：生物连接侧差集同步 + 攻击结算（池在 mc-world::mob / drop_state::mob）
+pub mod projectile_sync; // P125：箭连接侧差集同步（池在 drop_state::projectile，不落盘）
 pub mod play_events;
 pub mod player_abilities;
 pub mod player_info;

@@ -232,6 +232,8 @@ impl DropState {
         self.mob_forget_conn(conn_id);
         // P123：区域效果云连接态随断线清理（云本体是全服池，不随单连接消失）。
         self.cloud_forget_conn(conn_id);
+        // P125：箭连接态随断线清理（箭本体是全服池，不随单连接消失）。
+        self.arrow_forget_conn(conn_id);
         // P108：打开的村民交易会话随断线清理；使用次数/库存是全服状态不随连接重置。
         self.trade_forget_conn(conn_id);
     }

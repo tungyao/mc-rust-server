@@ -4,7 +4,8 @@
 //! P109 在同一池上加敌对生物（僵尸/骷髅/蜘蛛）规格、确定性仇恨追击、接触攻击
 //! 冷却与击退速度分量（见 [`MobEntities::tick_with_support_and_targets`]）；
 //! P120 加苦力怕规格/引信引爆纯逻辑（[`CreeperExplosion`]）与全敌对共用的
-//! 直线视线遮挡（[`has_line_of_sight`]，仇恨/攻击前置门）。
+//! 直线视线遮挡（[`has_line_of_sight`]，仇恨/攻击前置门）；P125 在同 tick 内
+//! 给骷髅加开火意图（[`MobTickOutcome::shots`]，物理在 `crate::projectile`）。
 //! 驯服/繁殖/骑乘/交易接口仍只留门（[`MobSpec::category`]、`get_mut`/`teleport`/
 //! `set_custom_name`），不在本模块实现（p107 载具 / p108 交易在此之上扩展）。
 //!
@@ -23,6 +24,10 @@
 //! 与经验值是确定性常量表，见 [`MobSpec`]。
 
 use crate::items;
+use crate::projectile::{
+    skeleton_shot, SkeletonShot, SKELETON_MAX_FIRE_RANGE, SKELETON_MIN_FIRE_RANGE,
+    SKELETON_SHOOT_COOLDOWN_TICKS,
+};
 use crate::MIN_Y;
 use mc_core::ChunkPos;
 
@@ -362,6 +367,9 @@ pub struct MobEntity {
     /// P120：点火时的仇恨目标键（生产为玩家 conn_id）；引信仅当同一目标仍
     /// 可见（仇恨范围内且 LOS 通）且未离开点火距离时推进，见 tick 内口径。
     pub creeper_fuse_target: Option<u64>,
+    /// P125：骷髅射箭剩余冷却（tick）；每拍递减，归零且目标在开火区间才发射。
+    /// 其余敌对恒 0；不进持久化记录（重启归零，与 `attack_cooldown` 同口径）。
+    pub shoot_cooldown_ticks: u16,
 }
 
 impl MobEntity {
@@ -381,6 +389,11 @@ impl MobEntity {
     /// P120：是否为苦力怕（按规格名，规格表唯一来源）。
     pub fn is_creeper(&self) -> bool {
         self.type_name() == "creeper"
+    }
+
+    /// P125：是否为骷髅（按规格名，规格表唯一来源；唯一会射箭的敌对）。
+    pub fn is_skeleton(&self) -> bool {
+        self.type_name() == "skeleton"
     }
 
     /// P120：引信是否点燃中（同步层据此在既有 SetEntityData flags 上闪烁）。
@@ -479,6 +492,8 @@ pub struct MobTickOutcome {
     pub moved: Vec<i32>,
     pub attacks: Vec<HostileAttack>,
     pub explosions: Vec<CreeperExplosion>,
+    /// P125：本拍骷髅开火意图（网络层分配 id 后落入投射物池；无 LOS/超距/冷却中为空）。
+    pub shots: Vec<SkeletonShot>,
 }
 
 /// 后台待执行命令（admin 线程只入队，ticker/连接侧 tick 时统一执行；
@@ -901,6 +916,7 @@ impl MobEntities {
             knockback: (0.0, 0.0),
             creeper_fuse_ticks: 0,
             creeper_fuse_target: None,
+            shoot_cooldown_ticks: 0,
         });
         Ok(())
     }
@@ -943,6 +959,7 @@ impl MobEntities {
             knockback: (0.0, 0.0),
             creeper_fuse_ticks: 0,
             creeper_fuse_target: None,
+            shoot_cooldown_ticks: 0,
         });
         Ok(())
     }
@@ -1010,6 +1027,7 @@ impl MobEntities {
         let mut moved = Vec::new();
         let mut attacks = Vec::new();
         let mut explosions: Vec<CreeperExplosion> = Vec::new();
+        let mut shots: Vec<SkeletonShot> = Vec::new();
         for e in self.mobs.iter_mut() {
             // P107：载具无自主 AI/浮力/重力/轨道吸附，位置只由乘客移动包驱动，
             // 唯一 ticker 不推进它（也不改 chunk/moved），避免与 MoveVehicle 差集打架。
@@ -1018,6 +1036,7 @@ impl MobEntities {
             }
             e.age_ticks += 1;
             e.attack_cooldown = e.attack_cooldown.saturating_sub(1);
+            e.shoot_cooldown_ticks = e.shoot_cooldown_ticks.saturating_sub(1);
             let old_pos = e.pos;
             let old_yaw = e.yaw;
 
@@ -1040,6 +1059,7 @@ impl MobEntities {
                 .as_ref()
                 .is_some_and(|s| s.category == MobCategory::Hostile);
             let is_creeper = spec.as_ref().is_some_and(|s| s.name == "creeper");
+            let is_skeleton = spec.as_ref().is_some_and(|s| s.name == "skeleton");
             let target = if is_hostile {
                 target_for(e)
                     .filter(|(tx, ty, tz, _)| hostile_in_aggro(e.pos, (*tx, *ty, *tz)))
@@ -1058,7 +1078,7 @@ impl MobEntities {
             let h = wander_hash(e.id, block);
             let idle = h % 4 == 0; // 约 25% 的时间块停步
             let (mut vx, mut vz) = (0.0, 0.0);
-            if let Some((tx, _ty, tz, key)) = target {
+            if let Some((tx, ty, tz, key)) = target {
                 // 追击方向复用同一套 MC 朝向约定（yaw=0 朝 +Z，x=-sin、z=cos），
                 // 只是把 hash 给的 yaw 换成朝向目标的 yaw，速度换成 HOSTILE_CHASE_SPEED。
                 let yaw_deg = yaw_toward(e.pos, (tx, tz));
@@ -1111,6 +1131,30 @@ impl MobEntities {
                             yaw: e.yaw,
                         });
                         e.attack_cooldown = HOSTILE_ATTACK_COOLDOWN_TICKS;
+                    }
+                    // P125 骷髅开火：能走到这里 target 已过距离+LOS 双门（无 LOS/
+                    // 超仇恨半径的 target 为 None，本分支不会执行，与 P120 脱战
+                    // 口径一致）；再要求水平距离进入开火区间 [2, 16) 且射箭冷却
+                    // 归零。方向/散布/重力补偿在 projectile::skeleton_shot（从
+                    // 骷髅眼位指向玩家眼位 脚点+1.62，固定种子=角度确定性）；
+                    // 发射瞬间不做拉弓姿态：既有 MobEntityData 无已验证的持弓
+                    // 姿态通道（flags 字节是 on-fire 等位，借用即错发），按任务
+                    // 口径「无现成通道就不做」。移动/近战行为保持 P109 原样。
+                    if is_skeleton
+                        && e.shoot_cooldown_ticks == 0
+                        && flat >= SKELETON_MIN_FIRE_RANGE
+                        && flat < SKELETON_MAX_FIRE_RANGE
+                    {
+                        if let Some(shot) = skeleton_shot(
+                            e.id,
+                            entity_eye_pos(e),
+                            player_eye_pos((tx, ty, tz)),
+                            key,
+                            e.age_ticks,
+                        ) {
+                            shots.push(shot);
+                            e.shoot_cooldown_ticks = SKELETON_SHOOT_COOLDOWN_TICKS;
+                        }
                     }
                 }
             } else if is_creeper {
@@ -1206,6 +1250,7 @@ impl MobEntities {
             moved,
             attacks,
             explosions,
+            shots,
         }
     }
 
@@ -2051,5 +2096,104 @@ mod tests {
             mobs.get(1001).unwrap().is_fusing(),
             "clear LOS creeper ignites at 3.0"
         );
+    }
+
+    fn skeleton_id() -> i32 {
+        spec_by_name("skeleton").unwrap().entity_type_id
+    }
+
+    /// P125 纯逻辑：骷髅在 LOS 通畅且开火区间内立刻开火一箭，冷却到期后
+    /// （40 tick）才再射；伤害/初速与 projectile 常量一致。
+    #[test]
+    fn skeleton_fires_in_range_with_los_and_respects_cooldown() {
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, skeleton_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        assert!(mobs.get(1000).unwrap().is_skeleton());
+        let target = (6.5, 65.0, 0.5, 42u64); // 距 6 格，开火区间内
+        let out = mobs.tick_with_support_targets_and_los(
+            flat_rest,
+            |_| Some(target),
+            |_, _, _| crate::AIR_BLOCK_ID,
+        );
+        assert_eq!(out.shots.len(), 1, "first tick must fire one arrow");
+        let shot = out.shots[0];
+        assert_eq!(shot.owner_id, 1000);
+        assert_eq!(shot.target_key, 42);
+        assert_eq!(shot.damage, crate::projectile::ARROW_DAMAGE);
+        let speed =
+            (shot.velocity.0.powi(2) + shot.velocity.1.powi(2) + shot.velocity.2.powi(2)).sqrt();
+        assert!(
+            (speed - crate::projectile::ARROW_SPEED_BLOCKS_PER_SECOND).abs() < 1e-9,
+            "shot speed {speed}"
+        );
+        assert!(
+            shot.velocity.0 > 0.0,
+            "player is +X of skeleton, arrow must fly +X: {:?}",
+            shot.velocity
+        );
+        assert_eq!(
+            mobs.get(1000).unwrap().shoot_cooldown_ticks,
+            crate::projectile::SKELETON_SHOOT_COOLDOWN_TICKS
+        );
+        // 冷却 40 tick 内不重复发射，到期那拍（第 41 tick）再射一箭。
+        let mut second_at = None;
+        for i in 1..=crate::projectile::SKELETON_SHOOT_COOLDOWN_TICKS as u64 {
+            let out = mobs.tick_with_support_targets_and_los(
+                flat_rest,
+                |_| Some(target),
+                |_, _, _| crate::AIR_BLOCK_ID,
+            );
+            if !out.shots.is_empty() {
+                second_at = Some(i);
+                break;
+            }
+        }
+        assert_eq!(
+            second_at,
+            Some(crate::projectile::SKELETON_SHOOT_COOLDOWN_TICKS as u64),
+            "second shot exactly when the 40-tick cooldown expires"
+        );
+    }
+
+    /// P125 纯逻辑：隔墙（LOS 不通）不射、与 P120 脱战口径一致；过近（<2 格）
+    /// 与超仇恨半径也不射（过近仍走既有接触近战口径，不在此断言伤害数值）。
+    #[test]
+    fn skeleton_behind_wall_or_out_of_fire_range_never_shoots() {
+        let stone = crate::STONE_BLOCK_ID;
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, skeleton_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        let target = (6.5, 65.0, 0.5, 42u64);
+        for _ in 0..10 {
+            let out = mobs.tick_with_support_targets_and_los(
+                flat_rest,
+                |_| Some(target),
+                |x, y, z| {
+                    if x == 3 && (y == 65 || y == 66) && z == 0 {
+                        stone
+                    } else {
+                        crate::AIR_BLOCK_ID
+                    }
+                },
+            );
+            assert!(out.shots.is_empty(), "walled-off skeleton must not shoot");
+        }
+        // 无遮挡目标过近（1.2 格）：进近战接触项但不进开火区间。
+        let near = (1.7, 65.0, 0.5, 42u64);
+        let out = mobs.tick_with_support_targets_and_los(
+            flat_rest,
+            |_| Some(near),
+            |_, _, _| crate::AIR_BLOCK_ID,
+        );
+        assert!(out.shots.is_empty(), "below min fire range: no shot");
+        // 目标远超仇恨半径：不仇恨、不射。
+        let far = (100.5, 65.0, 0.5, 42u64);
+        let out = mobs.tick_with_support_targets_and_los(
+            flat_rest,
+            |_| Some(far),
+            |_, _, _| crate::AIR_BLOCK_ID,
+        );
+        assert!(out.shots.is_empty(), "beyond aggro radius: no shot");
     }
 }

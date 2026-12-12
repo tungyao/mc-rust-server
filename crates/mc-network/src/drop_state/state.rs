@@ -16,7 +16,9 @@ use mc_world::store::{TimerRecord, WorldStore};
 use mc_world::survival::Activity;
 use mc_world::tools::ToolEnchant;
 use mc_world::world_time::WorldTimeState;
-use mc_world::{ItemEntities, MobEntities, PlayerInventory, SurvivalState, XpOrbEntities};
+use mc_world::{
+    ItemEntities, MobEntities, PlayerInventory, ProjectileEntities, SurvivalState, XpOrbEntities,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{
@@ -58,6 +60,14 @@ pub struct DropState {
     pub(super) cloud_known: Mutex<HashMap<u64, HashSet<i32>>>,
     /// per-conn 上次已发给客户端的云半径/等待状态（差量补 `SetEntityData`）。
     pub(super) cloud_synced: Mutex<HashMap<u64, HashMap<i32, super::lingering::CloudSyncedState>>>,
+    /// P125 箭池（骷髅射出；纯内存**不落盘**，重启即消失，与掉落物不同）：
+    /// 物理只由全服唯一 ticker 经 `tick_hostile_combat` 内的箭 tick 推进，
+    /// 连接侧只做视距差集发包（`crate::projectile_sync`），known 独立分表。
+    pub(super) arrows: Mutex<ProjectileEntities>,
+    pub(super) arrow_known: Mutex<HashMap<u64, HashSet<i32>>>,
+    /// per-conn 上次已发给客户端的箭位置/朝向（差量补绝对位置同步 0x23）。
+    pub(super) arrow_synced:
+        Mutex<HashMap<u64, HashMap<i32, super::projectile::ArrowSyncedState>>>,
     pub(super) inventories: Mutex<HashMap<u64, PlayerInventory>>,
     /// P104 创造快捷栏 9 格 per-conn 状态（纯内存，断线清；不落盘，见 creative.rs 头）。
     pub(super) creative: Mutex<HashMap<u64, CreativeSlotState>>,
@@ -242,6 +252,9 @@ impl DropState {
             lingering_clouds: Mutex::new(Vec::new()),
             cloud_known: Mutex::new(HashMap::new()),
             cloud_synced: Mutex::new(HashMap::new()),
+            arrows: Mutex::new(ProjectileEntities::new()),
+            arrow_known: Mutex::new(HashMap::new()),
+            arrow_synced: Mutex::new(HashMap::new()),
             inventories: Mutex::new(HashMap::new()),
             creative: Mutex::new(HashMap::new()),
             survival: Mutex::new(HashMap::new()),
