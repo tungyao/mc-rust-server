@@ -1,13 +1,18 @@
 {
   "id": "p125-skeleton-arrows",
   "title": "p125 投射物一期+骷髅射箭:箭实体池/弹道/命中伤害/LOS开火(P109/P120残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p125",
   "priority": "p3",
   "deps": [],
   "branch": "p125-skeleton-arrows",
   "created": "2026-12-12T07:50:48+00:00",
-  "updated": "2026-12-12T07:50:48+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T08:12:12+00:00",
+  "detail": "投射物一期+骷髅射箭:箭池新文件(初速30格/s重力20阻尼0.99 TTL120简化常量待校准),type6查表pin,damage arrow=0经registry_19解析并与28/34对照;命中方块opacity15回收/实体线段0.9半径,owner豁免5tick;骷髅LOS内2-16格40tick冷却重力补偿+确定性散布;玩家弓/拉弓姿态/预判未做;8312310;protocol228+world328+network311+三e2e(合并后)",
+  "files": [
+    "mc-world/projectile.rs",
+    "drop_state/projectile.rs",
+    "projectile_sync.rs",
+    "tests/skeleton_arrows_e2e.rs"
+  ]
 }
