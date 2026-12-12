@@ -2,6 +2,24 @@
 //! 只增表/增 meta 键：SCHEMA_VERSION 不变，P53 `stats` 表与 v4 存档布局逐字节不变。
 use super::*;
 
+/// P122：自动昼夜循环位置（meta 六键组，与 `world_time`/`weather` 同落盘点）。
+/// 各 tick 数字段均非负（写入时钳 0）；`weather_until=0` 表示无显式到期。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldTimeCycleRecord {
+    /// 已流逝自动 tick 数（手动让位期冻结）。
+    pub elapsed: i64,
+    /// 当前种子天气段索引（第 0 段恒晴，见 `world_time` 派生文档）。
+    pub segment_index: u64,
+    /// 当前段天气码（`Weather::code`；手动让位到期恢复的目标天气）。
+    pub segment_weather: u8,
+    /// 当前段剩余 tick（手动让位期冻结）。
+    pub segment_remaining: i64,
+    /// 手动让位剩余 tick（0 = 自动段正在计时）。
+    pub manual_remaining: i64,
+    /// 显式 duration 的到期昼夜 tick（展示/旧口径字段，0 = 无）。
+    pub weather_until: i64,
+}
+
 /// P54 A8：一个逻辑容器的 10 槽快照（服务端纯落盘，不发 `0x06`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CraftSnapshot {
@@ -181,6 +199,47 @@ impl WorldStore {
         self.with_write(|tx, _| {
             let b = (code as u64).to_be_bytes();
             meta_put(tx, META_WEATHER, b.as_slice())
+        })
+    }
+
+    /// P122：读自动循环位置组（任一键缺失 → None，旧档兼容恢复路径）。
+    pub fn world_cycle(&self) -> Result<Option<WorldTimeCycleRecord>, StoreError> {
+        let elapsed = meta_u64_read(&self.db, META_WORLD_ELAPSED)?;
+        let segment_index = meta_u64_read(&self.db, META_WEATHER_SEGMENT)?;
+        let segment_weather = meta_u64_read(&self.db, META_WEATHER_SEGMENT_WEATHER)?;
+        let segment_remaining = meta_u64_read(&self.db, META_WEATHER_SEGMENT_LEFT)?;
+        let manual_remaining = meta_u64_read(&self.db, META_WEATHER_MANUAL_LEFT)?;
+        let weather_until = meta_u64_read(&self.db, META_WEATHER_UNTIL)?;
+        match (elapsed, segment_index, segment_weather, segment_remaining, manual_remaining, weather_until) {
+            (Some(elapsed), Some(segment_index), Some(segment_weather), Some(segment_remaining), Some(manual_remaining), Some(weather_until)) => {
+                Ok(Some(WorldTimeCycleRecord {
+                    elapsed: elapsed as i64,
+                    segment_index,
+                    segment_weather: segment_weather as u8,
+                    segment_remaining: segment_remaining as i64,
+                    manual_remaining: manual_remaining as i64,
+                    weather_until: weather_until as i64,
+                }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// P122：写自动循环位置组（单事务六键，与 tick/weather 同一落盘点调用）。
+    pub fn set_world_cycle(&self, cycle: &WorldTimeCycleRecord) -> Result<(), StoreError> {
+        let entries: [(&str, u64); 6] = [
+            (META_WORLD_ELAPSED, cycle.elapsed.max(0) as u64),
+            (META_WEATHER_SEGMENT, cycle.segment_index),
+            (META_WEATHER_SEGMENT_WEATHER, cycle.segment_weather as u64),
+            (META_WEATHER_SEGMENT_LEFT, cycle.segment_remaining.max(0) as u64),
+            (META_WEATHER_MANUAL_LEFT, cycle.manual_remaining.max(0) as u64),
+            (META_WEATHER_UNTIL, cycle.weather_until.max(0) as u64),
+        ];
+        self.with_write(|tx, _| {
+            for (key, value) in entries {
+                meta_put(tx, key, value.to_be_bytes().as_slice())?;
+            }
+            Ok(())
         })
     }
 

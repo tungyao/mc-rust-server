@@ -52,9 +52,14 @@ pub struct NetConfig {
     pub hub: Option<Arc<BroadcastHub>>,
     /// P46 流体状态（全服唯一 50ms ticker 在 `serve` 启动，仅 V2 生效）。
     pub fluid: Option<Arc<FluidState>>,
-    /// P110 天气渐变（服务端 state 推进 + 后台展示；不改 0x27 包序）开关；
-    /// 库默认 false，生产入口显式打开（`serve` 注入 `world_time`）。
+    /// P110/P122 天气渐变开关：开时服务端等级在 ticker 内推进并以
+    /// Begin/End 首包 + 分步等级下发（关时 P79 三包二值 snap）；库默认
+    /// false，生产入口显式打开（`serve` 注入 `world_time`）。
     pub weather_ramp: bool,
+    /// P122 自动昼夜循环（种子分段天气随机 + 手动让位）与时间同步
+    /// （Join 直补 `set_time` + ticker 周期同步）总开关：库默认 false
+    /// 保持既有 e2e 包流，生产入口显式打开；关即回退 P54 手动口径。
+    pub world_time_cycle: bool,
     /// P43 玩家实体互见开关；默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub player_visibility: bool,
     /// P47 挖掘动画 0x05 广播开关；默认 false 保持既有 e2e 包流逐字节不变，生产入口显式打开。
@@ -181,6 +186,7 @@ impl Default for NetConfig {
             hub: None,
             fluid: None,
             weather_ramp: false,
+            world_time_cycle: false,
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
@@ -247,6 +253,7 @@ impl NetConfig {
             hub: None,
             fluid: None,
             weather_ramp: false,
+            world_time_cycle: false,
             player_visibility: false,
             destroy_stage: false,
             chat_broadcast: false,
@@ -354,6 +361,13 @@ impl NetConfig {
     /// P110：开启天气渐变 state 推进（库默认关闭，生产入口显式打开）。
     pub fn with_weather_ramp(mut self, enabled: bool) -> Self {
         self.weather_ramp = enabled;
+        self
+    }
+
+    /// P122：开启自动昼夜循环 + Join/周期 `set_time` 同步（库默认关闭
+    /// 保持既有包流，生产入口显式打开；`serve` 注入 `world_time` 两项子开关）。
+    pub fn with_world_time_cycle(mut self, enabled: bool) -> Self {
+        self.world_time_cycle = enabled;
         self
     }
 
@@ -695,6 +709,10 @@ mod tests {
         assert!(cfg.weather_ramp);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).weather_ramp);
         assert!(!NetConfig::default().weather_ramp, "P110 must be opt-in");
+        let cfg = NetConfig::default().with_world_time_cycle(true);
+        assert!(cfg.world_time_cycle);
+        assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).world_time_cycle);
+        assert!(!NetConfig::default().world_time_cycle, "P122 must be opt-in to preserve legacy packet streams");
         let cfg = NetConfig::default().with_reset_score(true);
         assert!(cfg.reset_score);
         assert!(!NetConfig::new(1, "x".into(), Arc::new(AtomicUsize::new(0))).reset_score);

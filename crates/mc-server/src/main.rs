@@ -169,8 +169,11 @@ fn main() {
         .with_drops(Arc::clone(&drop_state))
         .with_hub(Arc::clone(&hub))
         .with_fluid(Arc::clone(&fluid))
-        // P110：生产入口开启天气渐变 state 推进（0x27 包序不变）。
+        // P110/P122：生产入口开启天气渐变（0x27 等级分步下发）与自动昼夜
+        // 循环（种子分段天气 + Join/周期 set_time 同步；库默认关保持旧包流，
+        // 关此开关即回退 P54 手动天气/回晴口径）。
         .with_weather_ramp(true)
+        .with_world_time_cycle(true)
         // P43：生产入口开启玩家实体互见（旧入口/既有 e2e 仍走默认关闭）。
         .with_player_visibility(true)
         // P78：生产入口开启聊天广播（join/quit SystemChat 公告；旧 e2e 默认关闭）。

@@ -66,7 +66,9 @@ async fn p54_admin_apis_and_craft_session_roundtrip() {
     // A6 时间/天气：GET/POST 全链路 + meta 持久化（不发 0x27）。
     let w = http(addr, "GET", "/api/world", "").await;
     assert_eq!(w["ok"], true);
-    assert_eq!(w["world_time"], 1000);
+    // P122：新建档起始 tick 改为种子派生（seed 777 → 1662，函数口径见
+    // mc_world::world_time::seed_derived_start_tick；旧固定 1000 仅剩库缺省）。
+    assert_eq!(w["world_time"], 1662);
     assert_eq!(w["weather"], "clear");
     assert_eq!(w["broadcast_throttle"], false);
     assert_eq!(w["journal_trim"], true);

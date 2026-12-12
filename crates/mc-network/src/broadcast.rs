@@ -40,7 +40,7 @@ mod presence;
 mod tests;
 mod types;
 
-pub use events::{announce_join, announce_quit, broadcast_player_chat, broadcast_weather, player_chat_text_valid, weather_bodies};
+pub use events::{announce_join, announce_quit, broadcast_player_chat, broadcast_weather, broadcast_weather_levels, broadcast_weather_transition, player_chat_text_valid, weather_bodies, weather_bodies_at, weather_level_bodies, weather_transition_bodies};
 pub(crate) use events::{chunk_in_view, chunk_of_pos};
 pub use hub::BroadcastHub;
 pub use types::{

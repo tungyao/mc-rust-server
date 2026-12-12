@@ -81,6 +81,13 @@ const META_GENERATOR: &str = "generator";
 /// P54 A6：全局时间/天气（缺省 = 1000 tick / 晴）。
 const META_WORLD_TIME: &str = "world_time";
 const META_WEATHER: &str = "weather";
+/// P122 自动昼夜循环位置（缺键 = 旧档，按第 0 段兼容恢复；值均为 u64 BE）。
+const META_WORLD_ELAPSED: &str = "world_elapsed";
+const META_WEATHER_SEGMENT: &str = "weather_segment";
+const META_WEATHER_SEGMENT_WEATHER: &str = "weather_seg_weather";
+const META_WEATHER_SEGMENT_LEFT: &str = "weather_seg_left";
+const META_WEATHER_MANUAL_LEFT: &str = "weather_manual_left";
+const META_WEATHER_UNTIL: &str = "weather_until";
 
 /// 日志操作码（与 `Op` 一一对应，落盘 u8）。
 pub mod op_code {
@@ -184,7 +191,7 @@ mod p114; // P114：redb `mob_effects` 表（活跃药水效果；旧库缺表�
 mod p121; // P121：redb `trade_states` 表（村民交易状态；旧库缺表按满库存默认）
 pub use p54::{
     brew_session_key, campfire_state_key, chest_state_key, craft_container_key, enchant_session_key,
-    furnace_session_key, smith_session_key, stone_session_key, CraftSnapshot,
+    furnace_session_key, smith_session_key, stone_session_key, CraftSnapshot, WorldTimeCycleRecord,
 };
 
 /// 一条待刷盘的方块编辑（内存热层 → redb 的桥）。

@@ -853,9 +853,13 @@ async fn enter_play_inner<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.sound_particles {
         send_join_sound(stream, opts, spawn).await?;
     }
+    // P122：进服时间直补（Join 序列尾部、天气补发之前，同一全局状态同步对）：
+    // 时间同步开时给**本连接**直写 set_time（当前 tick + 客户端继续推进），
+    // 不进 hub；关时零包（既有包流逐字节不变）。
+    send_join_time(stream, opts).await?;
     // P79：进服天气补发（Join 序列尾部，P78 公告之后，不插既有包序）：
-    // 只在当前非晴时给**本连接**直写 GameEvent（Begin + 双 level），晴天零包
-    // （客户端默认即晴），全部既有 e2e 包流一字不变。
+    // 只在当前非晴（或渐变等级未落零）时给**本连接**直写 GameEvent
+    // （Begin + 双 level），晴天且等级落零时零包（客户端默认即晴）。
     send_join_weather(stream, opts).await?;
     // P103：成就同步 0x85（Join 序列绝对尾部，既有尾部全部之后；开关默认关，
     // 旧包流不变）。顺序依据：配方书 0x88→0x4B→0x4D 与命令 0x10 的相邻序
@@ -936,25 +940,48 @@ async fn send_join_abilities<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(())
 }
 
-/// P79 Join 天气补发：读 `DropState.world_time` 的当前天气（缺 drops/旧入口
-/// 无共享状态时按缺省 Clear 处理，零包）。非晴（Rain/Thunder）才给本连接直写
-/// 3 个 GameEvent；晴天不写（客户端默认即晴，既有包序逐字节不变）。
+/// P122 Join 时间直补：`PlayOptions.world_time` 是与 admin/命令/ticker
+/// 共用的同一 Arc（生产由 `serve` 注入；`drops.world_time` 在生产为同一份）。
+/// 时间同步开时给本连接直写 `set_time(tick, advance=true)`——客户端收到后
+/// 以服务端 tick 为准并本地继续推进；关时零包（旧包流逐字节不变）。
+async fn send_join_time<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+) -> io::Result<()> {
+    if !opts.world_time.time_sync_enabled() {
+        return Ok(());
+    }
+    let tick = opts.world_time.tick();
+    let mut body = Vec::new();
+    packets::encode_set_time_body(tick, true, &mut body);
+    write_packet_any(stream, packets::PLAY_SET_TIME_ID, &body, opts.threshold).await?;
+    debug!("play join time sync conn_id={} tick={tick}", opts.conn_id);
+    Ok(())
+}
+
+/// P79 Join 天气补发：读共享 `WorldTimeState` 的当前天气与等级。
+/// 非晴（Rain/Thunder）给本连接直写 3 个 GameEvent；晴天且渐变等级已落零
+/// 不写（客户端默认即晴）。P122：渐变开时等级用当前中途值（不跳终态），
+/// 后续步进由 ticker 沿同一序列继续；渐变关时仍按 P79 二值终态。
 async fn send_join_weather<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
 ) -> io::Result<()> {
-    let weather = opts
-        .drops
-        .as_ref()
-        .map(|d| d.world_time().weather())
-        .unwrap_or_default();
-    if weather == mc_world::world_time::Weather::Clear {
+    let state = &opts.world_time;
+    let weather = state.weather();
+    let (rain_level, thunder_level) = state.weather_levels();
+    if weather == mc_world::world_time::Weather::Clear && rain_level == 0.0 && thunder_level == 0.0 {
         return Ok(());
     }
-    for body in crate::broadcast::weather_bodies(weather) {
+    let bodies = if state.weather_ramp_enabled() {
+        crate::broadcast::weather_bodies_at(weather, rain_level, thunder_level)
+    } else {
+        crate::broadcast::weather_bodies(weather)
+    };
+    for body in bodies {
         write_packet_any(stream, packets::PLAY_GAME_EVENT_ID, &body, opts.threshold).await?;
     }
-    debug!("play join weather sync conn_id={} weather={weather:?}", opts.conn_id);
+    debug!("play join weather sync conn_id={} weather={weather:?} rain={rain_level} thunder={thunder_level}", opts.conn_id);
     Ok(())
 }
 
@@ -1350,6 +1377,78 @@ mod tests {
         }
         drop(c);
         server.await.unwrap();
+    }
+
+    /// P122：以给定共享时间状态进服，收集 Join 全程 `total` 帧后断开。
+    async fn join_frames_with_world_time(
+        state: Arc<mc_world::world_time::WorldTimeState>,
+        total: usize,
+    ) -> Vec<(i32, Vec<u8>)> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let profile = mc_core::PlayerProfile { uuid: packets::offline_uuid("TimeSync"), username: "TimeSync".into() };
+        let server = tokio::spawn(async move {
+            let (s, peer) = listener.accept().await.unwrap();
+            let opts = PlayOptions::new(packets::COMPRESSION_DISABLED_THRESHOLD, DEFAULT_SEED, 2)
+                .with_conn_id(991)
+                .with_world_time(state);
+            enter_play_with_options(s, peer, profile, opts).await.unwrap();
+        });
+        let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let mut frames = Vec::new();
+        for _ in 0..total {
+            frames.push(crate::framing::read_packet(&mut c).await.unwrap());
+        }
+        drop(c);
+        server.await.unwrap();
+        frames
+    }
+
+    /// P122：开启时间同步 + 渐变时 Join 直补当前 tick（夜晚相位）与中途等级；
+    /// 关闭（库缺省）时 Join 零时间/天气包，既有包序逐字节不变。
+    #[tokio::test]
+    async fn join_syncs_current_time_and_mid_ramp_weather_only_when_enabled() {
+        let state = Arc::new(mc_world::world_time::WorldTimeState::default());
+        state.set_time_sync(true);
+        state.set_weather_ramp(true);
+        state.set_tick(mc_world::world_time::DEFAULT_NIGHT_TICK);
+        state.set_weather(mc_world::world_time::Weather::Rain, None);
+        for _ in 0..50 {
+            state.advance_tick_report();
+        }
+        assert_eq!(state.weather_levels(), (0.5, 0.0));
+        let expected_tick = state.tick();
+        // 基准 32 帧（LoginPlay + 31）+ set_time 1 + 天气 3 = 36。
+        let frames = join_frames_with_world_time(Arc::clone(&state), 36).await;
+        let time_positions: Vec<usize> = frames.iter().enumerate()
+            .filter(|(_, (id, _))| *id == packets::PLAY_SET_TIME_ID).map(|(i, _)| i).collect();
+        assert_eq!(time_positions.len(), 1, "exactly one join set_time: {:?}", frames.iter().map(|f| f.0).collect::<Vec<_>>());
+        let time_body = &frames[time_positions[0]].1;
+        assert_eq!(time_body.len(), 9, "set_time body is i64 + bool");
+        assert_eq!(i64::from_be_bytes(time_body[..8].try_into().unwrap()), expected_tick);
+        assert_eq!(time_body[8], 1, "join set_time must let client keep advancing");
+        let weather: Vec<(usize, mc_protocol::packets::GameEvent)> = frames.iter().enumerate()
+            .filter(|(_, (id, _))| *id == packets::PLAY_GAME_EVENT_ID)
+            .filter_map(|(i, (_, body))| {
+                let ev = packets::GameEvent::decode_body(body).unwrap().0;
+                (ev.reason != packets::GAME_EVENT_LEVEL_CHUNKS_LOAD_START).then_some((i, ev))
+            }).collect();
+        assert_eq!(weather.len(), 3, "join weather is exactly 3 packets while ramping");
+        assert!(time_positions[0] < weather[0].0, "set_time must precede join weather");
+        assert_eq!(weather.iter().map(|(_, e)| e.reason).collect::<Vec<_>>(), vec![1, 7, 8]);
+        assert_eq!(weather[1].1.value, 0.5, "mid-ramp join must carry current rain level, not final");
+        assert_eq!(weather[2].1.value, 0.0);
+
+        // 库缺省（同步/渐关闭、晴）：32 帧基准序里无 set_time、无天气三包。
+        let plain = Arc::new(mc_world::world_time::WorldTimeState::default());
+        let frames = join_frames_with_world_time(plain, 32).await;
+        assert!(frames.iter().all(|(id, _)| *id != packets::PLAY_SET_TIME_ID), "disabled sync must send no set_time");
+        let weather_reasons: Vec<u8> = frames.iter()
+            .filter(|(id, _)| *id == packets::PLAY_GAME_EVENT_ID)
+            .map(|(_, body)| packets::GameEvent::decode_body(body).unwrap().0.reason)
+            .filter(|r| *r != packets::GAME_EVENT_LEVEL_CHUNKS_LOAD_START)
+            .collect();
+        assert!(weather_reasons.is_empty(), "clear+disabled join must send no weather packets: {weather_reasons:?}");
     }
 
     #[tokio::test]

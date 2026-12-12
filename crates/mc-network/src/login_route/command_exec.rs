@@ -184,14 +184,25 @@ pub async fn handle_chat_command<S: AsyncRead + AsyncWrite + Unpin>(
                 .await;
             };
             opts.world_time.set_weather(weather, None);
+            // P122：渐变开时与后台同口径只发 Begin/End 首包，等级步由唯一
+            // ticker 分步下发；渐变关仍是 P79 三包 snap（本人也在内）。
+            let ramp = opts.world_time.weather_ramp_enabled();
             match &opts.hub {
-                // 与后台 `/api/weather` 同路：全服 3 连 GameEvent（本人也在内）。
                 Some(hub) => {
-                    crate::broadcast::broadcast_weather(hub, weather);
+                    if ramp {
+                        crate::broadcast::broadcast_weather_transition(hub, weather);
+                    } else {
+                        crate::broadcast::broadcast_weather(hub, weather);
+                    }
                 }
                 None => {
-                    // 无 hub 时只给本连接直写 3 包（旧入口退化口径）。
-                    for body in crate::broadcast::weather_bodies(weather) {
+                    // 无 hub 时只给本连接直写（旧入口退化口径）：渐变开 1 包、关 3 包。
+                    let bodies = if ramp {
+                        crate::broadcast::weather_transition_bodies(weather)
+                    } else {
+                        crate::broadcast::weather_bodies(weather)
+                    };
+                    for body in bodies {
                         write_packet_any(
                             stream,
                             packets::PLAY_GAME_EVENT_ID,
