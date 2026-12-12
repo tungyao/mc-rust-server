@@ -1,13 +1,17 @@
 {
   "id": "p127-anvil-repair",
   "title": "p127 铁砧修理合并:menu双源确认后接GUI,同种合并耐久+XP成本(P106同族残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p127",
   "priority": "p3",
   "deps": [],
   "branch": "p127-anvil-repair",
   "created": "2026-12-12T07:50:48+00:00",
-  "updated": "2026-12-12T07:50:48+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T08:23:46+00:00",
+  "detail": "铁砧:menu anvil=8双源(jar注册序+Pumpkin钉版0.2.2+26.3,警告master插入Jukebox变9不可用),窗口10首空位;合并耐久=sum+12%max钳制(钻剑500+500->0/铁镐200+200->120),附魔冲突拒绝合并(有意偏离vanilla),XP合并2级/材料1级每单位简化(去prior-work税);材料表75件repairable组件+tag递归双源gen_anvil.py生成;取走才扣料,关窗退料不吞物,anvil|owner|pos落盘;改名/ContainerData灰显/本体磨损未做;fda22f7;world343+protocol228+network333(合并后,含三处导入并集手工解)",
+  "files": [
+    "mc-world/anvil.rs",
+    "scripts/gen_anvil.py",
+    "login_route/anvil.rs"
+  ]
 }
