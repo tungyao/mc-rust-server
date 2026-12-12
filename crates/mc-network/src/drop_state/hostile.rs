@@ -84,6 +84,17 @@ impl DropState {
             )
         };
 
+        // P129：本拍到期的生物效果向 known 视者补 RemoveMobEffect（0x4F）。
+        if let Some(h) = hub.as_deref() {
+            for expired in &outcome.effect_expired {
+                crate::potion_effects::send_mob_effect_remove_to_viewers(
+                    h,
+                    self,
+                    expired.mob_id,
+                    expired.effect_id,
+                );
+            }
+        }
         for hit in &outcome.attacks {
             self.apply_hostile_hit(hit, hub.as_deref());
         }
@@ -308,32 +319,7 @@ impl DropState {
             dead.pos.1.floor() as i32,
         );
         let rest = world.drop_rest_y(bx, bz, by) as f64;
-        for (item_id, count) in dead.death_drops() {
-            let id = self.alloc_id();
-            let mut items = self.items.lock().unwrap_or_else(|p| p.into_inner());
-            if let Err(e) = items.spawn(
-                id,
-                item_id,
-                count,
-                dead.pos.0,
-                dead.pos.1 + 0.5,
-                dead.pos.2,
-                rest,
-            ) {
-                debug!("explosion mob drop spawn failed id={id} ({e})");
-            }
-        }
-        let xp = dead.death_xp();
-        if xp > 0 {
-            let id = self.alloc_id();
-            let mut orbs = self.orbs.lock().unwrap_or_else(|p| p.into_inner());
-            if orbs
-                .spawn(id, xp, dead.pos.0, dead.pos.1 + 0.5, dead.pos.2, rest)
-                .is_err()
-            {
-                debug!("explosion mob xp spawn failed id={id}");
-            }
-        }
+        self.spawn_mob_death_drops_with_rest(dead, rest);
     }
 
     /// P120 弹坑：爆心球（方块中心距爆心 ≤ [`mc_world::CREEPER_CRATER_RADIUS`]）
@@ -1044,5 +1030,45 @@ mod tests {
             !pool_has_item(&state, "minecraft:cobblestone"),
             "no crater block drops under mobGriefing=false"
         );
+    }
+
+    /// P129：生物效果到期（在 mob tick 内摘除）后，known 视者收到
+    /// RemoveMobEffect(entity=生物 id)；到期前不发、到期后不重发。
+    #[test]
+    fn p129_mob_effect_expiry_notifies_known_viewer_remove() {
+        use mc_world::potion_effects::{EFFECT_FLAGS_POTION, EFFECT_SPEED};
+        let state = ds();
+        let hub = Arc::new(crate::BroadcastHub::new());
+        state.set_hub(Arc::clone(&hub));
+        let (tx, rx) = unbounded();
+        hub.register(49, tx, 2, (0.5, 65.0, 0.5));
+        let pig = spec_by_name("pig").unwrap().entity_type_id;
+        state
+            .mobs
+            .lock()
+            .unwrap()
+            .spawn(9000, pig, (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        state.mob_mark_known(49, 9000);
+        state
+            .apply_mob_entity_effect(9000, EFFECT_SPEED, 0, 3, EFFECT_FLAGS_POTION)
+            .unwrap();
+        let world = MutableWorld::new(777);
+        // 2 tick 未到期：队列无 RemoveMobEffect。
+        for _ in 0..2 {
+            state.tick_hostile_combat(&world, |_, _, _| 65.0);
+        }
+        assert_eq!(state.mob_entity_effects(9000).len(), 1);
+        let _ = rx.try_iter().collect::<Vec<_>>();
+        // 第 3 tick 到期摘除 + 通知。
+        state.tick_hostile_combat(&world, |_, _, _| 65.0);
+        assert!(state.mob_entity_effects(9000).is_empty(), "expired at tick 3");
+        let frames: Vec<_> = rx.try_iter().collect();
+        let rm = frames
+            .iter()
+            .find(|f| f.id == packets::PLAY_REMOVE_MOB_EFFECT_S2C_ID)
+            .expect("expiry must queue RemoveMobEffect");
+        let (v, _) = packets::RemoveMobEffect::decode_body(&rm.body).unwrap();
+        assert_eq!(v, packets::RemoveMobEffect { entity_id: 9000, effect_id: EFFECT_SPEED });
     }
 }

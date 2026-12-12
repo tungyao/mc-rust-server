@@ -5,7 +5,9 @@
 //! ticker（`physics_tick`）。后台线程只经 [`DropState::enqueue_mob_command`]
 //! 入队，绝不直写 socket；执行（drain）在 ticker 或连接侧 mob tick 时统一发生。
 
+use super::mob_effects::AppliedEffect;
 use super::DropState;
+use mc_world::potion_effects::ActiveMobEffect;
 use mc_world::{MobCommand, MobDamageOutcome, MobEntity, MobRecord, MutableWorld};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -203,6 +205,86 @@ impl DropState {
             self.persist_mobs();
         }
         Some(out)
+    }
+
+    // ---- P129 生物池药水效果（与玩家同一状态形状；内存态不落盘，发包在
+    // `crate::potion_effects` 的 mob 轨，推进在唯一 ticker 的 mob tick 内） ----
+
+    /// 施加/合并一条池内实体的定时效果（不发包；瞬时效果由调用方先行结算）。
+    pub fn apply_mob_entity_effect(
+        &self,
+        mob_id: i32,
+        effect_id: i32,
+        amplifier: i32,
+        duration: i32,
+        flags: i8,
+    ) -> Option<AppliedEffect> {
+        let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+        let applied = mobs.apply_effect(mob_id, effect_id, amplifier, duration, flags)?;
+        Some(AppliedEffect {
+            snapshot: applied.snapshot,
+            changed: applied.changed,
+            created: applied.created,
+        })
+    }
+
+    /// 池内实体当前效果快照（按 effect_id 排序；不存在为空）。
+    pub fn mob_entity_effects(&self, mob_id: i32) -> Vec<ActiveMobEffect> {
+        let mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+        mobs.effects_of(mob_id)
+    }
+
+    /// 摘除池内实体一条效果并返回快照（不发包）。
+    pub fn remove_mob_entity_effect(&self, mob_id: i32, effect_id: i32) -> Option<ActiveMobEffect> {
+        let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+        mobs.remove_effect(mob_id, effect_id)
+    }
+
+    /// 清空池内实体全部效果并返回快照（不发包）。
+    pub fn clear_mob_entity_effects(&self, mob_id: i32) -> Vec<ActiveMobEffect> {
+        let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+        mobs.clear_effects(mob_id)
+    }
+
+    /// 瞬时回血（钳规格上限）；返回结算后 hp（实体不存在 None）。
+    pub fn heal_mob_entity(&self, mob_id: i32, amount: f32) -> Option<f32> {
+        let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+        mobs.heal(mob_id, amount)
+    }
+
+    /// 瞬时伤害结算：走既有 `apply_mob_damage`（池内摘除/落盘/清交易）；致死时
+    /// 按死亡掉落表以尸体 `rest_y` 落子（喷溅/云/后台路径无世界句柄时的口径，
+    /// 与苦力怕路径同表、同步由物品差集补发）。返回结算结果供上层发 Remove。
+    pub fn settle_mob_entity_instant_damage(
+        &self,
+        mob_id: i32,
+        amount: f32,
+    ) -> Option<MobDamageOutcome> {
+        let out = self.apply_mob_damage(mob_id, amount)?;
+        if out.died {
+            let rest = out.entity.rest_y;
+            self.spawn_mob_death_drops_with_rest(&out.entity, rest);
+        }
+        Some(out)
+    }
+
+    /// 死亡掉落入池（rest 版；与苦力怕爆炸路径共用同一落子逻辑）。
+    pub(crate) fn spawn_mob_death_drops_with_rest(&self, dead: &MobEntity, rest: f64) {
+        for (item_id, count) in dead.death_drops() {
+            let id = self.alloc_id();
+            let mut items = self.items.lock().unwrap_or_else(|p| p.into_inner());
+            if let Err(e) = items.spawn(id, item_id, count, dead.pos.0, dead.pos.1 + 0.5, dead.pos.2, rest) {
+                warn!("mob death drop spawn failed id={id} ({e})");
+            }
+        }
+        let xp = dead.death_xp();
+        if xp > 0 {
+            let id = self.alloc_id();
+            let mut orbs = self.orbs.lock().unwrap_or_else(|p| p.into_inner());
+            if orbs.spawn(id, xp, dead.pos.0, dead.pos.1 + 0.5, dead.pos.2, rest).is_err() {
+                warn!("mob death xp spawn failed id={id}");
+            }
+        }
     }
 
     // ---- 独立 known 集（与物品/经验球完全隔离，防 despawn 差集误杀） ----

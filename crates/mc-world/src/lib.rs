@@ -47,7 +47,8 @@ pub use items::{ItemEntities, ItemEntity};
 pub use mob::{
     creeper_explosion_damage, entity_eye_pos, has_line_of_sight, player_eye_pos, spec_by_name,
     spec_by_type_id, CreeperExplosion, MobCategory, MobCommand, MobDamageOutcome, MobEntities,
-    MobEntity, MobRecord, MobSpec, MobTickOutcome, MOB_BAREHAND_DAMAGE,
+    MobEntity, MobRecord, MobSpec, MobTickOutcome, MOB_BAREHAND_DAMAGE, MobEffectApply,
+    MobEffectExpired,
     CREEPER_CRATER_RADIUS, CREEPER_DAMAGE_RADIUS, CREEPER_EXPLODE_RADIUS, CREEPER_FUSE_RANGE,
     CREEPER_FUSE_TICKS, CREEPER_MAX_DAMAGE, LOS_OPAQUE_OPACITY, PLAYER_EYE_HEIGHT, villager_spec,
     hostile_in_aggro, hostile_spec_by_name, hostile_specs, passive_specs, yaw_toward,

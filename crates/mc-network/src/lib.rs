@@ -62,8 +62,8 @@ pub use player_abilities::{abilities_body, abilities_for_mode, apply_gamemode};
 pub use player_info::{announce_leave_info, gamemode_id, note_keepalive_sent, refresh_latency, send_join_player_info};
 pub use equipment::{broadcast_held_change, broadcast_inv_change, broadcast_single, send_join_equipment};
 pub use potion_effects::{
-    apply_and_notify, clear_and_notify, MobEffectOpError, MOB_EFFECT_AMPLIFIER_MAX,
-    MOB_EFFECT_DURATION_MAX,
+    apply_and_notify, apply_to_mob_and_notify, clear_and_notify, clear_mob_and_notify,
+    AppliedMobEffect, MobEffectOpError, MOB_EFFECT_AMPLIFIER_MAX, MOB_EFFECT_DURATION_MAX,
 };
 pub use recipe_book::{join_recipe_book_packet_order, named_tag_for_need, recipe_book_add_body, recipe_book_add_entries, recipe_book_settings_body, recipe_display_for_id, update_recipes_body, update_recipes_entries, RECIPE_BOOK_ENTRY_COUNT, UPDATE_RECIPES_CATEGORY_DISTRIBUTION, UPDATE_RECIPES_ENTRY_COUNT, UPDATE_RECIPES_ITEM_SET_COUNT, UPDATE_RECIPES_STONECUTTER_COUNT};
 pub use player_visibility::{next_player_entity_id, FIRST_PLAYER_ENTITY_ID};

@@ -12,6 +12,10 @@
 //! - `POST /api/effect-clear` `{username|conn_id|uuid, effect?}`：清指定效果或全部，
 //!   逐条双轨发 RemoveMobEffect；未生效/未指定效果不存在时幂等 200 空表，
 //!   仅未知效果名本身 400。
+//! - P129：两端点另收 `entity_id` 生物分支（与玩家定位字段互斥——两者都缺或
+//!   都有均 400；实体不存在/为载具 400）。施加同校验口径，通知走 known 视者轨
+//!   （entity=生物 id）；瞬时效果当拍结算不存留（回包 `instant:true`）；
+//!   `GET /api/effects` 仍只列玩家（生物效果诊断另行，残留）。
 //!
 //! 与 P88 音效端点同口径：走 hub 直发、不查开关注；但到期/周期推进仍只在全服
 //! 唯一 ticker（生产入口 NetConfig 开关开时倒计时，关时手动施加只挂不走，见报告）。
@@ -28,6 +32,8 @@ struct EffectReq {
     username: Option<String>,
     conn_id: Option<u64>,
     uuid: Option<String>,
+    /// P129：生物池实体 id 分支（与上面玩家定位字段互斥）。
+    entity_id: Option<i32>,
     effect: Option<serde_json::Value>,
     effect_id: Option<i32>,
     duration_ticks: Option<i32>,
@@ -40,6 +46,8 @@ struct EffectClearReq {
     username: Option<String>,
     conn_id: Option<u64>,
     uuid: Option<String>,
+    /// P129：生物池实体 id 分支（与上面玩家定位字段互斥）。
+    entity_id: Option<i32>,
     effect: Option<serde_json::Value>,
     effect_id: Option<i32>,
 }
@@ -53,6 +61,22 @@ fn effect_arg(req_effect: &Option<serde_json::Value>, req_id: Option<i32>) -> Op
         Some(serde_json::Value::String(s)) => Some(s.clone()),
         Some(serde_json::Value::Number(n)) => Some(n.to_string()),
         _ => None,
+    }
+}
+
+/// P129 目标形状口径：玩家定位（username/conn_id/uuid 任一出现）与 `entity_id`
+/// 必须恰有一个；都缺、都有均 400（先于一切其它校验）。
+fn target_shape_ok(player_present: bool, entity_id: Option<i32>) -> Result<(), AdminResponse> {
+    match (player_present, entity_id) {
+        (true, Some(_)) => Err(AdminResponse::err(
+            400,
+            "specify either a player target (uuid/username/conn_id) or entity_id, not both",
+        )),
+        (false, None) => Err(AdminResponse::err(
+            400,
+            "uuid, username, conn_id or entity_id required",
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -89,16 +113,17 @@ pub(crate) fn handle_effects_get(state: &AdminState) -> AdminResponse {
 
 /// `POST /api/effect`：手动施加一条效果（双轨发 UpdateMobEffect）。
 /// 400 口径：坏 json / 缺 effect / 未知效果 / duration 非 (-1 或 1..=72000) /
-/// amplifier 非 0..=255 / 用户离线（`resolve_conn` 同形）。
+/// amplifier 非 0..=255 / 用户离线（`resolve_conn` 同形）/ 玩家与 entity_id
+/// 定位同缺或同有 / entity_id 不存在或为载具（P129）。
 pub(crate) fn handle_effect_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     let req: EffectReq = match serde_json::from_slice(body) {
         Ok(r) => r,
         Err(_) => return AdminResponse::err(400, "bad json"),
     };
-    let (conn, user) = match resolve_conn(state, req.username.as_deref(), req.conn_id, req.uuid.as_deref()) {
-        Ok(v) => v,
-        Err(e) => return AdminResponse::err(400, e),
-    };
+    let player_present = req.username.is_some() || req.conn_id.is_some() || req.uuid.is_some();
+    if let Err(resp) = target_shape_ok(player_present, req.entity_id) {
+        return resp;
+    }
     let effect_s = match effect_arg(&req.effect, req.effect_id) {
         Some(s) if !s.trim().is_empty() => s,
         _ => return AdminResponse::err(400, "effect required"),
@@ -123,6 +148,64 @@ pub(crate) fn handle_effect_post(state: &AdminState, body: &[u8]) -> AdminRespon
             return AdminResponse::err(400, format!("amplifier must be 0..=255, got {a}"))
         }
         Err(_) => return AdminResponse::err(400, "bad amplifier"),
+    };
+    // P129 生物分支：实体须存在且非载具（载具非 LivingEntity，不收效果）。
+    if let Some(entity_id) = req.entity_id {
+        let Some(mob) = state.drops.mob_get(entity_id) else {
+            return AdminResponse::err(400, format!("unknown entity_id {entity_id}"));
+        };
+        if mob.is_vehicle() {
+            return AdminResponse::err(400, "entity_id must be a living mob (vehicles take no mob effects)");
+        }
+        let applied = match mc_network::apply_to_mob_and_notify(
+            Some(&state.hub),
+            &state.drops,
+            entity_id,
+            effect_id,
+            amplifier,
+            duration,
+            mc_world::potion_effects::EFFECT_FLAGS_POTION,
+            1.0,
+        ) {
+            Some(a) => a,
+            None => return AdminResponse::err(400, "effect rejected"),
+        };
+        if let Some(snapshot) = applied.snapshot {
+            return AdminResponse::json(
+                200,
+                serde_json::json!({
+                    "ok": true,
+                    "entity_id": entity_id,
+                    "effect": effect_json(&snapshot),
+                    "changed": applied.changed,
+                    "created": applied.created,
+                }),
+            );
+        }
+        // 瞬时：当拍已结算不存留，回包如实带 hp_left/died（合成快照仅供形状）。
+        let synthetic = mc_world::potion_effects::ActiveMobEffect::new(
+            effect_id,
+            amplifier,
+            duration,
+            mc_world::potion_effects::EFFECT_FLAGS_POTION,
+        );
+        return AdminResponse::json(
+            200,
+            serde_json::json!({
+                "ok": true,
+                "entity_id": entity_id,
+                "effect": effect_json(&synthetic),
+                "changed": applied.changed,
+                "created": false,
+                "instant": true,
+                "hp_left": applied.hp_left,
+                "died": applied.died,
+            }),
+        );
+    }
+    let (conn, user) = match resolve_conn(state, req.username.as_deref(), req.conn_id, req.uuid.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return AdminResponse::err(400, e),
     };
     let applied = match mc_network::apply_and_notify(
         &state.hub,
@@ -150,16 +233,17 @@ pub(crate) fn handle_effect_post(state: &AdminState, body: &[u8]) -> AdminRespon
 }
 
 /// `POST /api/effect-clear`：清指定效果或全部（双轨发 RemoveMobEffect）。
-/// 400 口径：坏 json / 未知效果名 / 用户离线；清不存在的效果幂等 200。
+/// 400 口径：坏 json / 未知效果名 / 用户离线 / 定位同缺或同有 / entity_id
+/// 不存在或为载具（P129）；清不存在的效果幂等 200。
 pub(crate) fn handle_effect_clear_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     let req: EffectClearReq = match serde_json::from_slice(body) {
         Ok(r) => r,
         Err(_) => return AdminResponse::err(400, "bad json"),
     };
-    let (conn, user) = match resolve_conn(state, req.username.as_deref(), req.conn_id, req.uuid.as_deref()) {
-        Ok(v) => v,
-        Err(e) => return AdminResponse::err(400, e),
-    };
+    let player_present = req.username.is_some() || req.conn_id.is_some() || req.uuid.is_some();
+    if let Err(resp) = target_shape_ok(player_present, req.entity_id) {
+        return resp;
+    }
     let only = match effect_arg(&req.effect, req.effect_id) {
         Some(s) if !s.trim().is_empty() => {
             match mc_network::potion_effects::resolve_effect(&s) {
@@ -168,6 +252,25 @@ pub(crate) fn handle_effect_clear_post(state: &AdminState, body: &[u8]) -> Admin
             }
         }
         _ => None,
+    };
+    // P129 生物分支：同 effect-post 的存在/载具口径；清不存在的效果幂等 200。
+    if let Some(entity_id) = req.entity_id {
+        let Some(mob) = state.drops.mob_get(entity_id) else {
+            return AdminResponse::err(400, format!("unknown entity_id {entity_id}"));
+        };
+        if mob.is_vehicle() {
+            return AdminResponse::err(400, "entity_id must be a living mob (vehicles take no mob effects)");
+        }
+        let removed = mc_network::clear_mob_and_notify(&state.hub, &state.drops, entity_id, only);
+        let removed_json: Vec<serde_json::Value> = removed.iter().map(effect_json).collect();
+        return AdminResponse::json(
+            200,
+            serde_json::json!({"ok": true, "entity_id": entity_id, "removed": removed_json}),
+        );
+    }
+    let (conn, user) = match resolve_conn(state, req.username.as_deref(), req.conn_id, req.uuid.as_deref()) {
+        Ok(v) => v,
+        Err(e) => return AdminResponse::err(400, e),
     };
     let removed = mc_network::clear_and_notify(&state.hub, &state.drops, conn, only);
     let removed_json: Vec<serde_json::Value> = removed.iter().map(effect_json).collect();
@@ -320,5 +423,80 @@ mod tests {
         assert_eq!(handle_effect_post(&st, br#"{"conn_id":999,"effect":"speed"}"#).status, 400);
         // 无定位字段 400（resolve_conn 同形）。
         assert_eq!(handle_effect_post(&st, br#"{"effect":"speed"}"#).status, 400);
+    }
+
+    /// P129：entity_id 生物分支——施加/清除/互斥与未知实体 400、瞬时当拍结算、
+    /// known 视者收到以生物 id 为实体的 0x87/0x4F。
+    #[test]
+    fn p129_entity_branch_apply_clear_and_shape_rules() {
+        use mc_world::potion_effects::{EFFECT_INSTANT_DAMAGE, EFFECT_STRENGTH};
+        let st = test_state();
+        let rx = register_steve(&st);
+        // 生成一只猪（走既有后台队列 + drain，与生产同入口）。
+        let pig_type = mc_world::spec_by_name("pig").unwrap().entity_type_id;
+        st.drops.enqueue_mob_command(mc_world::MobCommand::Spawn {
+            entity_type_id: pig_type,
+            anchor: (0.5, 70.0, 0.5),
+            baby: false,
+            custom_name: None,
+        });
+        let (spawned, _) = st.drops.drain_mob_commands(&st.mutable);
+        assert_eq!(spawned.len(), 1);
+        let pig_id = spawned[0];
+        st.drops.mob_mark_known(41, pig_id);
+        let body = |extra: &str| -> Vec<u8> {
+            format!(r#"{{"entity_id":{pig_id}{extra}}}"#).into_bytes()
+        };
+        // 400：玩家定位与 entity_id 同有 / 未知实体 / 未知效果。
+        assert_eq!(
+            handle_effect_post(&st, format!(r#"{{"username":"Steve","entity_id":{pig_id},"effect":"speed"}}"#).as_bytes()).status,
+            400,
+            "player + entity both present must be 400"
+        );
+        assert_eq!(handle_effect_post(&st, br#"{"entity_id":999999,"effect":"speed"}"#).status, 400);
+        assert_eq!(handle_effect_post(&st, &body(r#","effect":"minecraft:nope""#)).status, 400);
+        assert_eq!(handle_effect_clear_post(&st, br#"{"entity_id":999999}"#).status, 400);
+        assert_eq!(
+            handle_effect_clear_post(&st, format!(r#"{{"conn_id":41,"entity_id":{pig_id}}}"#).as_bytes()).status,
+            400,
+            "clear: player + entity both present must be 400"
+        );
+        // 合法施加 strength：200 + known 视者收到 0x87(entity=猪)。
+        let r = handle_effect_post(&st, &body(r#","effect":"strength","duration_ticks":3600"#));
+        assert_eq!(r.status, 200);
+        let v = body_json(&r);
+        assert_eq!(v["entity_id"], pig_id);
+        assert_eq!(v["effect"]["effect_id"], EFFECT_STRENGTH);
+        assert_eq!(v["changed"], true);
+        let pkt = rx.try_recv().expect("known viewer must receive mob UpdateMobEffect");
+        assert_eq!(pkt.id, mc_protocol::packets::PLAY_UPDATE_MOB_EFFECT_S2C_ID);
+        let (u, _) = mc_protocol::packets::UpdateMobEffect::decode_body(&pkt.body).unwrap();
+        assert_eq!((u.entity_id, u.effect_id), (pig_id, EFFECT_STRENGTH));
+        assert_eq!(st.drops.mob_entity_effects(pig_id).len(), 1);
+        // 瞬时 harming：当拍 -6 HP（10->4）、不存留、回包 instant/died=false。
+        let r = handle_effect_post(&st, &body(r#","effect":"instant_damage""#));
+        assert_eq!(r.status, 200);
+        let v = body_json(&r);
+        assert_eq!(v["instant"], true);
+        assert_eq!(v["hp_left"], 4.0, "instant damage must settle immediately: {v}");
+        assert_eq!(v["died"], false);
+        assert!(st
+            .drops
+            .mob_entity_effects(pig_id)
+            .iter()
+            .all(|e| e.effect_id != EFFECT_INSTANT_DAMAGE));
+        assert_eq!(st.drops.mob_get(pig_id).unwrap().hp, 4.0);
+        // 清除 strength：200 removed 一条 + 0x4F(entity=猪)；再清幂等空表。
+        let r = handle_effect_clear_post(&st, &body(r#","effect":"strength""#));
+        assert_eq!(r.status, 200);
+        assert_eq!(body_json(&r)["removed"].as_array().unwrap().len(), 1);
+        let pkt = rx.try_recv().expect("known viewer must receive mob RemoveMobEffect");
+        assert_eq!(pkt.id, mc_protocol::packets::PLAY_REMOVE_MOB_EFFECT_S2C_ID);
+        let (rm, _) = mc_protocol::packets::RemoveMobEffect::decode_body(&pkt.body).unwrap();
+        assert_eq!(rm, mc_protocol::packets::RemoveMobEffect { entity_id: pig_id, effect_id: EFFECT_STRENGTH });
+        let r = handle_effect_clear_post(&st, &body(r#","effect":"strength""#));
+        assert_eq!(r.status, 200);
+        assert_eq!(body_json(&r)["removed"].as_array().unwrap().len(), 0);
+        assert!(rx.try_recv().is_err());
     }
 }
