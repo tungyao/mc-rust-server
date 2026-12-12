@@ -1,13 +1,18 @@
 {
   "id": "p122-world-time-cycle",
   "title": "p122 时间天气:A6自动昼夜循环(seed派生)+天气等级渐变ramp经0x27分步下发",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p122",
   "priority": "p3",
   "deps": [],
   "branch": "p122-world-time-cycle",
   "created": "2026-12-12T02:07:42+00:00",
-  "updated": "2026-12-12T02:07:42+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T02:30:32+00:00",
+  "detail": "时间天气:tick原本已推进但从不主动同步,补自动昼夜(seed splitmix派生起始tick+天气段序列)+Join补set_time+tick%1200/入夜/跨日同步;天气10步x100tick渐变(1+步进包序);手动让位12000tick冻结序列;库默认关生产开,旧档meta六键组;91dd0ad;world313+network301+weather2+server51(合并后);权重时长常量待真机校准,doDaylightCycle未接",
+  "files": [
+    "mc-world/world_time.rs",
+    "broadcast/events.rs",
+    "drop_state/tick.rs",
+    "login_route/login.rs"
+  ]
 }
