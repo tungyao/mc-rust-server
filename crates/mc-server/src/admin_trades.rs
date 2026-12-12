@@ -34,6 +34,9 @@ pub(crate) fn handle_trades_get(state: &AdminState) -> AdminResponse {
         .into_iter()
         .filter(|m| mc_world::is_villager(m.entity_type_id))
         .map(|m| {
+            // P121：补货元数据（全局 tick + 世界时间时段，只读诊断，不推进状态）。
+            let meta = state.drops.trade_restock_meta(m.id);
+            let now_tick = state.drops.tick_count();
             let offers: Vec<serde_json::Value> = specs
                 .iter()
                 .enumerate()
@@ -51,15 +54,30 @@ pub(crate) fn handle_trades_get(state: &AdminState) -> AdminResponse {
                         "stock": st.stock,
                         "out_of_stock": st.exhausted(spec),
                         "xp": spec.villager_xp,
+                        // P121 新增（只加字段，向后兼容）：基础价即 cost_a.count 不变，
+                        // 最终价/需求/特殊价取运行态。
+                        "effective_cost_a_count": mc_world::effective_cost_a_count(spec, &st),
+                        "demand": st.demand,
+                        "special_price": st.special_price,
+                        "price_multiplier": spec.price_multiplier,
                     })
                 })
                 .collect();
+            let exhausted_offers = offers
+                .iter()
+                .filter(|o| o["out_of_stock"].as_bool() == Some(true))
+                .count();
             serde_json::json!({
                 "id": m.id,
                 "entity_type_id": m.entity_type_id,
                 "pos": [m.pos.0, m.pos.1, m.pos.2],
                 "custom_name": m.custom_name,
                 "offers": offers,
+                // P121 新增：补货窗口状态（次数为当前计数窗口内的有效次数）。
+                "restocks_today": meta.effective_restocks(now_tick),
+                "last_restock_tick": meta.last_restock_tick,
+                "exhausted_offers": exhausted_offers,
+                "can_restock_now": meta.can_restock_at(now_tick, state.drops.world_time().tick()),
             })
         })
         .collect();
@@ -69,6 +87,9 @@ pub(crate) fn handle_trades_get(state: &AdminState) -> AdminResponse {
             "enabled": state.drops.trading_enabled(),
             "window_id": mc_protocol::packets::MERCHANT_WINDOW_ID,
             "menu_type": mc_protocol::packets::MERCHANT_MENU_TYPE_ID,
+            // P121 新增（向后兼容）：补货窗口常量口径（见 mc_world::trading）。
+            "restock_max_per_window": mc_world::MAX_RESTOCKS_PER_WINDOW,
+            "restock_work_window": [mc_world::RESTOCK_WORK_START_TICK, mc_world::RESTOCK_WORK_END_TICK],
             "villagers": villagers,
         }),
     )
@@ -168,6 +189,15 @@ mod tests {
         assert_eq!(v["offers"][0]["uses"], 0);
         assert_eq!(v["offers"][0]["out_of_stock"], false);
         assert_eq!(v["offers"][0]["cost_a"]["count"], 4);
+        // P121 新增字段：最终价=基础价（demand 为负不降价），需求/特价/倍率与补货元数据可见。
+        assert_eq!(v["offers"][0]["effective_cost_a_count"], 4);
+        assert_eq!(v["offers"][0]["demand"], -32);
+        assert_eq!(v["offers"][0]["special_price"], 0);
+        assert_eq!(v["restocks_today"], 0);
+        assert_eq!(v["last_restock_tick"], serde_json::Value::Null);
+        assert_eq!(v["exhausted_offers"], 0);
+        assert_eq!(full["restock_max_per_window"], 2);
+        assert_eq!(full["restock_work_window"], serde_json::json!([2000, 9000]));
         let _ = std::fs::remove_dir_all(st.drops.save_dir());
     }
 

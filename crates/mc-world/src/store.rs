@@ -59,6 +59,12 @@ const ADVANCEMENTS: TableDefinition<&str, &[u8]> = TableDefinition::new("advance
 /// value = 效果快照（见 `p114::encode_mob_effects`）；旧库缺表视为空，
 /// 不递增 SCHEMA_VERSION（与 P53 `stats` / P103 `advancements` 同先例）。
 const MOB_EFFECTS: TableDefinition<&str, &[u8]> = TableDefinition::new("mob_effects");
+/// P121：per-村民交易状态表（独立于 `entities` 记录，不改其 v1 布局）。
+/// key = 村民 entity_id（i32，与 `entities` 表同命名空间），
+/// value = 交易快照（见 `p121::encode_trade_state`）；旧库缺表视为空（默认满库存），
+/// 不递增 SCHEMA_VERSION（与 P102 `entities` / P114 `mob_effects` 同先例：
+/// 独立小表可按实体单键即时写，交易成功不必重写整张 mob 表）。
+const TRADE_STATES: TableDefinition<i32, &[u8]> = TableDefinition::new("trade_states");
 
 /// stat_id 是本服内部口径（不占用客户端 stat 注册表，也不发包）。
 pub mod stat_id {
@@ -175,6 +181,7 @@ mod mobs; // P102：redb `entities` 表（活体生物；旧库缺表按空）
 mod p54;
 mod p103;
 mod p114; // P114：redb `mob_effects` 表（活跃药水效果；旧库缺表按空）
+mod p121; // P121：redb `trade_states` 表（村民交易状态；旧库缺表按满库存默认）
 pub use p54::{
     brew_session_key, campfire_state_key, chest_state_key, craft_container_key, enchant_session_key,
     furnace_session_key, smith_session_key, stone_session_key, CraftSnapshot,

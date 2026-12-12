@@ -144,11 +144,16 @@ impl DropState {
                         .remove(id)
                         .is_some();
                     if removed {
+                        // P121：村民被清除时连带删 `trade_states` 记录（防孤儿残留）。
+                        self.forget_trade_state(id);
                         killed.push(id);
                     }
                 }
                 MobCommand::KillAll => {
                     let ids = self.mobs.lock().unwrap_or_else(|p| p.into_inner()).clear();
+                    for id in &ids {
+                        self.forget_trade_state(*id);
+                    }
                     killed.extend(ids);
                 }
             }
@@ -182,6 +187,8 @@ impl DropState {
             mobs.apply_damage(id, damage)?
         };
         if out.died {
+            // P121：死亡村民同清交易落盘记录（与 Kill 口径一致）。
+            self.forget_trade_state(id);
             self.persist_mobs();
         }
         Some(out)

@@ -246,6 +246,11 @@ impl DropState {
         if self.potion_effects_enabled() {
             self.tick_mob_effects();
         }
+        // P121 交易补货：同一唯一 ticker 以全局 tick 计数判冷却、世界时间 tick 判
+        // 工作时段（开关关时整段跳过，旧包流不变）；连接侧只结算交易、绝不推进补货。
+        if self.trading_enabled() {
+            self.tick_trade_restocks();
+        }
         // P117 蓄饮：同一唯一 ticker 摘取到期 pending 并经 hub 结算（满
         // DRINK_HOLD_TICKS）；开关关时整表清空不结算，旧包流逐字节不变。
         // 连接侧只登记/取消（RELEASE/切槽/容器/断线/重生），绝不倒计时。
