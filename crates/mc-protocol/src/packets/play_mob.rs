@@ -25,6 +25,11 @@
 //!   index 8 Float(3) Radius（默认 3.0）、index 9 Boolean(8) Waiting（默认 false）、
 //!   index 10 Particle(16)（26.3 默认 `ENTITY_EFFECT` 色 -1）。本服只发 8/9，
 //!   省略 10 用客户端 `defineSynchedData` 默认粒子（药水色无双源色表，不猜）。
+//! - P132 苦力怕 metadata（双源一致才发包，见 `CreeperEntityData`）：
+//!   index 16 VarInt(1) swell_dir（默认 -1；点火中 1——不是 0..1 进度，
+//!   客户端本地按 ±1/tick 累加膨胀量）、index 17 Boolean(8) powered（默认
+//!   false，本服无充电苦力怕机制、不发）、index 18 Boolean(8) ignited
+//!   （默认 false；仅手动火石点火为真，邻近点火不置位）。
 //!
 //! 本阶段不发 HurtAnimation/DamageEvent（归 p109），攻击只走本文件解析。
 
@@ -131,6 +136,9 @@ pub fn encode_spawn_mob_packet(v: &SpawnMobEntity, out: &mut Vec<u8>) {
 
 /// 元数据 type id（wiki Entity metadata 类型表 26.3 真值）。
 pub const META_TYPE_BYTE: i32 = 0;
+/// P132：VarInt 元数据 type id（wiki 类型表 VarInt(1)；Pumpkin
+/// `generated/meta_data_type.rs` INT=1 双源）。苦力怕 swell_dir 用此类型。
+pub const META_TYPE_VARINT: i32 = 1;
 pub const META_TYPE_FLOAT: i32 = 3;
 pub const META_TYPE_OPTIONAL_COMPONENT: i32 = 6;
 pub const META_TYPE_BOOLEAN: i32 = 8;
@@ -152,6 +160,16 @@ pub const AREA_CLOUD_RADIUS_INDEX: u8 = 8;
 pub const AREA_CLOUD_WAITING_INDEX: u8 = 9;
 /// Particle 字段索引（本服不发，见模块头）。
 pub const AREA_CLOUD_PARTICLE_INDEX: u8 = 10;
+
+/// P132：苦力怕（`minecraft:creeper`，实体 type id=32 查 `data/777/entities.json`
+/// 生成表）元数据索引（双源一致见 `CreeperEntityData`）：16 swell_dir、
+/// 17 powered、18 ignited。
+pub const CREEPER_SWELL_DIR_INDEX: u8 = 16;
+/// Charged/power 字段索引（本服无充电机制不发；索引/类型/默认值已由
+/// 同一双源表顺带确认，见 `CreeperEntityData` 注，省略即客户端默认 false）。
+pub const CREEPER_POWERED_INDEX: u8 = 17;
+/// 手动点火字段索引（火石点燃为真；邻近点火保持 false，见结构体注）。
+pub const CREEPER_IGNITED_INDEX: u8 = 18;
 
 fn encode_component(text: &str, out: &mut Vec<u8>) {
     // 纯文本 Text Component：无名 StringTag（与 SystemChat/OpenScreen 同写器）。
@@ -378,6 +396,104 @@ impl AreaEffectCloudEntityData {
     }
 }
 
+/// P132：苦力怕元数据（S2C `set_entity_data` 0x65）。
+///
+/// 双源对照（26.3 线上线索，索引/类型/默认逐项一致后才发包）：
+/// | index | 类型(type id) | 含义 | 客户端默认 |
+/// |---|---|---|---|
+/// | 16 | VarInt(1) | `DATA_SWELL_DIR`/`FUSE_SPEED`：-1 未点火、1 点火中 | -1 |
+/// | 17 | Boolean(8) | `DATA_IS_POWERED`/`CHARGED`：充电苦力怕 | false |
+/// | 18 | Boolean(8) | `DATA_IS_IGNITED`/`IGNITED`：手动（火石）点火 | false |
+///
+/// 来源：① Pumpkin master `generated/tracked_data.rs::creeper`
+/// （16/INT、17/BOOLEAN、18/BOOLEAN）+ `generated/meta_data_type.rs`
+/// （INT=1、BOOLEAN=8）；② wiki Entity Metadata（现行表同布局：
+/// 16 VarInt(1) State -1/1 默认 -1、17 Boolean Is charged 默认 false、
+/// 18 Boolean Is ignited 默认 false）；③ 26.3 反编译类 `Creeper`
+/// （`DATA_SWELL_DIR<Integer>`/`DATA_IS_POWERED<Boolean>`/
+/// `DATA_IS_IGNITED<Boolean>` 依次定义 + `DEFAULT_MAX_SWELL=30`/
+/// `DEFAULT_IGNITED=false`/`DEFAULT_POWERED=false` 常量与基类占
+/// 0..=15 一致）；④ Azalea 26.3（`0.16.0+mc26.3`）生成
+/// `metadata.rs`（父类 0..=15 后 16 SwellDir i32 默认 -1、17 IsPowered
+/// 默认 false、18 IsIgnited 默认 false）。
+///
+/// 取值口径纠正（P120 代偿时的误解，本轮实测四源后更正）：index 16
+/// 不是 0..1 进度、也不是剩余 tick——它是膨胀方向 `swell_dir`，只取
+/// -1/1；服务端 swell 本地计数与闪烁由客户端收到方向后逐 tick
+/// 累加（`swell += swell_dir`，钳 0..maxSwell=30）自行呈现，本服
+/// 只在方向翻转（点火/泄压）时发一次差分。index 18 `ignited` 只在
+/// 火石手动点火时为真（Pumpkin `mob_interact` 火石分支置位、
+/// `mob_tick` 见 ignited 强制 fuse_speed=1），玩家靠近的邻近点火
+/// 只改 swell_dir——若随邻近点火置 ignited，客户端会把泄压后的
+/// -1 重新顶回 1。本服未实现火石点火，故恒发 false。
+/// 本服省略 index 17：与 P123 省略粒子同口径——无充电机制、省略
+/// 即客户端默认 false，不为恒 false 的字段多发字节。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CreeperEntityData {
+    pub entity_id: i32,
+    /// index 16 VarInt：膨胀方向（-1 未点火/泄压中，1 点火中）。客户端
+    /// 按此方向本地累加膨胀进度并在末段闪烁（见结构体注）。
+    pub swell_dir: i32,
+    /// index 18 Boolean：手动点火标记（本服恒 false，见结构体注）。
+    pub ignited: bool,
+}
+
+impl CreeperEntityData {
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        write_varint(self.entity_id, out);
+        // index 16：VarInt swell_dir（-1/1）
+        out.push(CREEPER_SWELL_DIR_INDEX);
+        write_varint(META_TYPE_VARINT, out);
+        write_varint(self.swell_dir, out);
+        // index 18：Boolean ignited（index 17 powered 省略，见结构体注）
+        out.push(CREEPER_IGNITED_INDEX);
+        write_varint(META_TYPE_BOOLEAN, out);
+        write_bool(self.ignited, out);
+        out.push(0xFF);
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let mut off = 0;
+        let (entity_id, n) = read_varint(&buf[off..])?;
+        off += n;
+        let mut swell_dir = -1i32;
+        let mut ignited = false;
+        loop {
+            if buf.len() <= off {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            let index = buf[off];
+            off += 1;
+            if index == 0xFF {
+                break;
+            }
+            let (typ, n) = read_varint(&buf[off..])?;
+            off += n;
+            match index {
+                16 if typ == META_TYPE_VARINT => {
+                    let (v, n) = read_varint(&buf[off..])?;
+                    off += n;
+                    swell_dir = v;
+                }
+                18 if typ == META_TYPE_BOOLEAN => {
+                    let (v, n) = read_bool(&buf[off..])?;
+                    off += n;
+                    ignited = v;
+                }
+                _ => return Err(ProtocolError::UnexpectedEof),
+            }
+        }
+        Ok((
+            Self {
+                entity_id,
+                swell_dir,
+                ignited,
+            },
+            off,
+        ))
+    }
+}
+
 pub fn encode_mob_data_packet(v: &MobEntityData, out: &mut Vec<u8>) {
     let mut body = Vec::new();
     v.encode_body(&mut body);
@@ -570,6 +686,55 @@ mod tests {
         assert!(body.windows(2).any(|w| w == [9, 8]), "must carry index9/Boolean(8)");
         assert!(!body.contains(&AREA_CLOUD_PARTICLE_INDEX),
             "index10 particle must be omitted (client default)");
+    }
+
+    #[test]
+    fn creeper_data_roundtrip_uses_dual_source_indices_16_and_18() {
+        // 双源：Pumpkin tracked_data/meta_data_type + wiki/Azalea 26.3
+        // （见结构体注）：16 VarInt(1) 默认 -1、17 Boolean(8) powered
+        // 默认 false（顺带确认、本服不发）、18 Boolean(8) 默认 false。
+        assert_eq!(CREEPER_SWELL_DIR_INDEX, 16);
+        assert_eq!(CREEPER_POWERED_INDEX, 17);
+        assert_eq!(CREEPER_IGNITED_INDEX, 18);
+        assert_eq!(META_TYPE_VARINT, 1);
+        assert_eq!(META_TYPE_BOOLEAN, 8);
+        // 实体 type id 查生成表（data/777/entities.json creeper=32）。
+        assert_eq!(mc_registry::entity_id("minecraft:creeper"), Some(32));
+        for data in [
+            CreeperEntityData { entity_id: 9001, swell_dir: -1, ignited: false },
+            CreeperEntityData { entity_id: 9002, swell_dir: 1, ignited: false },
+            CreeperEntityData { entity_id: 9003, swell_dir: 1, ignited: true },
+        ] {
+            let mut body = Vec::new();
+            data.encode_body(&mut body);
+            assert_eq!(*body.last().unwrap(), 0xFF);
+            let (back, used) = CreeperEntityData::decode_body(&body).unwrap();
+            assert_eq!(used, body.len());
+            assert_eq!(back, data);
+            // index 17 powered 本服不发（省略即客户端默认 false）。
+            assert!(
+                !body.windows(2).any(|w| w == [CREEPER_POWERED_INDEX, META_TYPE_BOOLEAN as u8]),
+                "index17 powered must be omitted (no charged-creeper mechanic)"
+            );
+        }
+        // 金标准布局：entity 7 + [16, VarInt type 1, VarInt -1 =
+        // FF FF FF FF 0F（32 位 VarInt 末字节，非 VarLong 的 01）]
+        // + [18, type 8, false] + FF。
+        let mut body = Vec::new();
+        CreeperEntityData { entity_id: 7, swell_dir: -1, ignited: false }.encode_body(&mut body);
+        assert_eq!(
+            body,
+            vec![7, 16, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 18, 8, 0, 0xFF],
+            "entity + index16/VarInt/-1 + index18/Boolean/false + terminator"
+        );
+        // 缺省解码：只剩终止符时取客户端双源默认值 -1/false。
+        let (data, used) = CreeperEntityData::decode_body(&[7, 0xFF]).unwrap();
+        assert_eq!(used, 2);
+        assert_eq!(data, CreeperEntityData { entity_id: 7, swell_dir: -1, ignited: false });
+        // 点火中方向 1 的 VarInt 为单字节 0x01。
+        let mut body = Vec::new();
+        CreeperEntityData { entity_id: 7, swell_dir: 1, ignited: false }.encode_body(&mut body);
+        assert_eq!(&body[..4], &[7, 16, 1, 0x01], "swell_dir=1 single-byte VarInt");
     }
 
     #[test]
