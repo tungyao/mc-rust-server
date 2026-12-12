@@ -1,13 +1,18 @@
 {
   "id": "p126-ender-chest",
   "title": "p126 末影箱:per-player 27槽容器(按UUID存储,破坏不spill,P96/P115残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p126",
   "priority": "p3",
   "deps": [],
   "branch": "p126-ender-chest",
   "created": "2026-12-12T07:50:48+00:00",
-  "updated": "2026-12-12T07:50:48+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T08:14:09+00:00",
+  "detail": "末影箱:menu generic_9x3=2双源(jar链+Pumpkin枚举+wiki互证),BE type=3;per-player存block_entities表ender|<identity>双键镜像(不升schema);相邻不合并,破坏不spill不删异空间,观看者分表隔离互不同步(双向反例测试),本体掉落ender_chest x1;a3e0be5;world329+protocol228+network319+chest e2e5(合并后)",
+  "files": [
+    "drop_state/ender_chest.rs",
+    "login_route/chest.rs",
+    "mc-world/drops.rs",
+    "store/p54.rs"
+  ]
 }
