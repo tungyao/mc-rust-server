@@ -1,13 +1,18 @@
 {
   "id": "p129-mob-effects",
   "title": "p129 生物效果状态:mob池接药水效果(喷溅/滞留云/后台施加+同步+周期tick,P114/P123残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p129",
   "priority": "p3",
   "deps": [],
   "branch": "p129-mob-effects",
   "created": "2026-12-12T08:42:23+00:00",
-  "updated": "2026-12-12T08:42:23+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T09:08:35+00:00",
+  "detail": "生物效果状态:MobEntity.effects内存不落盘(短效语义+MobRecord v1不动);喷溅/滞留云扩到生物(同衰减/全效口径),后台effect加entity_id分支(与玩家定位互斥400);周期regen回血钳上限/poison钳≥1hp在mob tick推进,到期RemoveMobEffect,新视者known补发;移速因子(Speed+20%/Slowness-15%级)与近战力量因子接入纯函数;玩家轨零变化;a313e18;world352+network352+potion11+drink5+mob3+hostile1+server55(合并后,含mob_sync冲突手工合并swell+补发)",
+  "files": [
+    "mc-world/mob.rs",
+    "mc-network/potion_effects.rs",
+    "drop_state/lingering.rs",
+    "admin_potion_effects.rs"
+  ]
 }
