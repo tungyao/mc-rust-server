@@ -1,13 +1,18 @@
 {
   "id": "p120-hostile-expansion",
   "title": "p120 敌对扩种:苦力怕爆炸(复用Explode 0x24)+全 hostile 视线遮挡LOS校验(P109残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p120",
   "priority": "p3",
   "deps": [],
   "branch": "p120-hostile-expansion",
   "created": "2026-12-12T02:07:42+00:00",
-  "updated": "2026-12-12T02:07:42+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T07:41:16+00:00",
+  "detail": "敌对扩种:creeper(type32查表,HP20/XP5,火药x2)追击<16+3格点火30tick闪白代偿(flags bit0,真swell index未双源不用)+泄压取消,引爆Explode0x24半径3/伤害半径6线性衰减24,弹坑半径3走MutableWorld journal落盘+掉落表现行表;LOS全hostile(opacity15阻挡,BLOCK_OPACITY生成表+DDA,眼高按规格);a42dfc7;registry10+world318+network306+hostile1+mob2(合并后);骷髅射箭/抗爆性/真swell未做",
+  "files": [
+    "mc-world/mob.rs",
+    "mc-registry/build.rs",
+    "drop_state/hostile.rs",
+    "explode.rs"
+  ]
 }
