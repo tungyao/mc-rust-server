@@ -51,9 +51,9 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 ### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main`（P94–P119 共 26 个缺口任务全合，P116–P119 本轮合入；push 同步状态见 §8）；
-`cargo test --workspace --exclude mc-server` **999 passed**（--no-fail-fast）+ `cargo test -p mc-server` **150 passed**（26 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
-`cargo check --workspace --tests`、`scripts/check_budget.sh`（软 WARN：mod.rs/live_bot/crafting 基线 + redstone.rs P112 新增超线 + admin.rs 2050 行此前已超；恒 pass）、
+**仓库状态**：`main`（P94–P123 共 30 个缺口任务全合，P120–P123 本轮合入；push 同步状态见 §8）；
+`cargo test --workspace --exclude mc-server` **1035 passed**（--no-fail-fast）+ `cargo test -p mc-server` **152 passed**（30 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
+`cargo check --workspace --tests`、`scripts/check_budget.sh`（软 WARN：mod.rs/live_bot/crafting 基线 + redstone.rs/mob.rs 新增超线 + admin.rs/play_entity.rs 此前已超；恒 pass）、
 `node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
 任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
 （等真实 777 聊天包抓包，用户明确要求暂缓；`p68-furnace-family` 空占位已关闭，被 `p68-furnace` 替代）。
@@ -2898,12 +2898,33 @@ PlayerChat 签名链 + INITIALIZE_CHAT 密钥交换仍缺，P78 SystemChat 路�
 复杂粒子渲染、村民生成与交易开窗、成就卡）、p32 签名链、滞留药水效果云、
 敌对生物扩种（苦力怕等）/交易补货/载具物理/A6 自动昼夜与天气渐变（前几波残留，未派）。
 
+## 5.90 第五波残留任务 P120–P123 合入（2026-12-12，4 个任务全绿）
+
+> 独立 worktree 派发、逐个 `merge --no-ff`；只有 P123 在 `drop_state/tick.rs`
+> 一处 additive 冲突（P121 补货块与 P123 云推进块并存），手工合并保留两块。
+> P120 的苦力怕下拉只改了内嵌包，主线已移植回 `Dashboard.js` 源码并重建
+> `admin_page.html`（`affccc1`）。全量
+> `cargo test --workspace --exclude mc-server --no-fail-fast` **1035 passed** +
+> `cargo test -p mc-server` **152 passed**；任务库 **93 done / 1 blocked**。
+> `check_budget.sh` 软 WARN 新增 `mob.rs`（2055 行，P120 已报告），恒 pass。
+
+| 任务 | 提交 | 能力 / 口径 | 关键残留 |
+|---|---|---|---|
+| P120 苦力怕+LOS | `a42dfc7` | creeper（type 32 查表/HP20/XP5/火药×2）追击<16、3 格点火 30 tick（flags bit0 闪烁代偿，真 swell index 未双源不用）、泄压取消；引爆 Explode 0x24（半径 3）+伤害半径 6 线性衰减（上限 24）+弹坑半径 3 走 journal 落盘（有重开测试）；LOS 全 hostile（opacity15 阻挡、新 `BLOCK_OPACITY` 生成表 + DDA） | 无真 swell/膨胀动画；爆炸伤害类型仍复用 mob_attack；弹坑不分抗爆性、无 TNT 连锁；蹲伏眼高未建模、端点体素豁免；骷髅射箭无投射物系统 |
+| P121 交易补全 | `d3c34aa` | 库存独立表 `trade_states` 落盘（单键即时写、旧库默认满）重启恢复；补货（工作时段 [2000,9000)、每日 2 次、12000 tick 重置——wiki 双源；第二冷却 2400 tick/工作站 1.73 格为单源具名常量待校准）；demand 价格动态 `clamp(...,1,64)`，声望项恒 0 | 无村民 AI/职业/声望；补货不查工作站抵达；`special_price` 恒 0；组件报价维持 plain 简化形状 |
+| P122 时间天气 | `91dd0ad` | 查清 tick 本已推进但从不主动同步：补 seed 派生自动昼夜（起始 tick/天气段序列 splitmix 确定性）+ Join 补 `set_time` + 到点同步；天气 10 步×100 tick 渐变（切换只发 Begin/End、步进发 level、终态不重发）；手动天气让位 12000 tick 冻结序列；meta 六键组落盘相位连续；库默认关、生产开 | 权重/时长为具名常量待真机校准（晴上限相对原版截短）；`doDaylightCycle` gamerule 未接；无运行期开关端点；渐变等级不跨重启续算 |
+| P123 滞留药水 | `4a9b498` | area_effect_cloud type=3 通用实体通道；metadata 8 半径 Float/9 等待 Bool 四源一致（10 粒子省略用客户端默认，不猜药水色）；600 tick、半径 3 每 tick -0.005/施效 -0.5、20 tick 再效、瞬时 ×0.5、全效时长无衰减，仅玩家、纯内存 | 云为客户端默认色（无双源色表）；生物池不受云效；垂直判定简化 |dy|≤1；开关中途关闭存量云冻结（实际不可达）；真机视觉待验 |
+
+**仍欠账**：真机目视回归（清单 111 项未勾，本波：苦力怕引线/爆炸、LOS 脱战、补货价格、
+昼夜/天气渐变、滞留云）；p32 签名链；P121 的职业/声望、P120 的骷髅射箭与真 swell、
+P122 的 `doDaylightCycle`、载具物理（P107 残留）。
+
 ## 8. Git 状态 / 提交注意
 
-- **P75 起均已 push**：P94–P119 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
+- **P75 起均已 push**：P94–P123 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
   下轮 push 前先确认 live 服无新 world 脏数据。不提交：
   `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
-- 当前分支 `main`（P94–P119 共 26 任务全合；999+150 测试全绿）；P19–P119 均已合入，历史提交见
+- 当前分支 `main`（P94–P123 共 30 任务全合；1035+152 测试全绿）；P19–P123 均已合入，历史提交见
   `git log` / `tasks/events.jsonl`；任务真相源是 `tasks/*.json` + `events.jsonl`（见 `tasks/README.md`）。
   近期关键提交：P84 `7ea6259`、P85 `f9b8b51`、P86 `2ebfa2c`、P87 `46c01f9`、P88 `6d71dd0`、P89 `dd457f8`、
   P90 `e496ab7`、P91 `a372e78`、P92 `be68ab1`、P93 `2ef5a9a`；更早 P70 `3c26889`、P75 `92b9e26`。

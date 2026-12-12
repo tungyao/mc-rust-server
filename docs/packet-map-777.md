@@ -579,3 +579,15 @@ Pumpkin WindowType 双源），`block_entity_data 0x06` 因箱子 BlockEntityTyp
 | C2S | player_action 状态 `RELEASE_USE_ITEM` | 包 `41 = 0x29` | P117：状态序号 **6**（26.3 在 1 插入 CHANGE_DESTROY_DIRECTION 后全体 +1）。4 源：Pumpkin 版本映射、vanilla 26.3 反编译枚举序、mineflayer javap 对照、PacketEvents 版本映射；wiki 协议表旧值 5 已判定过期不采信。蓄饮 32 tick（wiki Consumption + vanilla `DEFAULT_CONSUME_SECONDS=1.6`）。 |
 | S2C | container_set_data（附魔菜单 13） | `19 = 0x13` | P118：共 10 属性（Short 序）：0–2 三行 `costs`、3 enchantment seed、4–6 三行 clue（777 holder id）、7–9 三行 level clue（无则 -1）。wiki 26.3 协议表 + jar `EnchantmentMenu` 双源；开窗全量、点击/选行差分。与 P68 炉子进度同包不同菜单语义。 |
 | S2C | level_particles（选项型） | `48 = 0x30` | P119 新增 15 型：geyser 7、geyser_base 8、geyser_poof 9、geyser_plume 10、dragon_breath 15、effect 23、entity_effect 28、tinted_leaves 46、sculk_charge 48、flash 52、instant_effect 56、item 57（客户端 `ItemStackTemplate` 序，非空 patch 拒绝整包）、vibration 58（打包 Position/实体源二选一）、trail 59、shriek 115。ID 以 Pumpkin 生成表为准（26.3 新增 poplar leaves 使 wiki 26.2 计数自 42 后差 3）。Explode（0x24）粒子池仍为空，元素布局已核（ParticleOptions+Float scaling+Float speed）待调用方。 |
+
+### §24 第五波残留任务（P120–P123）包表增补（2026-12-12）
+
+> 本波**无新增包型与包号**，全部复用既有包；下列为复用关系与新增的元数据/状态口径。
+
+| 方向 | 包 | 777 ID | 本轮复用口径 |
+|---|---|---|---|
+| S2C | explode | `36 = 0x24` | P120 苦力怕引爆改走此包广播（P110 工厂、包布局未动，radius=3.0、爆心脚点+0.85）；弹坑逐格走既有 BlockUpdate，包内破坏列表仍为空。 |
+| S2C | set_entity_data（flags 代偿） | `101 = 0x65` | P120 苦力怕引信闪烁：真 swell 元数据 index 未双源确认，用既有 flags bit0 以 150ms 相位翻转触发差分补发，不发明新布局。 |
+| S2C | set_time | `115 = 0x73` | P122 自动循环：Join 直补当前 tick（advance=true）；ticker 在 %1200==0 / 入夜 13000 / 跨日界时全服同步。关开关时 Join 零包回退 P54。 |
+| S2C | game_event | `39 = 0x27` | P122 天气渐变包序：切换只发 Begin/End（reason 1/2），其后每 10 tick 发变化侧 Rain/ThunderLevel（7/8，10 步到终态、终态不重发）；关渐变回 P79 三包 snap。 |
+| S2C | add_entity / set_entity_data / remove_entities | `1 / 101 / 78` | P123 area_effect_cloud（type=3）：metadata 只发 index 8 半径（Float，3.0 起每 tick -0.005、施效再 -0.5）与 9 等待（Bool）；index 10 粒子省略走客户端默认（无双源药水色表不猜）。四源对照见代码头注。 |
