@@ -29,9 +29,19 @@
 //! 实体喷溅碎裂内联音）按区块视距扇出，碎裂实体给 known 连接补
 //! RemoveEntities。生物池（P102）无效果状态模型，本任务不施加（残留）。
 //!
+//! P123 滞留（`handle_lingering_landings` + 云池在 `drop_state::lingering`）：
+//! `minecraft:lingering_potion` 投掷物落地后不碎裂成掉落，而是生成区域效果云
+//! 实体（type id=3，元数据只发 index 8 半径/9 等待，双源见
+//! `play_mob::AreaEffectCloudEntityData`）；旧投掷物实体给 known 连接补
+//! RemoveEntities。云参数（半径 3.0/持续 600/等候 10/每 tick -0.005/应用后
+//! -0.5/再应用 20 ticks）取 26.3 反编译滞留创建式 + Pumpkin 默认佐证，
+//! 强度口径（全效时长、瞬时 ×0.5）与简化（水平半径判定、生物池不挂效果、
+//! 云不落盘）见 `drop_state::lingering` 模块头。喷溅路径逐字节不变。
+//!
 //! 残留：visibility 关时视者无效果表现（含登录恢复只补本人）；同效果
-//! 「弱效果隐藏复活」不实现（简化合并）；滞留药水需区域效果云实体（本服无
-//! 此实体类型/包型），未做，见任务报告。
+//! 「弱效果隐藏复活」不实现（简化合并）；云粒子省略 index 10（客户端默认
+//! `ENTITY_EFFECT`，不按 holder 猜色）；生物池无效果状态模型，云不作用于
+//! 生物（与 P114 喷溅同口径）；云不落盘，重启消失。
 
 use crate::broadcast::{chunk_of_pos, BroadcastHub};
 use crate::drop_state::{AppliedEffect, DropState, PLAYER_ENTITY_ID};
@@ -197,6 +207,15 @@ pub struct SplashLanding {
     pub holder: Option<u32>,
 }
 
+/// P123：一次滞留落地事件（唯一 ticker 从物品池摘除 `minecraft:lingering_potion`
+/// 实体时组装：旧投掷物实体 id + 落点 + holder（无组分按 water=0））。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LingeringLanding {
+    pub entity_id: i32,
+    pub pos: (f64, f64, f64),
+    pub holder: Option<u32>,
+}
+
 fn dist3(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
     let (dx, dy, dz) = (a.0 - b.0, a.1 - b.1, a.2 - b.2);
     (dx * dx + dy * dy + dz * dz).sqrt()
@@ -326,6 +345,31 @@ pub fn handle_splash_landings(
             1.0,
         ) {
             hub.broadcast(0, chunk, PLAY_SOUND_EFFECT_S2C_ID, &sbody);
+        }
+    }
+}
+
+/// P123：处理一批滞留落地事件（唯一 ticker 在物品物理推进后调用）。
+/// 每件：在云池生成区域效果云（新 entity_id，参数见 `drop_state::lingering`），
+/// 并给已知旧投掷物实体的连接补 RemoveEntities + 摘 known（与喷溅碎裂同通道）；
+/// 云本身的 AddEntity/SetEntityData/后续 RemoveEntities 由连接侧视距差集
+/// （`crate::lingering_sync`）驱动，与生物池同范式。无 holder 的空瓶同样成云
+/// （仅视觉收缩，无效果）。喷溅路径不受此函数影响。
+pub fn handle_lingering_landings(
+    hub: Option<&BroadcastHub>,
+    drops: &DropState,
+    landed: &[LingeringLanding],
+) {
+    for landing in landed {
+        let _cloud = drops.spawn_lingering_cloud(landing.pos, landing.holder.unwrap_or(0));
+        let Some(hub) = hub else { continue };
+        let mut body = Vec::new();
+        RemoveEntities { ids: vec![landing.entity_id] }.encode_body(&mut body);
+        for conn in hub.conn_ids() {
+            if drops.is_known(conn, landing.entity_id) {
+                hub.unicast(conn, PLAY_REMOVE_ENTITIES_S2C_ID, body.clone());
+                drops.unmark_known(conn, landing.entity_id);
+            }
         }
     }
 }
@@ -548,6 +592,56 @@ mod tests {
         }
         assert!(viewer_update, "viewer must see outward splash effect");
         assert_eq!(ds.active_effects(1)[0].remaining, 3600, "thrower at landing point gets full duration");
+    }
+
+    #[test]
+    fn p123_lingering_landing_spawns_cloud_and_removes_thrown_entity() {
+        use mc_protocol::packets::{RemoveEntities, PLAY_REMOVE_ENTITIES_S2C_ID};
+        let (hub, arx, _brx) = hub_pair();
+        let ds = test_drops("lingering-land");
+        ds.mark_known(1, 9100);
+        handle_lingering_landings(
+            Some(&hub),
+            &ds,
+            &[LingeringLanding { entity_id: 9100, pos: (0.0, 64.0, 0.0), holder: Some(34) }],
+        );
+        // 云已生成（全服池，半径/年龄初始值），旧投掷物 known 已摘。
+        let clouds = ds.lingering_snapshots();
+        assert_eq!(clouds.len(), 1, "lingering landing must spawn exactly one cloud");
+        assert_eq!(clouds[0].holder, 34);
+        assert_eq!(clouds[0].pos, (0.0, 64.0, 0.0));
+        assert_eq!(clouds[0].radius, crate::drop_state::LINGERING_INITIAL_RADIUS);
+        assert_eq!(clouds[0].age_ticks, 0);
+        assert_ne!(clouds[0].entity_id, 9100, "cloud must allocate a fresh entity id");
+        assert!(!ds.is_known(1, 9100), "thrown entity known must be unmarked");
+        // known 连接收到 RemoveEntities(旧 id)（云的 AddEntity 由连接侧差集补发）。
+        let mut saw_remove = false;
+        while let Ok(pkt) = arx.try_recv() {
+            if pkt.id == PLAY_REMOVE_ENTITIES_S2C_ID {
+                let (v, _) = RemoveEntities::decode_body(&pkt.body).unwrap();
+                assert_eq!(v.ids, vec![9100]);
+                saw_remove = true;
+            }
+        }
+        assert!(saw_remove, "known viewer must receive RemoveEntities for thrown bottle");
+        // 落地瞬间不直接施效（等候期后才由 ticker 应用，见 lingering 单测）。
+        assert!(ds.active_effects(1).is_empty());
+    }
+
+    #[test]
+    fn p114_splash_landing_still_shatters_without_spawning_cloud() {
+        // 喷溅路径回归：碎裂反馈不变，且绝不生成区域效果云。
+        let (hub, _arx, _brx) = hub_pair();
+        let ds = test_drops("splash-no-cloud");
+        ds.mark_known(1, 9200);
+        handle_splash_landings(
+            Some(&hub),
+            &ds,
+            &[SplashLanding { entity_id: 9200, pos: (0.0, 64.0, 0.0), holder: Some(34) }],
+        );
+        assert!(ds.lingering_snapshots().is_empty(), "splash must never spawn a lingering cloud");
+        assert!(!ds.is_known(1, 9200), "splash shatter must still unmark known");
+        assert_eq!(ds.active_effects(1)[0].remaining, 3600, "splash full-at-center caliber unchanged");
     }
 
     #[test]

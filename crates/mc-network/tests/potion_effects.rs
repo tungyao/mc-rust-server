@@ -539,3 +539,151 @@ async fn effect_restored_on_relogin_after_disconnect() {
     let conn_new = hub.find_conn_by_name("Relogin").unwrap();
     assert!(!drops.active_effects(conn_new).is_empty(), "restored effect must be in runtime table");
 }
+
+/// P123：滞留药水右键投掷 → 落地成区域效果云（AddEntity type=3 + 云元数据）→
+/// 云内玩家得全效 strength → 云自耗到期 RemoveEntities；投掷物实体不再残留。
+#[tokio::test]
+async fn lingering_throw_lands_becomes_cloud_affects_player_and_expires() {
+    let (hub, drops, mut s) = setup_single("lingering", "Lingerer", true).await;
+    let conn = hub.find_conn_by_name("Lingerer").unwrap();
+    let spawn = WorldGen::new(DEFAULT_SEED).spawn_pos();
+    let (fx, fy, fz) = (spawn.0 as f64 + 0.5, spawn.1 as f64, spawn.2 as f64 + 0.5);
+    send_pos_y(&mut s, fx, fy, fz).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drops.with_inventory(conn, |inv| {
+        inv.set_slot_with_potion(
+            36,
+            Some((mc_world::drops::ITEM_LINGERING_POTION, 1, Some(holder_of("minecraft:strength")))),
+        );
+    });
+    send_use_item(&mut s, 0, 61).await;
+    // 阶段一：扫到云 AddEntity(type=3) 与 strength 更新；知云位后把玩家送进云心。
+    let mut cloud_id: Option<i32> = None;
+    let mut cloud_update: Option<packets::UpdateMobEffect> = None;
+    let mut saw_cloud_data = false;
+    let mut teleported = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while cloud_id.is_none() || cloud_update.is_none() || !saw_cloud_data {
+        match tokio::time::timeout(Duration::from_secs(2), read_frame(&mut s)).await {
+            Ok(Ok((id, payload))) => match id {
+                packets::PLAY_SPAWN_ENTITY_S2C_ID => {
+                    if let Ok((v, _)) = packets::SpawnMobEntity::decode_body(&payload) {
+                        if v.entity_type_id == 3 {
+                            cloud_id = Some(v.entity_id);
+                        }
+                    }
+                }
+                packets::PLAY_SET_ENTITY_DATA_S2C_ID => {
+                    if let (Some(cid), Ok((v, _))) = (
+                        cloud_id,
+                        packets::AreaEffectCloudEntityData::decode_body(&payload),
+                    ) {
+                        if v.entity_id == cid && v.radius > 0.0 && v.radius <= 3.01 {
+                            saw_cloud_data = true;
+                        }
+                    }
+                }
+                packets::PLAY_UPDATE_MOB_EFFECT_S2C_ID => {
+                    if let Ok((v, _)) = packets::UpdateMobEffect::decode_body(&payload) {
+                        if v.entity_id == 1 && v.effect_id == EFFECT_STRENGTH {
+                            cloud_update = Some(v);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(Err(e)) => panic!("socket read failed while waiting for cloud: {e}"),
+            Err(_) => {}
+        }
+        if let Some(cid) = cloud_id {
+            assert!(
+                drops.lingering_get(cid).is_some(),
+                "AddEntity(type=3) must correspond to a pooled lingering cloud"
+            );
+            if !teleported {
+                let snap = drops.lingering_get(cid).expect("cloud snapshot");
+                send_pos_y(&mut s, snap.pos.0, snap.pos.1, snap.pos.2).await;
+                teleported = true;
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "cloud spawn/data/effect must arrive (cloud={cloud_id:?} upd={cloud_update:?} data={saw_cloud_data})"
+        );
+    }
+    let cloud_id = cloud_id.unwrap();
+    let u = cloud_update.unwrap();
+    assert_eq!(u.entity_id, 1);
+    assert_eq!(u.effect_id, EFFECT_STRENGTH);
+    assert_eq!(u.duration, 3600, "cloud inside must apply full holder duration (no splash decay)");
+    assert_eq!(held_potion(&drops, &hub, "Lingerer"), None, "lingering bottle must be consumed on throw");
+    // 物品池不再残留滞留投掷物实体（已转云）；服务端活跃表有 strength。
+    assert!(
+        !{
+            let items = drops.items.lock().unwrap();
+            items.ids().iter().any(|id| {
+                items.get(*id).is_some_and(|e| e.item_id == mc_world::drops::ITEM_LINGERING_POTION)
+            })
+        },
+        "thrown lingering item entity must be converted, not left as a pickup drop"
+    );
+    assert!(drops.active_effects(conn).iter().any(|e| e.effect_id == EFFECT_STRENGTH));
+    // 阶段二：玩家留在云内（每 20 ticks 再应用一次并 -0.5 半径自耗），
+    // 约数秒内云到期：连接收到 RemoveEntities(cloud_id)，池清空。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut saw_remove = false;
+    while !saw_remove {
+        match tokio::time::timeout(Duration::from_secs(2), read_frame(&mut s)).await {
+            Ok(Ok((id, payload))) if id == packets::PLAY_REMOVE_ENTITIES_S2C_ID => {
+                if let Ok((v, _)) = packets::RemoveEntities::decode_body(&payload) {
+                    if v.ids.contains(&cloud_id) {
+                        saw_remove = true;
+                    }
+                }
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => panic!("socket read failed while waiting for cloud expiry: {e}"),
+            Err(_) => {}
+        }
+        assert!(tokio::time::Instant::now() < deadline, "cloud must expire and send RemoveEntities");
+    }
+    assert!(drops.lingering_snapshots().is_empty(), "expired cloud must leave the pool");
+}
+
+/// P123：药水开关关时滞留瓶右键零变化（不投掷、不消耗、云不生成），
+/// 与喷溅/饮用开关关口径一致（旧包流不变）。
+#[tokio::test]
+async fn lingering_switch_off_no_throw_no_cloud() {
+    let (hub, drops, mut s) = setup_single("lingering-off", "SoberLinger", false).await;
+    let conn = hub.find_conn_by_name("SoberLinger").unwrap();
+    drops.with_inventory(conn, |inv| {
+        inv.set_slot_with_potion(
+            36,
+            Some((mc_world::drops::ITEM_LINGERING_POTION, 1, Some(holder_of("minecraft:strength")))),
+        );
+    });
+    send_use_item(&mut s, 0, 71).await;
+    // Ack 应达（序列号 71）；其后短窗内无云生成、物品不消耗。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    let mut acked = false;
+    while tokio::time::Instant::now() < deadline && !acked {
+        match tokio::time::timeout(Duration::from_millis(500), read_frame(&mut s)).await {
+            Ok(Ok((id, payload))) if id == packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID => {
+                let (seq, _) = mc_protocol::read_varint(&payload).unwrap();
+                acked = seq == 71;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => panic!("socket read failed in switch-off probe: {e}"),
+            Err(_) => {}
+        }
+    }
+    assert!(acked, "use-item ack must still arrive with switch off");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(drops.lingering_snapshots().is_empty(), "switch off must not spawn clouds");
+    assert_eq!(
+        held_potion(&drops, &hub, "SoberLinger"),
+        Some((mc_world::drops::ITEM_LINGERING_POTION, 1, Some(34))),
+        "switch off must not consume the lingering bottle"
+    );
+    assert!(drops.active_effects(conn).is_empty());
+}

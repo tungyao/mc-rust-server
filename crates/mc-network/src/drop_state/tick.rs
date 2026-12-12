@@ -149,34 +149,53 @@ impl DropState {
         }
         items.tick();
         // P114：喷溅药水落地碎裂——物品物理推进后、仍在本 ticker 内摘除已落地的
-        // splash_potion 实体（普通物品/滞留瓶不受影响，照常可拾取）；效果结算
+        // splash_potion 实体（普通物品不受影响，照常可拾取）；效果结算
         // 放锁后经 potion_effects 处理（半径衰减 + P88 反馈 + RemoveEntities）。
-        let landed_splash: Vec<crate::potion_effects::SplashLanding> =
-            if self.potion_effects_enabled() {
-                let mut landed = Vec::new();
-                for id in items.ids() {
-                    if let Some(e) = items.get(id) {
-                        if e.item_id == mc_world::drops::ITEM_SPLASH_POTION && e.on_ground {
-                            landed.push(crate::potion_effects::SplashLanding {
-                                entity_id: e.id,
-                                pos: e.pos,
-                                holder: e.potion,
-                            });
-                        }
+        // P123：滞留药水落地同口径摘除，但改生成区域效果云（不碎裂成掉落）；
+        // 两条路径只按 item_id 分流，喷溅结算逐字节不变。开关关时两者都不触发，
+        // 旧包流不变（普通物品式可拾取）。
+        let (landed_splash, landed_lingering): (
+            Vec<crate::potion_effects::SplashLanding>,
+            Vec<crate::potion_effects::LingeringLanding>,
+        ) = if self.potion_effects_enabled() {
+            let mut splash = Vec::new();
+            let mut lingering = Vec::new();
+            for id in items.ids() {
+                if let Some(e) = items.get(id) {
+                    if e.item_id == mc_world::drops::ITEM_SPLASH_POTION && e.on_ground {
+                        splash.push(crate::potion_effects::SplashLanding {
+                            entity_id: e.id,
+                            pos: e.pos,
+                            holder: e.potion,
+                        });
+                    } else if e.item_id == mc_world::drops::ITEM_LINGERING_POTION && e.on_ground {
+                        lingering.push(crate::potion_effects::LingeringLanding {
+                            entity_id: e.id,
+                            pos: e.pos,
+                            holder: e.potion,
+                        });
                     }
                 }
-                for l in &landed {
-                    items.remove(l.entity_id);
-                }
-                landed
-            } else {
-                Vec::new()
-            };
+            }
+            for l in &splash {
+                items.remove(l.entity_id);
+            }
+            for l in &lingering {
+                items.remove(l.entity_id);
+            }
+            (splash, lingering)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         self.tick_count.fetch_add(1, Ordering::Relaxed);
         drop(items);
         if !landed_splash.is_empty() {
             let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
             crate::potion_effects::handle_splash_landings(hub.as_deref(), self, &landed_splash);
+        }
+        if !landed_lingering.is_empty() {
+            let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            crate::potion_effects::handle_lingering_landings(hub.as_deref(), self, &landed_lingering);
         }
         // P22 作物生长：同一 ticker 内推进，与掉落物理同节拍（50ms），连接侧不参与。
         self.tick_crops(world);
@@ -245,6 +264,12 @@ impl DropState {
         // 旧包流逐字节不变）；连接侧只登记状态，绝不递减剩余时长（P18.1 R1）。
         if self.potion_effects_enabled() {
             self.tick_mob_effects();
+        }
+        // P123 区域效果云：同唯一 ticker 内推进年龄/半径/施效/消亡（开关关时
+        // 跳过且池必空——落地转换同开关门控）；连接侧只差集发包，绝不 tick 云。
+        if self.potion_effects_enabled() {
+            let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            self.tick_lingering_clouds(hub.as_deref());
         }
         // P117 蓄饮：同一唯一 ticker 摘取到期 pending 并经 hub 结算（满
         // DRINK_HOLD_TICKS）；开关关时整表清空不结算，旧包流逐字节不变。

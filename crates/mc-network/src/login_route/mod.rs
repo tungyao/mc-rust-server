@@ -2050,17 +2050,37 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             } else {
                                 false
                             };
+                            // P123：滞留瓶右键 = 同投掷路径（落地成区域效果云）；
+                            // 命中不再走蓄饮/饮用/进食（滞留瓶本非可饮本体）。
+                            let lingered = if !splashed && opts.potion_effects {
+                                match mutable {
+                                    Some(world) => match potion_drink::throw_lingering_held(
+                                        stream, opts, ds, world, act.hand, last_pos, (act.yaw, act.pitch),
+                                    )
+                                    .await
+                                    {
+                                        Ok(v) => v,
+                                        Err(e) => {
+                                            debug!("play uuid={} lingering throw failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    },
+                                    None => false,
+                                }
+                            } else {
+                                false
+                            };
                             // P117：蓄饮开关开时命中可饮药水只登记 pending（不结算），
                             // 由唯一 ticker 满 32 ticks 到期结算；开关关时 holding 恒
                             // false，既有即时路径逐字节不变。喷溅瓶已在上分支投掷，不蓄饮。
-                            let holding = if !splashed && opts.potion_effects && opts.drink_hold {
+                            let holding = if !splashed && !lingered && opts.potion_effects && opts.drink_hold {
                                 potion_drink::begin_drink_hold(
                                     opts, ds, act.hand, last_pos, (act.yaw, act.pitch),
                                 )
                             } else {
                                 false
                             };
-                            let drank = if !splashed && !holding && opts.potion_effects {
+                            let drank = if !splashed && !lingered && !holding && opts.potion_effects {
                                 match potion_drink::drink_held(
                                     stream, opts, ds, act.hand, mutable, last_pos, (act.yaw, act.pitch),
                                 )
@@ -2075,7 +2095,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             } else {
                                 false
                             };
-                            if !splashed && !holding && !drank {
+                            if !splashed && !lingered && !holding && !drank {
                                 if let Err(e) = survival_sync::eat_held(stream, opts, ds).await {
                                     debug!("play uuid={} eat sync failed ({e}), closing", profile.uuid);
                                     break;

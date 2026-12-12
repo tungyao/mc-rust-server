@@ -230,6 +230,8 @@ impl DropState {
         self.lock_known().remove(&conn_id);
         // P102：生物 known/已同步位置随断线清理（与物品 known 同点）。
         self.mob_forget_conn(conn_id);
+        // P123：区域效果云连接态随断线清理（云本体是全服池，不随单连接消失）。
+        self.cloud_forget_conn(conn_id);
         // P108：打开的村民交易会话随断线清理；使用次数/库存是全服状态不随连接重置。
         self.trade_forget_conn(conn_id);
     }

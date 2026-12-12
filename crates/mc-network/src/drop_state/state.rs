@@ -52,6 +52,12 @@ pub struct DropState {
     /// P102 生物独立实体池（entity_id 与物品/经验球共用 `alloc_id`，永不冲突；
     /// 物理只由 [`Self::physics_tick`] 的全服唯一 ticker 推进，known 集独立于物品）。
     pub mobs: Mutex<MobEntities>,
+    /// P123 区域效果云池（滞留药水落地生成；纯内存不落盘，重启即消失——
+    /// 与效果云短命语义一致；推进只由全服唯一 ticker，known/同步量独立分表）。
+    pub(super) lingering_clouds: Mutex<Vec<super::lingering::LingeringCloud>>,
+    pub(super) cloud_known: Mutex<HashMap<u64, HashSet<i32>>>,
+    /// per-conn 上次已发给客户端的云半径/等待状态（差量补 `SetEntityData`）。
+    pub(super) cloud_synced: Mutex<HashMap<u64, HashMap<i32, super::lingering::CloudSyncedState>>>,
     pub(super) inventories: Mutex<HashMap<u64, PlayerInventory>>,
     /// P104 创造快捷栏 9 格 per-conn 状态（纯内存，断线清；不落盘，见 creative.rs 头）。
     pub(super) creative: Mutex<HashMap<u64, CreativeSlotState>>,
@@ -230,6 +236,9 @@ impl DropState {
             items: Mutex::new(ItemEntities::new()),
             orbs: Mutex::new(XpOrbEntities::new()),
             mobs: Mutex::new(MobEntities::new()),
+            lingering_clouds: Mutex::new(Vec::new()),
+            cloud_known: Mutex::new(HashMap::new()),
+            cloud_synced: Mutex::new(HashMap::new()),
             inventories: Mutex::new(HashMap::new()),
             creative: Mutex::new(HashMap::new()),
             survival: Mutex::new(HashMap::new()),
