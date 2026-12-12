@@ -205,6 +205,8 @@ impl DropState {
     /// 3) 弹坑：爆心球半径内非空气方块经 `MutableWorld::set` 变空气（redb 模式
     ///    自动进 journal、与玩家挖掘同一落盘路径；见 `apply_crater`），逐格
     ///    广播 BlockUpdate，被炸方块按现行 `drops_for_block` 掉落表入物品池；
+    ///    P124 `mobGriefing=false` 时整步跳过（不毁方块、不生成弹坑掉落），
+    ///    实体伤害/Explode/生物自身掉落照常；
     /// 4) 苦力怕自身按死亡掉落表入池（火药 + 经验球），本体已由池 tick 移出；
     /// 5) `Explode 0x24` 经 P110 工厂全服广播（布局不变：无破坏列表字段）。
     /// 伤害距离口径：脚点到脚点 3D 距离线性衰减（见 `creeper_explosion_damage`）。
@@ -342,12 +344,21 @@ impl DropState {
     /// redb 模式自动记 journal old→new，与玩家编辑一致落盘），不另造
     /// 不落盘的地形改动。支撑被毁的作物/树叶由各自 ticker 的预期态检查
     /// 自行摘除（残留见模块头：不做连锁反应结算）。
+    ///
+    /// P124：本函数是全仓唯一的弹坑/爆炸毁方块结算入口（苦力怕为当前唯一
+    /// 爆炸源；后台 `/api/effects/explode` 只发包不毁方块）。`mobGriefing`
+    /// 关时守卫在此直接返回——不毁任何方块、不生成弹坑掉落、不发
+    /// BlockUpdate，今后任何共用本入口的爆炸源一并受控。
     fn apply_crater(
         &self,
         world: &MutableWorld,
         center: (f64, f64, f64),
         hub: Option<&crate::BroadcastHub>,
     ) {
+        if !self.world_time().mob_griefing() {
+            debug!("creeper crater suppressed by mobGriefing=false at {center:?}");
+            return;
+        }
         let r = mc_world::CREEPER_CRATER_RADIUS;
         let ri = r.ceil() as i32;
         let (cx, cy, cz) = (
@@ -963,5 +974,75 @@ mod tests {
             );
         }
         assert_eq!(state.survival_state(48).unwrap().health, 20.0);
+    }
+
+    /// P124：`mobGriefing=false` 时苦力怕照常引爆（玩家/生物实体伤害 +
+    /// Explode 0x24 + 生物自身掉落），但弹坑整步跳过：地板完好、无
+    /// BlockUpdate、无弹坑方块掉落（tick 驱动，无 sleep）。
+    #[test]
+    fn creeper_explosion_with_mob_griefing_off_harms_entities_without_crater() {
+        let state = ds();
+        // 与生产同构：gamerules 随 world_time 共享 Arc，ticker 经此读取。
+        let time = Arc::new(mc_world::world_time::WorldTimeState::default());
+        assert_eq!(
+            time.set_gamerule(mc_world::gamerules::RULE_MOB_GRIEFING, false, None).unwrap(),
+            Some(false)
+        );
+        state.set_world_time(Arc::clone(&time));
+        let hub = Arc::new(crate::BroadcastHub::new());
+        state.set_hub(Arc::clone(&hub));
+        let (tx, rx) = unbounded();
+        hub.register(47, tx, 2, (5.5, 65.0, 0.5));
+        state.lock_surv().insert(47, SurvivalState::full());
+        let world = cleared_world();
+        let creeper = spec_by_name("creeper").unwrap().entity_type_id;
+        let pig = spec_by_name("pig").unwrap().entity_type_id;
+        state
+            .mobs
+            .lock()
+            .unwrap()
+            .spawn(7000, creeper, (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        state
+            .mobs
+            .lock()
+            .unwrap()
+            .spawn(7001, pig, (1.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        state.set_hostile_combat_enabled(true);
+
+        let mut exploded = false;
+        for _ in 0..200 {
+            if state.tick_hostile_combat(&world, |_, _, _| 65.0) > 0 {
+                exploded = true;
+                break;
+            }
+        }
+        assert!(exploded, "fuse must still complete with mobGriefing off");
+        assert!(state.mob_get(7000).is_none(), "creeper still explodes/dies");
+        // 实体伤害不变：玩家在爆心约 3 格衰减伤、波及猪仍致死掉落。
+        let hp = state.survival_state(47).unwrap().health;
+        assert!((hp - 8.0).abs() < 0.6, "entity damage must be unchanged, hp={hp}");
+        assert!(state.mob_get(7001).is_none(), "pig dies from entity damage");
+        assert!(pool_has_item(&state, "minecraft:porkchop"), "mob death drop stays");
+        assert!(pool_has_item(&state, "minecraft:gunpowder"), "creeper own drop stays");
+
+        let frames: Vec<_> = rx.try_iter().collect();
+        // Explode 包照常广播。
+        assert!(
+            frames.iter().any(|f| f.id == packets::PLAY_EXPLODE_S2C_ID),
+            "Explode 0x24 must still broadcast"
+        );
+        // 方块零破坏：爆心正下方及整层地板完好，无 BlockUpdate，无弹坑掉落。
+        assert_eq!(world.get(2, 64, 0), mc_world::STONE_BLOCK_ID, "floor must stay intact");
+        assert_eq!(world.get(0, 64, 0), mc_world::STONE_BLOCK_ID, "floor must stay intact");
+        assert!(
+            !frames.iter().any(|f| f.id == packets::PLAY_BLOCK_UPDATE_S2C_ID),
+            "no crater BlockUpdate under mobGriefing=false"
+        );
+        assert!(
+            !pool_has_item(&state, "minecraft:cobblestone"),
+            "no crater block drops under mobGriefing=false"
+        );
     }
 }

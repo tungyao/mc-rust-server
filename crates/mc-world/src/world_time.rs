@@ -36,6 +36,17 @@
 //!   天气段剩余连续。渐变等级不跨重启续算，恢复时按当前天气终态等级。
 //! - 缺省（无 seed 构造的 `Default`）仍 = 白天(1000 tick)/晴，保持 P54 库口径；
 //!   `from_store(seed)` 的新建档用种子派生起始 tick（见函数文档）。
+//! - P124 gamerule（嵌在本状态的 `gamerules` 原子组，见 `gamerules` 模块）：
+//!   `doDaylightCycle=false` 时 tick 相位冻结、`advance_tick_report` 不再报
+//!   `time_sync_due`（ticker 不发周期 `set_time`），手动 `set_tick`（`/api/time`
+//!   与 `/time` 命令）仍改相位并由调用方发 `set_time`；天气段/`manual_remaining`/
+//!   渐变仍按 ticker 调用计数推进，不受此条影响（显式 `duration` 的到期回晴以
+//!   世界 tick 为时钟，冻结期间不触发，恢复后照常到期）。
+//!   `doWeatherCycle=false` 时自动段整体停摆（`auto_cycle` 生产开关不变）：
+//!   段计数/让位剩余冻结保留；手动 `set_weather` 无 duration = 永久手动、
+//!   有显式 duration = 世界 tick 到期回晴（即 `auto_cycle` 关时的 P54 口径）；
+//!   重新开启本规则时把未到期的显式 duration 折算为手动让位（到期恢复自动段，
+//!   与 `auto_cycle` 关→开折算同一 helper）。
 
 use crate::store::WorldTimeCycleRecord;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -248,6 +259,9 @@ pub struct WorldTimeState {
     /// 上次已下发的等级（位模式；step 只发相对此值的变化位）。
     emitted_rain: AtomicU32,
     emitted_thunder: AtomicU32,
+    /// P124 gamerule 原子组（4 条真系统；随既有共享 `Arc` 全服一份，
+    /// `from_store` 经 meta 四键组恢复，缺键回原版缺省）。
+    gamerules: crate::gamerules::GameRulesState,
 }
 
 impl Default for WorldTimeState {
@@ -275,6 +289,7 @@ impl Default for WorldTimeState {
             ramp_from_thunder: AtomicU32::new(0.0f32.to_bits()),
             emitted_rain: AtomicU32::new(0.0f32.to_bits()),
             emitted_thunder: AtomicU32::new(0.0f32.to_bits()),
+            gamerules: crate::gamerules::GameRulesState::default(),
         }
     }
 }
@@ -335,6 +350,11 @@ impl WorldTimeState {
                 me.segment_remaining.store(weather_segment_duration(seed, 0, w), Ordering::Relaxed);
             }
         }
+        // P124：gamerule 四键组恢复（旧库缺键整组/逐条回原版缺省；读失败回缺省，
+        // 与 tick/weather 既有 `.ok()` 兼容口径一致）。
+        if let Ok(values) = store.gamerules() {
+            me.gamerules.set_values(values);
+        }
         // 渐变不跨重启续算：等级按当前天气终态恢复（已下发值同口径）。
         let (rain, thunder) = me.weather().level_targets();
         me.rain_level.store(rain.to_bits(), Ordering::Relaxed);
@@ -369,24 +389,36 @@ impl WorldTimeState {
 
     /// P122 ticker 单步：推进 tick 后依次处理手动让位 / 自动段 / 到期回晴，
     /// 最后推进渐变等级。调用方（`physics_tick`）按报告发 Begin/等级步/set_time；
-    /// 同步与渐变的发送门控在调用方按本状态开关判断。
+    /// 同步与渐变的发送门控在调用方按本状态开关判断。P124：`doDaylightCycle`
+    /// 关时本步不自增相位、不报 `time_sync_due`；`doWeatherCycle` 关时走到期
+    /// 回晴分支且不推进自动段（见模块头）。
     pub fn advance_tick_report(&self) -> WorldTickReport {
         if !self.advance.load(Ordering::Relaxed) {
             return WorldTickReport::default();
         }
+        // P124 doDaylightCycle：关时相位冻结（不自增、不报同步点），但天气段/
+        // 让位/渐变仍按本次调用计数推进（见模块头口径）；开时与 P122 逐字节一致。
+        let daylight_on = self.gamerules.do_daylight_cycle();
         let prev_tick = self.tick.load(Ordering::Relaxed);
-        self.tick.fetch_add(1, Ordering::Relaxed);
-        let t = self.tick.load(Ordering::Relaxed);
-        if t >= TICKS_PER_DAY {
-            self.tick.store(t.rem_euclid(TICKS_PER_DAY), Ordering::Relaxed);
-        }
-        let tick_now = self.tick.load(Ordering::Relaxed);
-        let time_sync_due = tick_now % TIME_SYNC_INTERVAL_TICKS == 0
-            || (prev_tick == DEFAULT_NIGHT_TICK - 1 && tick_now == DEFAULT_NIGHT_TICK)
-            || (prev_tick == TICKS_PER_DAY - 1 && tick_now == 0);
+        let tick_now = if daylight_on {
+            self.tick.fetch_add(1, Ordering::Relaxed);
+            let t = self.tick.load(Ordering::Relaxed);
+            if t >= TICKS_PER_DAY {
+                self.tick.store(t.rem_euclid(TICKS_PER_DAY), Ordering::Relaxed);
+            }
+            self.tick.load(Ordering::Relaxed)
+        } else {
+            prev_tick
+        };
+        let time_sync_due = daylight_on
+            && (tick_now % TIME_SYNC_INTERVAL_TICKS == 0
+                || (prev_tick == DEFAULT_NIGHT_TICK - 1 && tick_now == DEFAULT_NIGHT_TICK)
+                || (prev_tick == TICKS_PER_DAY - 1 && tick_now == 0));
 
         let mut weather_changed: Option<Weather> = None;
-        if self.auto_cycle.load(Ordering::Relaxed) {
+        // P124 doWeatherCycle：自动段须生产 `auto_cycle` 与本规则同开才推进；
+        // 任一关都走下方 P54 到期回晴分支（段计数/让位剩余不被本分支触碰，冻结保留）。
+        if self.auto_cycle.load(Ordering::Relaxed) && self.gamerules.do_weather_cycle() {
             let manual = self.manual_remaining.load(Ordering::Relaxed);
             if manual > 0 {
                 // 手动让位：自动段剩余与 elapsed 冻结，只数让位剩余。
@@ -464,7 +496,20 @@ impl WorldTimeState {
         self.auto_cycle.store(enabled, Ordering::Relaxed);
         // 关→开切换时折算未到期的显式 duration（`weather_until`）为让位剩余，
         // 否则自动分支会忽略该字段、手动天气迟迟不恢复自动段。
-        if enabled && self.manual_remaining.load(Ordering::Relaxed) == 0 {
+        if enabled {
+            self.fold_weather_until_into_manual_hold();
+        }
+    }
+
+    pub fn auto_cycle_enabled(&self) -> bool {
+        self.auto_cycle.load(Ordering::Relaxed)
+    }
+
+    /// 把未到期的显式 `duration`（`weather_until`）折算为手动让位剩余
+    /// （调用方须处于“自动生效”语境：`set_auto_cycle(true)` 或
+    /// `doWeatherCycle` 关→开）；已有让位剩余时不覆盖。
+    fn fold_weather_until_into_manual_hold(&self) {
+        if self.manual_remaining.load(Ordering::Relaxed) == 0 {
             let until = self.weather_until.load(Ordering::Relaxed);
             if until > 0 {
                 let delta = (until - self.tick.load(Ordering::Relaxed)).rem_euclid(TICKS_PER_DAY);
@@ -473,8 +518,59 @@ impl WorldTimeState {
         }
     }
 
-    pub fn auto_cycle_enabled(&self) -> bool {
-        self.auto_cycle.load(Ordering::Relaxed)
+    // --- P124 gamerule 读写（命令与后台共用 `set_gamerule` 一个入口） ---
+
+    /// 规则现值（未知规则名返回 `None`）；无锁原子读。
+    pub fn gamerule(&self, rule: &str) -> Option<bool> {
+        self.gamerules.get(rule)
+    }
+
+    /// 四条规则快照（后台 `GET /api/world` 展示与启动恢复共用）。
+    pub fn gamerule_values(&self) -> crate::gamerules::GameRuleValues {
+        self.gamerules.snapshot()
+    }
+
+    pub fn do_daylight_cycle(&self) -> bool {
+        self.gamerules.do_daylight_cycle()
+    }
+
+    pub fn do_weather_cycle(&self) -> bool {
+        self.gamerules.do_weather_cycle()
+    }
+
+    pub fn mob_griefing(&self) -> bool {
+        self.gamerules.mob_griefing()
+    }
+
+    pub fn keep_inventory(&self) -> bool {
+        self.gamerules.keep_inventory()
+    }
+
+    /// 统一设置入口：先校验（未知规则 `Ok(None)`、不写盘、不改内存），
+    /// 有 store 时先落盘（失败原样返回 `Err` 且内存不变），成功后才改原子值。
+    /// `doWeatherCycle` 关→开且 `auto_cycle` 开时把未到期显式 duration 折算为
+    /// 手动让位（与 `set_auto_cycle` 关→开同一 helper）。
+    /// 无 store（legacy）时只改内存——调用方须在响应中注明不落盘。
+    pub fn set_gamerule(
+        &self,
+        rule: &str,
+        value: bool,
+        store: Option<&crate::store::WorldStore>,
+    ) -> Result<Option<bool>, crate::store::StoreError> {
+        if self.gamerules.get(rule).is_none() {
+            return Ok(None);
+        }
+        if let Some(store) = store {
+            store.set_gamerule(rule, value)?;
+        }
+        self.gamerules.set(rule, value);
+        if rule == crate::gamerules::RULE_DO_WEATHER_CYCLE
+            && value
+            && self.auto_cycle.load(Ordering::Relaxed)
+        {
+            self.fold_weather_until_into_manual_hold();
+        }
+        Ok(Some(value))
     }
 
     /// P122：开/关 Join 直补与 ticker 周期 `set_time` 同步（库默认关）。
@@ -584,6 +680,10 @@ impl WorldTimeState {
     /// 自动循环关（P54 口径）：到期回晴，`None` = 永久手动。
     /// 自动循环开（P122 口径）：`Some(n)` 让位 n tick、`None` 让位
     /// [`MANUAL_WEATHER_HOLD_TICKS`]，到期恢复被冻结的自动段天气并续算该段。
+    /// P124：`doWeatherCycle=false` 时即使 `auto_cycle` 开也按上行 P54 口径
+    /// （手动等同自动关时：无 duration 永久手动、有 duration 到期回晴），
+    /// 且不产生让位剩余；重新开启规则时未到期 duration 由 `set_gamerule`
+    /// 折算为让位（见模块头）。
     pub fn set_weather(&self, weather: Weather, duration_ticks: Option<i64>) {
         let old = self.weather();
         self.weather.store(weather.code() as u64, Ordering::Relaxed);
@@ -594,7 +694,7 @@ impl WorldTimeState {
             _ => 0,
         };
         self.weather_until.store(until, Ordering::Relaxed);
-        if self.auto_cycle.load(Ordering::Relaxed) {
+        if self.auto_cycle.load(Ordering::Relaxed) && self.gamerules.do_weather_cycle() {
             let hold = match duration_ticks {
                 Some(n) if n > 0 && n < TICKS_PER_DAY => n,
                 _ => MANUAL_WEATHER_HOLD_TICKS,
@@ -957,5 +1057,177 @@ mod tests {
             weather_segment_duration(seed, 0, Weather::Rain)
         );
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// P124：`doDaylightCycle=false` 相位冻结且不报同步点，天气段仍推进；
+    /// 手动 `set_tick` 仍改相位；恢复后自增与同步点照常（tick 驱动，无 sleep）。
+    #[test]
+    fn gamerule_do_daylight_cycle_freezes_phase_but_weather_advances() {
+        use crate::gamerules::RULE_DO_DAYLIGHT_CYCLE;
+        let s = WorldTimeState::from_seed(42);
+        s.set_auto_cycle(true);
+        // 置于周期同步点前一 tick：开时下一步即报同步（基线口径）。
+        s.set_tick(TIME_SYNC_INTERVAL_TICKS - 1);
+        assert!(s.advance_tick_report().time_sync_due, "baseline sync point");
+        assert_eq!(s.tick(), TIME_SYNC_INTERVAL_TICKS);
+
+        assert_eq!(s.set_gamerule(RULE_DO_DAYLIGHT_CYCLE, false, None).unwrap(), Some(false));
+        let frozen = s.tick();
+        let seg_left = s.weather_segment_remaining();
+        // 同步点/入夜点/跨日界三种点位在冻结期都不报、tick 不动。
+        for preset in [TIME_SYNC_INTERVAL_TICKS - 1, DEFAULT_NIGHT_TICK - 1, TICKS_PER_DAY - 1] {
+            s.set_tick(preset);
+            for _ in 0..5 {
+                assert!(!s.advance_tick_report().time_sync_due, "frozen tick at {preset} must not sync");
+            }
+            assert_eq!(s.tick(), preset % TICKS_PER_DAY, "manual set_tick still moves phase while frozen");
+        }
+        // 手动改相位到冻结值后：天气段仍按调用计数推进并切换（不受本条影响）。
+        s.set_tick(frozen);
+        let mut changed = None;
+        for _ in 0..seg_left {
+            let report = s.advance_tick_report();
+            assert!(!report.time_sync_due);
+            assert_eq!(s.tick(), frozen, "phase stays frozen while weather advances");
+            if let Some(w) = report.weather_changed {
+                changed = Some(w);
+            }
+        }
+        assert_eq!(changed, Some(weather_segment_weather(42, 1)), "segment must switch under frozen daylight");
+        assert!(s.auto_elapsed() > 0, "weather elapsed advances under frozen daylight");
+
+        // 恢复默认：自增恢复，下一步到同步点照常报。
+        assert_eq!(s.set_gamerule(RULE_DO_DAYLIGHT_CYCLE, true, None).unwrap(), Some(true));
+        s.set_tick(TIME_SYNC_INTERVAL_TICKS - 1);
+        assert!(s.advance_tick_report().time_sync_due, "restored rule must sync again");
+        assert_eq!(s.tick(), TIME_SYNC_INTERVAL_TICKS);
+    }
+
+    /// P124：`doDaylightCycle=false` 时以世界 tick 为时钟的显式 duration 不到期
+    /// （`auto_cycle` 关口径），恢复后照常到期回晴（tick 驱动）。
+    #[test]
+    fn gamerule_do_daylight_cycle_freezes_weather_until_expiry() {
+        use crate::gamerules::RULE_DO_DAYLIGHT_CYCLE;
+        let s = WorldTimeState::default();
+        s.set_gamerule(RULE_DO_DAYLIGHT_CYCLE, false, None).unwrap();
+        s.set_weather(Weather::Rain, Some(10));
+        for _ in 0..50 {
+            assert!(!s.advance_tick(), "frozen clock must not expire duration weather");
+        }
+        assert_eq!(s.weather(), Weather::Rain);
+        s.set_gamerule(RULE_DO_DAYLIGHT_CYCLE, true, None).unwrap();
+        let mut expired = false;
+        for _ in 0..20 {
+            if s.advance_tick() {
+                expired = true;
+                break;
+            }
+        }
+        assert!(expired, "resumed clock must expire duration weather");
+        assert_eq!(s.weather(), Weather::Clear);
+    }
+
+    /// P124：`doWeatherCycle=false` 自动段停摆（当前天气/段计数冻结）；手动无
+    /// duration 永久手动、有 duration 到期回晴；重开规则把未到期 duration
+    /// 折算为让位，到期恢复自动段（tick 驱动，无 sleep）。
+    #[test]
+    fn gamerule_do_weather_cycle_halts_auto_and_manual_coexists() {
+        use crate::gamerules::RULE_DO_WEATHER_CYCLE;
+        let s = WorldTimeState::from_seed(42);
+        s.set_auto_cycle(true);
+        for _ in 0..100 {
+            s.advance_tick_report();
+        }
+        let (elapsed, seg_left, seg_idx) = (s.auto_elapsed(), s.weather_segment_remaining(), s.weather_segment_index());
+        assert_eq!(s.set_gamerule(RULE_DO_WEATHER_CYCLE, false, None).unwrap(), Some(false));
+        // 跑满整段长度的若干倍：无切换、段状态逐字冻结。
+        for _ in 0..seg_left.saturating_mul(2).max(100) {
+            assert!(s.advance_tick_report().weather_changed.is_none(), "weather cycle off must not switch");
+        }
+        assert_eq!(s.weather(), Weather::Clear);
+        assert_eq!((s.auto_elapsed(), s.weather_segment_remaining(), s.weather_segment_index()), (elapsed, seg_left, seg_idx));
+
+        // 手动无 duration：永久手动，不产生让位剩余（等同自动关时）。
+        s.set_weather(Weather::Thunder, None);
+        assert_eq!(s.manual_weather_remaining(), 0);
+        assert_eq!(s.weather_until(), 0);
+        for _ in 0..200 {
+            assert!(s.advance_tick_report().weather_changed.is_none());
+        }
+        assert_eq!(s.weather(), Weather::Thunder);
+
+        // 手动有 duration：世界 tick 到期回晴（自动关口径），不恢复自动段。
+        s.set_weather(Weather::Rain, Some(10));
+        assert_eq!(s.manual_weather_remaining(), 0);
+        assert!(s.weather_until() > 0);
+        let mut changed = None;
+        for _ in 0..10 {
+            changed = s.advance_tick_report().weather_changed.or(changed);
+        }
+        assert_eq!(changed, Some(Weather::Clear), "explicit duration expires to clear while cycle off");
+        assert_eq!(s.weather(), Weather::Clear);
+        assert_eq!(s.auto_elapsed(), elapsed, "segment still frozen after duration expiry");
+
+        // 重开规则：未到期 duration 折算为让位（10 tick 后回冻结段恒晴即不变天，
+        // 再续算完冻结段剩余后切换下一异天气段）。
+        s.set_weather(Weather::Thunder, Some(10));
+        assert_eq!(s.set_gamerule(RULE_DO_WEATHER_CYCLE, true, None).unwrap(), Some(true));
+        assert_eq!(s.manual_weather_remaining(), 10, "re-enable must fold pending duration into a hold");
+        assert_eq!(s.weather(), Weather::Thunder);
+        for _ in 0..10 {
+            s.advance_tick_report();
+        }
+        assert_eq!(s.manual_weather_remaining(), 0);
+        assert_eq!(s.weather(), Weather::Clear, "hold expiry resumes frozen segment (seg0 clear)");
+        let mut changed = None;
+        for _ in 0..s.weather_segment_remaining() {
+            changed = s.advance_tick_report().weather_changed.or(changed);
+        }
+        assert_eq!(changed, Some(weather_segment_weather(42, 1)), "frozen segment resumes after re-enable");
+    }
+
+    /// P124：统一入口校验/落盘顺序——未知规则不写盘不改内存；有 store 时先落盘
+    /// 再改内存，`from_store` 重开恢复四条；旧库缺键回原版缺省（tick 驱动外）。
+    #[test]
+    fn gamerule_set_entry_persists_then_applies_and_restores() {
+        use crate::gamerules::{GameRuleValues, RULE_DO_DAYLIGHT_CYCLE, RULE_KEEP_INVENTORY, RULE_MOB_GRIEFING};
+        use crate::store::WorldStore;
+        let dir = std::env::temp_dir().join(format!("mc-world-time-p124-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let seed = 124;
+        let store = WorldStore::open(&dir, seed).unwrap();
+        let s = WorldTimeState::from_store(Some(&store), seed);
+        assert_eq!(s.gamerule_values(), GameRuleValues::default(), "old db missing keys = vanilla defaults");
+
+        // 未知规则：Ok(None)，既不改内存也不落盘。
+        assert_eq!(s.set_gamerule("doFireTick", false, Some(&store)).unwrap(), None);
+        assert_eq!(s.set_gamerule("noSuchRule_xyz", true, Some(&store)).unwrap(), None);
+        assert_eq!(s.gamerule_values(), GameRuleValues::default());
+        assert_eq!(store.gamerules().unwrap(), GameRuleValues::default());
+        assert_eq!(store.gamerule(RULE_KEEP_INVENTORY).unwrap(), None, "unknown set must not write a key");
+
+        // 已知规则：落盘后内存同步（store 读回新值即落盘证明）。
+        assert_eq!(s.set_gamerule(RULE_KEEP_INVENTORY, true, Some(&store)).unwrap(), Some(true));
+        assert_eq!(s.set_gamerule(RULE_DO_DAYLIGHT_CYCLE, false, Some(&store)).unwrap(), Some(false));
+        assert_eq!(s.set_gamerule(RULE_MOB_GRIEFING, false, Some(&store)).unwrap(), Some(false));
+        assert!(s.keep_inventory() && !s.do_daylight_cycle() && !s.mob_griefing() && s.do_weather_cycle());
+        assert_eq!(store.gamerule(RULE_KEEP_INVENTORY).unwrap(), Some(true));
+        drop(store);
+
+        // 重启恢复：同一 seed 新开 store + from_store，四条非缺省值全恢复。
+        let reopened = WorldStore::open(&dir, seed).unwrap();
+        let restored = WorldTimeState::from_store(Some(&reopened), seed);
+        assert_eq!(
+            restored.gamerule_values(),
+            GameRuleValues { do_daylight_cycle: false, do_weather_cycle: true, mob_griefing: false, keep_inventory: true }
+        );
+        // 恢复默认：显式写回缺省后行为与旧版一致（tick 重新自增）。
+        restored.set_gamerule(RULE_DO_DAYLIGHT_CYCLE, true, Some(&reopened)).unwrap();
+        restored.set_gamerule(RULE_KEEP_INVENTORY, false, Some(&reopened)).unwrap();
+        restored.set_gamerule(RULE_MOB_GRIEFING, true, Some(&reopened)).unwrap();
+        let t0 = restored.tick();
+        restored.advance_tick_report();
+        assert_eq!(restored.tick(), t0 + 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

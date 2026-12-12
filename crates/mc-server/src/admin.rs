@@ -605,6 +605,15 @@ fn handle_world(state: &AdminState) -> AdminResponse {
             "manual_weather_remaining": ex.world_time.manual_weather_remaining(),
             "auto_elapsed": ex.world_time.auto_elapsed(),
             "craft_session_persist": ex.craft_persist,
+            // P124：gamerule 四条真系统当前值（只读展示，POST /api/gamerule 同口径写）；
+            // `gamerules_persisted=false` = legacy 无 store 模式，仅内存（见 gamerules_persisted）。
+            "gamerules": {
+                "doDaylightCycle": ex.world_time.do_daylight_cycle(),
+                "doWeatherCycle": ex.world_time.do_weather_cycle(),
+                "mobGriefing": ex.world_time.mob_griefing(),
+                "keepInventory": ex.world_time.keep_inventory(),
+            },
+            "gamerules_persisted": ex.store.is_some(),
         }),
     )
 }
@@ -1254,6 +1263,43 @@ fn handle_weather_post(state: &AdminState, body: &[u8]) -> AdminResponse {
     }))
 }
 
+/// P124 `POST /api/gamerule` 请求体：`value` 故意收 `Value` 以便非 bool
+/// （字符串/数字/缺失）一律 400，与命令层 InvalidBool 反馈同口径拒绝。
+#[derive(Debug, Deserialize)]
+struct GameruleReq {
+    rule: Option<String>,
+    value: Option<serde_json::Value>,
+}
+
+/// P124：设置一条 gamerule——校验/写入共用 `WorldTimeState::set_gamerule`
+/// （与玩家 `/gamerule` 命令同一函数，不另造验证）：未知规则 400
+/// `Unknown gamerule: {rule}`；非 bool 值 400；落盘失败 500。
+/// 无 store（legacy）时仅内存值，响应 `persisted:false` 明示不落盘。
+fn handle_gamerule_post(body: &[u8]) -> AdminResponse {
+    let req: GameruleReq = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(_) => return AdminResponse::err(400, "bad json"),
+    };
+    let rule = match req.rule.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(r) => r.to_string(),
+        None => return AdminResponse::err(400, "rule required"),
+    };
+    let value = match req.value.as_ref().and_then(|v| v.as_bool()) {
+        Some(v) => v,
+        None => return AdminResponse::err(400, "value must be bool (true|false)"),
+    };
+    let ex = extras();
+    let persisted = ex.store.is_some();
+    match ex.world_time.set_gamerule(&rule, value, ex.store.as_deref()) {
+        Ok(Some(_)) => AdminResponse::json(
+            200,
+            serde_json::json!({"ok": true, "rule": rule, "value": value, "persisted": persisted}),
+        ),
+        Ok(None) => AdminResponse::err(400, format!("Unknown gamerule: {rule}")),
+        Err(e) => AdminResponse::err(500, format!("gamerule persist failed: {e}")),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct CraftClearReq {
     username: Option<String>,
@@ -1338,6 +1384,8 @@ pub fn route(req: &HttpRequest, state: &AdminState) -> AdminResponse {
         ("POST", "/api/time") => handle_time_post(state, &req.body),
         ("GET", "/api/weather") => handle_weather_get(),
         ("POST", "/api/weather") => handle_weather_post(state, &req.body),
+        // P124：gamerule 写入口（与玩家命令共用 set_gamerule；读在 GET /api/world）。
+        ("POST", "/api/gamerule") => handle_gamerule_post(&req.body),
         ("POST", "/api/broadcast-throttle") => handle_broadcast_throttle(state, &req.body),
         ("POST", "/api/journal-trim") => handle_journal_trim(state, &req.body),
         ("POST", "/api/craft9-clear") | ("POST", "/api/craft9") => handle_craft9_clear(state, &req.body),
@@ -1478,6 +1526,58 @@ mod tests {
         assert_eq!(v["view_distance"], 2);
         assert_eq!(v["seed"], 777);
         assert_eq!(route(&post("/api/world", ""), &st).status, 404, "no write endpoint added");
+        // P124：四条 gamerule 当前值已在 /api/world 暴露（未注入 extras 时为
+        // 缺省原版值 + persisted=false 的 legacy 内存口径）。
+        assert_eq!(
+            v["gamerules"],
+            serde_json::json!({
+                "doDaylightCycle": true,
+                "doWeatherCycle": true,
+                "mobGriefing": true,
+                "keepInventory": false,
+            })
+        );
+        assert_eq!(v["gamerules_persisted"], false);
+    }
+
+    /// P124：`POST /api/gamerule` 校验口径与命令错误口径一致——坏 json /
+    /// 缺 rule / 未知规则 / 非 bool 值（字符串、数字、缺失）一律 400 且带
+    /// 原名；合法设置 200（未注入 store 时 persisted=false 明示仅内存）。
+    /// 落盘重启恢复的真链路见 mc-world 单测与 gamerule_admin_e2e。
+    #[test]
+    fn gamerule_post_validates_like_command_and_reports_persisted_flag() {
+        let st = test_state();
+        assert_eq!(route(&post("/api/gamerule", "{oops"), &st).status, 400);
+        assert_eq!(route(&post("/api/gamerule", r#"{"value":true}"#), &st).status, 400);
+        assert_eq!(route(&post("/api/gamerule", r#"{"rule":"","value":true}"#), &st).status, 400);
+        // 未知规则（含本轮范围外的原版名）：400 且错误回显原名。
+        let r = route(&post("/api/gamerule", r#"{"rule":"doFireTick","value":false}"#), &st);
+        assert_eq!(r.status, 400);
+        assert!(
+            body_json(&r)["error"].as_str().unwrap().contains("Unknown gamerule: doFireTick"),
+            "error must echo rule: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+        let r = route(&post("/api/gamerule", r#"{"rule":"noSuchRule_xyz","value":true}"#), &st);
+        assert_eq!(r.status, 400);
+        assert!(body_json(&r)["error"].as_str().unwrap().contains("Unknown gamerule: noSuchRule_xyz"));
+        // 非 bool 值：字符串 yes / 数字 1 / 缺失 value 全部 400（不得静默转真）。
+        for bad in [
+            r#"{"rule":"keepInventory","value":"yes"}"#,
+            r#"{"rule":"keepInventory","value":"true"}"#,
+            r#"{"rule":"keepInventory","value":1}"#,
+            r#"{"rule":"keepInventory"}"#,
+        ] {
+            assert_eq!(route(&post("/api/gamerule", bad), &st).status, 400, "body={bad} must be rejected");
+        }
+        // 合法设置：200 + rule/value 回显 + 无 store 时 persisted=false。
+        let r = route(&post("/api/gamerule", r#"{"rule":"keepInventory","value":true}"#), &st);
+        assert_eq!(r.status, 200);
+        let v = body_json(&r);
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["rule"], "keepInventory");
+        assert_eq!(v["value"], true);
+        assert_eq!(v["persisted"], false, "unit-test extras have no store (legacy memory-only)");
     }
 
     #[test]

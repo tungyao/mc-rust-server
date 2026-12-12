@@ -13,17 +13,19 @@
 //! say=hub `broadcast_all`（与 `/api/say` 同 handler 口径含节流门）。
 //!
 //! 已支持（按 `mc-commands` 声明树执行）：help、gamemode、weather、time、
-//! say、gamerule（get 单段 + set 双段，见下条残留）、op 仅回明确不支持。
+//! say、gamerule（get 单段 + set 双段，P124 起接真系统）、op 仅回明确不支持。
 //! 补全：`command_suggestion`（0x0F）按声明树字面量前缀回 `command_suggestions`。
 //!
 //! 未支持/残留：
 //! - `give`：P87 声明树 7 个 literal 里没有它（节点数 15 已三处 pin），按树
 //!   执行判未知命令回失败反馈；背包权威路径（`add_item` +
 //!   `build_full_inventory_body`）现成，后续扩声明树时再接。
-//! - `gamerule`：此前全仓无规则状态，本模块只建进程内 get/set 存储（缺省值
-//!   见 `mc-commands::GAMERULE_BOOL_RULES`），不落盘、未接入玩法系统
-//!   （如 keepInventory 不影响死亡掉落、doDaylightCycle 不停 ticker），
-//!   也不发 `game_rule_values`（CB 40）同步包。
+//! - `gamerule`（P124）：4 条真系统经 `WorldTimeState::set_gamerule` 同一入口
+//!   校验+落盘（redb meta 四键组）+改内存，状态随共享 `world_time` Arc 全服
+//!   一份，ticker/爆炸结算/死亡复活共读同一原子组；无 store（legacy，
+//!   `opts.drops` 缺失或其 redb 为 None）时仅内存值，set/get 反馈后缀
+//!   `(not persisted)` 注明不落盘。表外规则名回 `Unknown gamerule`，不假装
+//!   生效；不发 `game_rule_values`（CB 40）同步包（任务口径：hub 无需广播）。
 //! - `op`：全仓无 OP/权限名单存储，执行恒回不支持反馈（绝不假授权）。
 //! - 非字面量补全后补：`op` 玩家名、time 整数、say 贪婪文本候选恒空（范围仍回）。
 //! - 签名命令 `chat_command_signed`（SB 8）不解析，走 `play_loop` 默认忽略不断线。
@@ -31,9 +33,7 @@
 use super::login::write_packet_any;
 use super::PlayOptions;
 use mc_protocol::packets;
-use std::collections::HashMap;
 use std::io;
-use std::sync::{Mutex, OnceLock};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// say 文本上限（字符；与后台 `/api/say` 的 `SAY_MAX_CHARS` 同口径）。
@@ -69,37 +69,22 @@ fn help_text() -> String {
     out
 }
 
-// --- gamerule 进程内状态（现状子集，残留见模块头）---
+// --- P124 gamerule：状态住共享 `WorldTimeState` 原子组，本模块只做反馈转发 ---
+// 校验/写入唯一入口 = `WorldTimeState::set_gamerule`（后台 POST 共用）；
+// 本模块不再持任何进程级 map。有效 store = `opts.drops` 的 redb（生产恒同
+// 一份 `shared_store`）；缺失即 legacy 内存模式，反馈注明不落盘。
 
-fn gamerule_store() -> &'static Mutex<HashMap<String, bool>> {
-    static STORE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
-    STORE.get_or_init(|| {
-        Mutex::new(
-            mc_commands::GAMERULE_BOOL_RULES
-                .iter()
-                .map(|(name, default)| (name.to_string(), *default))
-                .collect(),
-        )
-    })
+/// 本连接上下文的有效落盘 store（无 drops / legacy 无 redb 时为 `None`）。
+fn gamerule_store(opts: &PlayOptions) -> Option<std::sync::Arc<mc_world::store::WorldStore>> {
+    opts.drops.as_ref().and_then(|drops| drops.store_arc())
 }
 
-/// 规则现值（未知规则名返回 `None`）。
-fn gamerule_get(rule: &str) -> Option<bool> {
-    gamerule_store()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(rule)
-        .copied()
-}
-
-/// 规则赋值（未知规则名返回 `None`，不新建规则）。
-fn gamerule_set(rule: &str, value: bool) -> Option<bool> {
-    let mut store = gamerule_store().lock().unwrap_or_else(|p| p.into_inner());
-    if store.contains_key(rule) {
-        store.insert(rule.to_string(), value);
-        Some(value)
+/// 无 store 时的反馈后缀（明示仅内存；格式前缀与旧版逐字保留）。
+fn not_persisted_suffix(store_present: bool) -> &'static str {
+    if store_present {
+        ""
     } else {
-        None
+        " (not persisted)"
     }
 }
 
@@ -272,23 +257,40 @@ pub async fn handle_chat_command<S: AsyncRead + AsyncWrite + Unpin>(
             Ok(())
         }
         "gamerule" => {
+            // 非 bool 值已由 parse 层拒绝（InvalidBool 反馈见文件头分发前拦截）；
+            // 未知规则名在此按现行口径回 `Unknown gamerule: {rule}`（不新建）。
             let rule = &parsed.args[0];
+            let store = gamerule_store(opts);
+            let suffix = not_persisted_suffix(store.is_some());
             match parsed.args.get(1) {
-                None => match gamerule_get(rule) {
+                None => match opts.world_time.gamerule(rule) {
                     Some(value) => {
-                        send_feedback(stream, opts, &format!("Game rule {rule} is {value}")).await
+                        send_feedback(stream, opts, &format!("Game rule {rule} is {value}{suffix}"))
+                            .await
                     }
                     None => send_feedback(stream, opts, &format!("Unknown gamerule: {rule}")).await,
                 },
                 Some(raw) => {
                     let value = raw == "true";
-                    match gamerule_set(rule, value) {
-                        Some(_) => {
-                            send_feedback(stream, opts, &format!("Game rule {rule} set to {value}"))
-                                .await
+                    match opts.world_time.set_gamerule(rule, value, store.as_deref()) {
+                        Ok(Some(_)) => {
+                            send_feedback(
+                                stream,
+                                opts,
+                                &format!("Game rule {rule} set to {value}{suffix}"),
+                            )
+                            .await
                         }
-                        None => {
+                        Ok(None) => {
                             send_feedback(stream, opts, &format!("Unknown gamerule: {rule}")).await
+                        }
+                        Err(e) => {
+                            send_feedback(
+                                stream,
+                                opts,
+                                &format!("Failed to set gamerule {rule}: {e}"),
+                            )
+                            .await
                         }
                     }
                 }
@@ -344,18 +346,45 @@ fn debug_bad_command(opts: &PlayOptions, command: &str, feedback: &str) {
 mod tests {
     use super::*;
 
+    /// P124：命令子集改走共享 `WorldTimeState` 同一入口——缺省、set/get 往返、
+    /// 未知规则不新建、legacy 无 store 仅内存（反馈后缀口径）；状态对象为
+    /// 用例本地新建，不再有进程级全局存储污染并行测试。
     #[test]
     fn gamerule_get_set_subset_roundtrips() {
-        // 缺省值来自 GAMERULE_BOOL_RULES 子集表。
-        assert_eq!(gamerule_get("doDaylightCycle"), Some(true));
-        assert_eq!(gamerule_get("keepInventory"), Some(false));
-        assert_eq!(gamerule_get("noSuchRule_xyz"), None);
-        // set 后 get 读回新值；未知规则 set 不新建。
-        assert_eq!(gamerule_set("keepInventory", true), Some(true));
-        assert_eq!(gamerule_get("keepInventory"), Some(true));
-        assert_eq!(gamerule_set("keepInventory", false), Some(false));
-        assert_eq!(gamerule_set("noSuchRule_xyz", true), None);
-        assert_eq!(gamerule_get("noSuchRule_xyz"), None);
+        use mc_world::world_time::WorldTimeState;
+        use std::sync::Arc;
+        let time = Arc::new(WorldTimeState::default());
+        // 缺省值来自 GAMERULE_BOOL_RULES 子集表（4 条真系统，见对齐断言）。
+        assert_eq!(time.gamerule("doDaylightCycle"), Some(true));
+        assert_eq!(time.gamerule("doWeatherCycle"), Some(true));
+        assert_eq!(time.gamerule("mobGriefing"), Some(true));
+        assert_eq!(time.gamerule("keepInventory"), Some(false));
+        assert_eq!(time.gamerule("noSuchRule_xyz"), None);
+        assert_eq!(time.gamerule("doFireTick"), None, "out-of-scope rules must stay unknown");
+        // set 后 get 读回新值；未知规则 set 不新建（store=None 即 legacy 内存模式）。
+        assert_eq!(time.set_gamerule("keepInventory", true, None).unwrap(), Some(true));
+        assert_eq!(time.gamerule("keepInventory"), Some(true));
+        assert_eq!(time.set_gamerule("keepInventory", false, None).unwrap(), Some(false));
+        assert_eq!(time.set_gamerule("noSuchRule_xyz", true, None).unwrap(), None);
+        assert_eq!(time.gamerule("noSuchRule_xyz"), None);
+        // legacy 后缀口径：有 store 空串、无 store 明示 (not persisted)。
+        assert_eq!(not_persisted_suffix(false), " (not persisted)");
+        assert_eq!(not_persisted_suffix(true), "");
+        // 一份状态的改动不串到另一份新建状态（无全局 map 回归）。
+        let other = WorldTimeState::default();
+        assert_eq!(other.gamerule("keepInventory"), Some(false));
+    }
+
+    /// P124：声明层子集表（`mc-commands`）与玩法层规则表（`mc-world`）必须
+    /// 同名、同缺省、同条数——防两处漂移后补全候选与执行口径分叉。
+    #[test]
+    fn gamerule_declared_table_matches_world_rules() {
+        assert_eq!(
+            mc_commands::GAMERULE_BOOL_RULES,
+            mc_world::gamerules::GAMERULE_RULES,
+            "declared gamerule table must match the P124 world rules exactly"
+        );
+        assert_eq!(mc_commands::GAMERULE_BOOL_RULES.len(), 4);
     }
 
     #[test]

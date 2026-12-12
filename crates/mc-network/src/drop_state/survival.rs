@@ -6,6 +6,10 @@
 //! （Respawn 按钮）才走 `respawn`：先发 CB Respawn(0x54) 退出死亡界面，再按既有
 //! 掉落路径生成 ItemEntity 并经 BroadcastHub fan-out，清空背包、满状态、回出生点
 //!（PlayerPositionSync 0x49 + SetHealth + 全量 Content）。
+//! P124：`keepInventory=true` 时 `respawn_prepare` 不 spill、不清空背包
+//!（满血/满食与既有复活口径不变，效果仍清）；经验口径与现行死亡一致——
+//! 本服死亡从不扣除 `total_xp`（无论规则开/关，`clear_all` 不碰 XP），
+//! 本轮不改经验语义；`=false`（缺省）时与旧版逐字节一致。
 
 use super::DropState;
 use crate::login_route::survival_sync::build_set_health_body;
@@ -180,7 +184,8 @@ impl DropState {
     /// 且旧实现根本不重发区块，客户端永远停在“加载地形中”。现拆成两段：
     /// `respawn_prepare` 只改权威状态并返回复活参数，自包由连接侧直写；
     /// `respawn_spawn_drops` 只负责掉落实体的 hub 广播（自己+视者）。
-    /// 权威状态切换：尸体→满血/空包；返回复活参数（掉落物/死亡点/出生点/teleport/gamemode）。
+    /// 权威状态切换：尸体→满血（P124 `keepInventory=true` 时背包保留、掉落为空）；
+    /// 返回复活参数（掉落物/死亡点/出生点/teleport/gamemode）。
     /// 非尸体返回 None（活人点按钮无事发生）。
     pub(crate) fn respawn_prepare(
         &self,
@@ -209,16 +214,25 @@ impl DropState {
             inv.set_exhaustion(0.0);
         }
         let death_pos = self.death_position(conn_id, world);
+        // P124 keepInventory：true 时保留背包全部槽位、不 spill（items 空），
+        // 仍回满生存状态；false 时 collect + clear_all 与旧版逐字节一致。
+        // XP 不在两条路径的任何一步被改动（现行死亡口径，见模块头）。
+        let keep_inventory = self.world_time().keep_inventory();
         let items: Vec<mc_world::StackWithComponents> = {
             let mut invs = self.lock_invs();
             let Some(inv) = invs.get_mut(&conn_id) else {
                 return None;
             };
-            // P77/P100：死亡掉落带组分（背包 holder + 通用组件随掉落带出）。
-            let items: Vec<mc_world::StackWithComponents> = (0..mc_world::inventory::SLOT_COUNT)
-                .filter_map(|i| inv.get_with_components(i))
-                .collect();
-            inv.clear_all();
+            let items: Vec<mc_world::StackWithComponents> = if keep_inventory {
+                Vec::new()
+            } else {
+                // P77/P100：死亡掉落带组分（背包 holder + 通用组件随掉落带出）。
+                let items: Vec<mc_world::StackWithComponents> = (0..mc_world::inventory::SLOT_COUNT)
+                    .filter_map(|i| inv.get_with_components(i))
+                    .collect();
+                inv.clear_all();
+                items
+            };
             inv.set_survival(SurvivalState::full());
             items
         };
@@ -451,6 +465,65 @@ mod tests {
         let e = drops.get(ids[0]).unwrap();
         assert_eq!(e.item_id, mc_world::drops::ITEM_STONE);
         assert_eq!(e.count, 5);
+    }
+
+    /// P124：`keepInventory=true` 死亡保留全部槽位（prep.items 空、不生成
+    /// 掉落实体），满状态照常；经验与现行口径一致（不扣）。关回 false 后
+    /// 同一玩家再次死亡立刻恢复旧 spill 行为（tick 无关的权威状态断言）。
+    #[test]
+    fn keep_inventory_true_retains_slots_and_xp_false_restores_spill() {
+        let state = ds();
+        let time = Arc::new(mc_world::world_time::WorldTimeState::default());
+        state.set_world_time(Arc::clone(&time));
+        let world = Arc::new(MutableWorld::new(7));
+        state.load_inventory(10, "keeper");
+        state.with_inventory(10, |inv| {
+            inv.set_slot(36, Some((mc_world::drops::ITEM_STONE, 5)));
+            inv.set_slot(9, Some((mc_world::drops::ITEM_STONE, 2)));
+            inv.set_total_xp(42);
+        });
+        let die = |state: &DropState| {
+            state.apply_survival(10, |s| {
+                *s = SurvivalState { health: 0.0, food: 3, saturation: 1.0 };
+            });
+        };
+
+        //=true：prep 不带掉落，背包槽位与 XP 原样，生存回满。
+        time.set_gamerule(mc_world::gamerules::RULE_KEEP_INVENTORY, true, None).unwrap();
+        die(&state);
+        let prep = state.respawn_prepare(10, &world).expect("corpse must revive");
+        assert!(prep.items.is_empty(), "keepInventory must not spill");
+        assert_eq!(
+            state.with_inventory(10, |inv| (inv.get(36), inv.get(9), inv.total_xp())),
+            Some((Some((mc_world::drops::ITEM_STONE, 5)), Some((mc_world::drops::ITEM_STONE, 2)), 42)),
+            "all slots and XP retained under keepInventory=true"
+        );
+        let after = state.survival_state(10).unwrap();
+        assert_eq!(
+            (after.health, after.food, after.saturation),
+            (MAX_HEALTH, MAX_FOOD, MAX_SATURATION),
+            "respawn still refills survival under keepInventory=true"
+        );
+        state.respawn_spawn_drops(10, &world, prep.items, prep.death_pos);
+        assert!(state.items.lock().unwrap().ids().is_empty(), "no death drop entities must spawn");
+
+        //=false（恢复缺省）：再次死亡恢复旧行为——spill 两槽、背包清空，
+        // XP 仍按现行口径不变（42)，证明 false 路径与旧版一致。
+        time.set_gamerule(mc_world::gamerules::RULE_KEEP_INVENTORY, false, None).unwrap();
+        die(&state);
+        let prep = state.respawn_prepare(10, &world).expect("corpse must revive again");
+        assert_eq!(prep.items.len(), 2, "spill collects both retained stacks");
+        assert!(state.with_inventory(10, |inv| inv.is_empty()).unwrap_or(false));
+        assert_eq!(
+            state.with_inventory(10, |inv| inv.total_xp()),
+            Some(42),
+            "current death口径 never deducts XP in either mode"
+        );
+        state.respawn_spawn_drops(10, &world, prep.items, prep.death_pos);
+        // 同物品掉落入池时按现行规则合并（半径 1 格/上限 64)，故按总数量断言。
+        let pool = state.items.lock().unwrap();
+        let total: i32 = pool.ids().iter().filter_map(|id| pool.get(*id)).map(|e| e.count).sum();
+        assert_eq!(total, 7, "false mode spills both stacks (5+2, merged in pool)");
     }
 
     /// P113：装备 Protection IV 四件套时坠落伤害按 EPF 减伤（16 级 → -64%）；

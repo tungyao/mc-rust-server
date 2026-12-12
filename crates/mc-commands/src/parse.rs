@@ -95,21 +95,15 @@ pub fn usage_of(command: &str) -> String {
 
 /// 已声明的 bool 型 gamerule 子集（名 + vanilla 缺省值）。
 ///
-/// 现状子集（P95）：此前全仓无任何 gamerule 状态，本表 + 执行层进程内存储
-/// 一起构成 get/set 的最小真值；尚未接入玩法系统（见 `command_exec` 头注释）。
+/// P124 真系统范围：只收已接入玩法效果的 4 条（昼夜冻结 / 天气自动段停摆 /
+/// 爆炸不毁方块 / 死亡保留背包），与 `mc-world::gamerules::GAMERULE_RULES`
+/// 同名同缺省（一致性由 mc-network 表对齐测试 pin）。其余原版规则名不在
+/// 表内：补全不候选、执行回 `Unknown gamerule`（本轮不假装生效、不扩大）。
 pub const GAMERULE_BOOL_RULES: &[(&str, bool)] = &[
     ("doDaylightCycle", true),
     ("doWeatherCycle", true),
-    ("doFireTick", true),
-    ("keepInventory", false),
     ("mobGriefing", true),
-    ("doMobSpawning", true),
-    ("doTraderSpawning", true),
-    ("doPatrolSpawning", true),
-    ("commandBlockOutput", true),
-    ("showDeathMessages", true),
-    ("reducedDebugInfo", false),
-    ("immediateRespawn", false),
+    ("keepInventory", false),
 ];
 
 /// 按声明树解析聊天命令文本（允许带一个前导 `/`，C2S wire 本身不带）。
