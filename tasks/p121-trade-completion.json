@@ -1,0 +1,13 @@
+{
+  "id": "p121-trade-completion",
+  "title": "p121 交易补全:村民库存落盘+补货窗口+需求/特殊价动态(P108残留)",
+  "status": "todo",
+  "owner": "subagent-p121",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p121-trade-completion",
+  "created": "2026-12-12T02:07:42+00:00",
+  "updated": "2026-12-12T02:07:42+00:00",
+  "detail": "",
+  "files": []
+}

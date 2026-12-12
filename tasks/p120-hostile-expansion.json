@@ -1,0 +1,13 @@
+{
+  "id": "p120-hostile-expansion",
+  "title": "p120 敌对扩种:苦力怕爆炸(复用Explode 0x24)+全 hostile 视线遮挡LOS校验(P109残留)",
+  "status": "todo",
+  "owner": "subagent-p120",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p120-hostile-expansion",
+  "created": "2026-12-12T02:07:42+00:00",
+  "updated": "2026-12-12T02:07:42+00:00",
+  "detail": "",
+  "files": []
+}

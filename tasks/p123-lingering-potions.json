@@ -1,0 +1,13 @@
+{
+  "id": "p123-lingering-potions",
+  "title": "p123 滞留药水:区域效果云实体(先双源核metadata布局,确认后落地,P114/P117残留)",
+  "status": "todo",
+  "owner": "subagent-p123",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p123-lingering-potions",
+  "created": "2026-12-12T02:07:42+00:00",
+  "updated": "2026-12-12T02:07:42+00:00",
+  "detail": "",
+  "files": []
+}

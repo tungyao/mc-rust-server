@@ -1,0 +1,13 @@
+{
+  "id": "p122-world-time-cycle",
+  "title": "p122 时间天气:A6自动昼夜循环(seed派生)+天气等级渐变ramp经0x27分步下发",
+  "status": "todo",
+  "owner": "subagent-p122",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p122-world-time-cycle",
+  "created": "2026-12-12T02:07:42+00:00",
+  "updated": "2026-12-12T02:07:42+00:00",
+  "detail": "",
+  "files": []
+}
