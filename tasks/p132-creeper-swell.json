@@ -1,13 +1,17 @@
 {
   "id": "p132-creeper-swell",
   "title": "p132 苦力怕真swell元数据:双源核实index后替换flags闪烁代偿(P120残留)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p132",
   "priority": "p3",
   "deps": [],
   "branch": "p132-creeper-swell",
   "created": "2026-12-12T08:42:23+00:00",
-  "updated": "2026-12-12T08:42:23+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T08:59:31+00:00",
+  "detail": "真swell:16 swell_dir/-1|1方向位+18 ignited四源一致(纠正任务书进度预置:膨胀由客户端本地累加,服务端只翻转时发包;17 powered顺带确认但不发,无充电机制);mob_sync三处差分+flags恒0替代150ms闪烁代偿(包量10/引信->至多2);火石点火未实现恒false;c390c78;protocol229+world348+network343(合并后)",
+  "files": [
+    "mc-protocol/play_mob.rs",
+    "mc-network/mob_sync.rs",
+    "mc-world/mob.rs"
+  ]
 }
