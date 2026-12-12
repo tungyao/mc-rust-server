@@ -1,13 +1,18 @@
 {
   "id": "p130-villager-reputation",
   "title": "p130 村民声望:per-player声望落盘+special_price折价(P108/P121残留,无AI/职业)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p130",
   "priority": "p3",
   "deps": [],
   "branch": "p130-villager-reputation",
   "created": "2026-12-12T08:42:23+00:00",
-  "updated": "2026-12-12T08:42:23+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T09:03:37+00:00",
+  "detail": "村民声望:独立表trade_reputations键rep|<entity>|<identity>定长5B(trade_states v1不动可共存读,不升schema),交易+2/亲手击杀-20(近战归因,箭/爆炸不伪造归因;wiki gossip双源方向+简化常量登记),钳-1000..1000;special=clamp(-floor(rep/5),-10,10)只作用买1,预览结算同源重算;杀村民删行,击杀者声望不转移无持续效果;/api/trades全局视图不冒充逐人价;fa6a0c3;world350+network349+merchant2+server54(合并后)",
+  "files": [
+    "mc-world/store/p130.rs",
+    "mc-world/trading.rs",
+    "drop_state/trading.rs",
+    "login_route/merchant.rs"
+  ]
 }
