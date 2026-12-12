@@ -12,6 +12,10 @@
 //! - 交易成功在结算线程即时单键落盘（`trade_record_success` 内，与调用方既有
 //!   `save_inventory` 即时刷盘同点，**不另开 ticker 事务**）；补货在 ticker 内
 //!   落盘该村民快照。每次落盘是一个 redb 写事务（单键覆盖）。
+//! - P130 声望独立同纪律：逐人声望进 `trade_reputations` 表（键
+//!   `rep|<entity>|<identity>`），只在交易成功（+2）与玩家亲手击杀（−20）时
+//!   单键即时写（UUID/用户名双键镜像，与背包/效果身份口径一致）；正式逐人
+//!   报价/结算经 `trade_record_success_for_conn` 同步推进，不另开 ticker 事务。
 //! - legacy 无 store 模式：运行态 map 本身即同进程真相（重连不丢，重启失效），
 //!   与 mob_effects 的 legacy 内存兜底同口径。
 //! - 锁序恒为 trade_runtime → trade_meta（快照先克隆后放锁再做 IO）。
@@ -77,6 +81,108 @@ impl DropState {
         self.persist_trade_state(villager_id);
     }
 
+    // --- P130：per (村民, 玩家身份) 声望（独立表 `trade_reputations`） ---
+
+    /// 本连接的声望身份集（稳定 UUID 主键在前、用户名镜像在后，与背包/
+    /// `mob_effects` 同口径；各锁只顺序取快照不嵌套）。未 Join（无身份）为空。
+    fn trade_reputation_identities(&self, conn_id: u64) -> Vec<String> {
+        let uuid = self.lock_uuids().get(&conn_id).cloned();
+        let tag = self.player_tag(conn_id);
+        let mut out = Vec::new();
+        for id in uuid.into_iter().chain(tag) {
+            if !id.is_empty() && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// 某 (村民, 身份) 的当前声望（无记录 = 0；空身份 = 0）。
+    pub fn trade_reputation(&self, villager_id: i32, identity: &str) -> i32 {
+        if identity.is_empty() {
+            return 0;
+        }
+        self.trade_reputations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&(villager_id, identity.to_string()))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// 本连接对某村民的声望（按 UUID→用户名镜像依次查首个命中；无命中 = 0）。
+    pub fn trade_reputation_for_conn(&self, conn_id: u64, villager_id: i32) -> i32 {
+        let identities = self.trade_reputation_identities(conn_id);
+        if identities.is_empty() {
+            return 0;
+        }
+        let map = self.trade_reputations.lock().unwrap_or_else(|p| p.into_inner());
+        identities
+            .iter()
+            .find_map(|id| map.get(&(villager_id, id.clone())).copied())
+            .unwrap_or(0)
+    }
+
+    /// 声望落盘（单键即时写；legacy 模式运行态即真相源，no-op；失败只告警，
+    /// 运行态已更新，不断线——与 trade_states 落盘纪律同口径）。
+    fn persist_trade_reputation(&self, villager_id: i32, identities: &[String], reputation: i32) {
+        let Some(store) = &self.store else { return };
+        for identity in identities {
+            if let Err(e) = store.save_villager_reputation(villager_id, identity, reputation) {
+                warn!("redb trade_reputations write failed villager={villager_id} identity={identity} ({e})");
+            }
+        }
+    }
+
+    /// 在某 (村民, 身份) 声望上施加增量并落盘，返回新声望（钳制见 mc_world）。
+    /// 空身份不写任何行并返回 0（不伪造归因）。
+    pub fn trade_reputation_adjust(&self, villager_id: i32, identity: &str, delta: i32) -> i32 {
+        if identity.is_empty() {
+            return 0;
+        }
+        let next = mc_world::apply_reputation_delta(self.trade_reputation(villager_id, identity), delta);
+        self.trade_reputations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert((villager_id, identity.to_string()), next);
+        self.persist_trade_reputation(villager_id, &[identity.to_string()], next);
+        next
+    }
+
+    /// 在本连接对某村民的声望上施加增量并双键镜像落盘，返回新声望。
+    /// 无身份（未 Join）不写行、返回 0。
+    pub fn trade_reputation_adjust_for_conn(&self, conn_id: u64, villager_id: i32, delta: i32) -> i32 {
+        let identities = self.trade_reputation_identities(conn_id);
+        if identities.is_empty() {
+            return 0;
+        }
+        let current = {
+            let map = self.trade_reputations.lock().unwrap_or_else(|p| p.into_inner());
+            identities
+                .iter()
+                .find_map(|id| map.get(&(villager_id, id.clone())).copied())
+                .unwrap_or(0)
+        };
+        let next = mc_world::apply_reputation_delta(current, delta);
+        {
+            let mut map = self.trade_reputations.lock().unwrap_or_else(|p| p.into_inner());
+            for id in &identities {
+                map.insert((villager_id, id.clone()), next);
+            }
+        }
+        self.persist_trade_reputation(villager_id, &identities, next);
+        next
+    }
+
+    /// 一次成功交易后推进全局次数/库存**并**抬本连接的逐人声望（+2）。
+    /// 正式结算路径（`handle_select_trade`）专用：价格先以旧声望结算，
+    /// 本函数在扣款成功之后才调用，故失败交易永不虚增声望；
+    /// 无连接身份时只推进全局项（声望侧 no-op）。
+    pub fn trade_record_success_for_conn(&self, villager_id: i32, index: usize, spec: &TradeSpec, conn_id: u64) {
+        self.trade_record_success(villager_id, index, spec);
+        self.trade_reputation_adjust_for_conn(conn_id, villager_id, mc_world::REPUTATION_TRADE_DELTA);
+    }
+
     /// 运行态条目数（后台 GET /api/trades 与单测诊断用）。
     pub fn trade_runtime_len(&self) -> usize {
         self.trade_runtime
@@ -123,7 +229,8 @@ impl DropState {
     }
 
     /// P121：村民被清除/死亡时清运行态并删落盘记录（防同 id 孤儿状态残留；
-    /// 非村民调用亦安全：无记录即空操作）。
+    /// 非村民调用亦安全：无记录即空操作）。P130：同点连带删该村民全部逐人
+    /// 声望行（运行态 + `trade_reputations` 表前缀行），与 records 同生命周期。
     pub(crate) fn forget_trade_state(&self, villager_id: i32) {
         self.trade_runtime
             .lock()
@@ -133,9 +240,16 @@ impl DropState {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(&villager_id);
+        self.trade_reputations
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|(id, _), _| *id != villager_id);
         if let Some(store) = &self.store {
             if let Err(e) = store.delete_trade_state(villager_id) {
                 warn!("redb trade_states delete failed villager={villager_id} ({e})");
+            }
+            if let Err(e) = store.delete_villager_reputations(villager_id) {
+                warn!("redb trade_reputations delete failed villager={villager_id} ({e})");
             }
         }
     }
@@ -208,7 +322,8 @@ impl DropState {
         let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let Some(hub) = hub else { return };
         for (conn, villager_id) in sessions {
-            if let Some(body) = crate::login_route::merchant::build_merchant_offers_body(self, villager_id) {
+            // P130：补货后按各会话连接的逐人声望分别重建 offers（同村民不同价）。
+            if let Some(body) = crate::login_route::merchant::build_merchant_offers_body_for_conn(self, villager_id, conn) {
                 hub.unicast(conn, mc_protocol::packets::PLAY_MERCHANT_OFFERS_S2C_ID, body);
             }
         }
@@ -382,6 +497,136 @@ mod tests {
         assert!(store.load_trade_state(id).unwrap().is_none());
         let fresh = ds.trade_use_state(id, 0, &specs[0]);
         assert_eq!((fresh.uses, fresh.stock), (0, specs[0].stock), "forgotten state restarts full");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P130：交易成功（for_conn 路径）逐人 +2；3 笔后声望 6、下一次报价
+    /// 变便宜（spec0 基准价 4 → 3）；无身份连接不虚增；双玩家价格分离。
+    #[test]
+    fn p130_trade_success_raises_own_reputation_and_cheapens_next_quote() {
+        let dir = std::env::temp_dir().join(format!("mc-p130-trade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ds = DropState::new(dir.clone(), 7);
+        ds.set_mobs_enabled(true);
+        ds.set_trading_enabled(true);
+        let id = spawn_villager(&ds);
+        let specs = mc_world::villager_trade_specs();
+        ds.load_inventory_with_uuid(41, "Alice", "uuid-alice");
+        ds.load_inventory_with_uuid(42, "Bob", "uuid-bob");
+
+        let price_for = |conn: u64| {
+            let rep = ds.trade_reputation_for_conn(conn, id);
+            let st = ds.trade_use_state(id, 0, &specs[0]);
+            mc_world::effective_cost_a_count_with_reputation(&specs[0], &st, rep)
+        };
+        assert_eq!(price_for(41), 4, "fresh reputation 0 pays base price");
+        for _ in 0..3 {
+            ds.trade_record_success_for_conn(id, 0, &specs[0], 41);
+        }
+        assert_eq!(ds.trade_reputation_for_conn(41, id), 6, "3 successful trades: +2 each");
+        assert_eq!(ds.trade_reputation_for_conn(42, id), 0, "other player untouched");
+        assert_eq!(price_for(41), 3, "next quote cheaper at rep 6 (special -1)");
+        assert_eq!(price_for(42), 4, "same villager, different player, different price");
+        // 全局交易计数照常推进（所有玩家共享 uses/stock）。
+        assert_eq!(ds.trade_use_state(id, 0, &specs[0]).uses, 3);
+        // 无连接身份（未 Join）：只推进全局项，不伪造声望行。
+        ds.trade_record_success_for_conn(id, 1, &specs[1], 999);
+        assert_eq!(ds.trade_reputation_for_conn(999, id), 0);
+        assert_eq!(ds.trade_reputation(id, ""), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P130：亲手击杀 −20（归因到击杀连接身份）；随后村民删除（Kill 命令 /
+    /// forget）连带清其全部逐人声望行且落盘同步删除、其它村民不受影响。
+    #[test]
+    fn p130_kill_delta_and_villager_removal_clears_all_reputations() {
+        let dir = std::env::temp_dir().join(format!("mc-p130-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(mc_world::store::WorldStore::open(&dir, 7).unwrap());
+        let ds = DropState::with_store(dir.clone(), 7, Some(Arc::clone(&store)));
+        ds.set_mobs_enabled(true);
+        let id = spawn_villager(&ds);
+        let other = spawn_villager(&ds);
+        ds.load_inventory_with_uuid(41, "Alice", "uuid-alice");
+        ds.load_inventory_with_uuid(42, "Bob", "uuid-bob");
+        assert_eq!(ds.trade_reputation_adjust_for_conn(41, id, 6), 6);
+        assert_eq!(
+            ds.trade_reputation_adjust_for_conn(41, id, mc_world::REPUTATION_KILL_DELTA),
+            -14,
+            "hand kill: 6 - 20 = -14 for the killer only"
+        );
+        assert_eq!(ds.trade_reputation_for_conn(42, id), 0, "kill attribution must not leak to others");
+        assert_eq!(store.load_villager_reputation(id, "uuid-alice").unwrap(), Some(-14));
+        ds.trade_reputation_adjust(other, "alice", 10);
+
+        // 村民被 Kill 命令清除 → forget 点连带清运行态与落盘声望行。
+        ds.enqueue_mob_command(mc_world::MobCommand::Kill { id });
+        let world = mc_world::MutableWorld::new(7);
+        let (_, killed) = ds.drain_mob_commands(&world);
+        assert_eq!(killed, vec![id]);
+        assert_eq!(ds.trade_reputation_for_conn(41, id), 0, "dead villager rows cleared");
+        assert_eq!(store.load_villager_reputation(id, "uuid-alice").unwrap(), None);
+        assert_eq!(store.load_villager_reputation(id, "Alice").unwrap(), None, "mirror key cleared too");
+        assert_eq!(
+            store.load_villager_reputation(other, "alice").unwrap(),
+            Some(10),
+            "other villager reputation untouched"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P130：重启恢复——新 DropState（同 store）读回逐人声望；旧库无声望行
+    /// 时默认 0（与 trade_states v1 共存，见 store 层测试）。
+    #[test]
+    fn p130_reputation_survives_restart() {
+        let dir = std::env::temp_dir().join(format!("mc-p130-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(mc_world::store::WorldStore::open(&dir, 7).unwrap());
+        let id;
+        {
+            let ds = DropState::with_store(dir.clone(), 7, Some(Arc::clone(&store)));
+            ds.set_mobs_enabled(true);
+            id = spawn_villager(&ds);
+            ds.load_inventory_with_uuid(41, "Alice", "uuid-alice");
+            for _ in 0..5 {
+                ds.trade_reputation_adjust_for_conn(41, id, mc_world::REPUTATION_TRADE_DELTA);
+            }
+            assert_eq!(ds.trade_reputation_for_conn(41, id), 10);
+        }
+        {
+            let ds2 = DropState::with_store(dir.clone(), 7, Some(Arc::clone(&store)));
+            ds2.load_inventory_with_uuid(43, "Alice", "uuid-alice");
+            assert_eq!(ds2.trade_reputation_for_conn(43, id), 10, "reputation must survive restart");
+            ds2.load_inventory_with_uuid(44, "Carol", "uuid-carol");
+            assert_eq!(ds2.trade_reputation_for_conn(44, id), 0, "newcomer defaults to 0");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P130：玩家近战致死路径——非致死不记击杀声望；致死时先记 −20 归因
+    /// （池层顺序）再随死亡清理删行，mob 与声望行都不留孤儿。
+    #[test]
+    fn p130_player_lethal_damage_cleans_reputation_rows_on_death() {
+        let dir = std::env::temp_dir().join(format!("mc-p130-kill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(mc_world::store::WorldStore::open(&dir, 7).unwrap());
+        let ds = DropState::with_store(dir.clone(), 7, Some(Arc::clone(&store)));
+        ds.set_mobs_enabled(true);
+        let id = spawn_villager(&ds);
+        ds.load_inventory_with_uuid(41, "Alice", "uuid-alice");
+        ds.trade_reputation_adjust_for_conn(41, id, 6);
+        let hit = ds.apply_mob_damage_by_player(id, 1.0, 41).unwrap();
+        assert!(!hit.died);
+        assert_eq!(ds.trade_reputation_for_conn(41, id), 6, "non-lethal hit must not apply kill delta");
+        let lethal = ds.apply_mob_damage_by_player(id, 999.0, 41).unwrap();
+        assert!(lethal.died);
+        assert!(ds.mob_get(id).is_none());
+        assert_eq!(ds.trade_reputation_for_conn(41, id), 0, "dead villager reputation rows are cleaned");
+        assert_eq!(store.load_villager_reputation(id, "uuid-alice").unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

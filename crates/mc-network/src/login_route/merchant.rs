@@ -10,7 +10,7 @@ use super::login::{write_packet_any, PlayOptions};
 use crate::broadcast::BroadcastHub;
 use crate::drop_state::DropState;
 use mc_protocol::packets;
-use mc_world::{is_villager, offer_for, villager_trade_specs, TradeError};
+use mc_world::{is_villager, villager_trade_specs, TradeError};
 use std::io;
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -31,7 +31,28 @@ pub fn build_open_screen_body() -> Vec<u8> {
 
 /// 从固定价目表 + DropState 可变状态重建某村民的**全量** offers 包体。
 /// 村民不存在时返回 None（调用方安全忽略，不发半包）。
+/// P130：无玩家上下文入口（声望 0）——仅供全局视图/旧测试路径；正式逐人
+/// 发包（开窗/结算后刷新/补货刷新）一律走 [`build_merchant_offers_body_for_conn`]。
 pub fn build_merchant_offers_body(ds: &DropState, villager_id: i32) -> Option<Vec<u8>> {
+    build_merchant_offers_body_with_reputation(ds, villager_id, 0)
+}
+
+/// P130：按连接玩家对该村民的当前声望重建全量 offers 包体（逐人报价：
+/// 买 1 数量与上线 `special_price` 均含该玩家声望项，与结算同源同公式）。
+pub fn build_merchant_offers_body_for_conn(
+    ds: &DropState,
+    villager_id: i32,
+    conn_id: u64,
+) -> Option<Vec<u8>> {
+    let reputation = ds.trade_reputation_for_conn(conn_id, villager_id);
+    build_merchant_offers_body_with_reputation(ds, villager_id, reputation)
+}
+
+fn build_merchant_offers_body_with_reputation(
+    ds: &DropState,
+    villager_id: i32,
+    reputation: i32,
+) -> Option<Vec<u8>> {
     let mob = ds.mob_get(villager_id)?;
     if !is_villager(mob.entity_type_id) {
         return None;
@@ -42,7 +63,7 @@ pub fn build_merchant_offers_body(ds: &DropState, villager_id: i32) -> Option<Ve
     for (i, spec) in specs.iter().enumerate() {
         let state = ds.trade_use_state(villager_id, i, spec);
         xp += state.uses * spec.villager_xp;
-        offers.push(offer_for(spec, &state));
+        offers.push(mc_world::offer_for_with_reputation(spec, &state, reputation));
     }
     let mut body = Vec::new();
     packets::MerchantOffers {
@@ -82,8 +103,11 @@ pub(crate) async fn handle_villager_interact<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(false);
     }
     // 先确认是村民再登记会话，避免非村民占用窗口。
+    // P130：开窗报价按本连接声望逐人折价（同村民对不同玩家价不同）。
     let body = match ds.mob_get(entity_id) {
-        Some(mob) if is_villager(mob.entity_type_id) => build_merchant_offers_body(ds, entity_id),
+        Some(mob) if is_villager(mob.entity_type_id) => {
+            build_merchant_offers_body_for_conn(ds, entity_id, opts.conn_id)
+        }
         _ => None,
     };
     let Some(body) = body else {
@@ -122,13 +146,17 @@ pub(crate) async fn handle_select_trade<S: AsyncRead + AsyncWrite + Unpin>(
         if state.stock <= 0 {
             return Err(TradeError::OutOfStock);
         }
-        // P121：按与 offers 上线同源的最终价（demand 修正、钳制 1..=64）扣买 1；
-        // 成功后 trade_record_success 即时落盘（见 drop_state::trading 落盘纪律）。
-        let price = mc_world::effective_cost_a_count(spec, &state);
+        // P121+P130：按与 offers 上线同源的最终价（demand 修正 + 本连接声望项、
+        // 钳制 1..=64）扣买 1。客户端只发序号、发价无门：恒以服务端当前声望
+        // 重算，旧预览价无法绕过；成功后计数/声望同点推进并即时落盘
+        // （见 drop_state::trading 落盘纪律），再逐人刷新 offers。
+        let reputation = ds.trade_reputation_for_conn(opts.conn_id, villager);
+        let price = mc_world::effective_cost_a_count_with_reputation(spec, &state, reputation);
         ds.with_inventory(opts.conn_id, |inv| mc_world::apply_trade_with_price(inv, spec, price))
             .ok_or(TradeError::NoSession)??;
-        ds.trade_record_success(villager, idx, spec);
-        let offers = build_merchant_offers_body(ds, villager).ok_or(TradeError::NoSession)?;
+        ds.trade_record_success_for_conn(villager, idx, spec, opts.conn_id);
+        let offers = build_merchant_offers_body_for_conn(ds, villager, opts.conn_id)
+            .ok_or(TradeError::NoSession)?;
         Ok(offers)
     })();
     match result {
@@ -143,7 +171,7 @@ pub(crate) async fn handle_select_trade<S: AsyncRead + AsyncWrite + Unpin>(
             feedback(stream, opts, e.message()).await?;
             // 失败也回一份 offers（如次数耗尽后客户端红 X 立即刷新）。
             if let Some(villager) = ds.trade_session(opts.conn_id) {
-                if let Some(offers) = build_merchant_offers_body(ds, villager) {
+                if let Some(offers) = build_merchant_offers_body_for_conn(ds, villager, opts.conn_id) {
                     write_packet_any(stream, packets::PLAY_MERCHANT_OFFERS_S2C_ID, &offers, opts.threshold).await?;
                 }
             }
@@ -170,7 +198,8 @@ pub fn queue_trade_open(
     let conn = hub
         .find_conn_by_name(username)
         .ok_or_else(|| format!("offline: {username}"))?;
-    let offers = build_merchant_offers_body(ds, entity_id)
+    // P130：后台开窗同样按目标连接的声望逐人报价（conn 已由 hub 按名查到）。
+    let offers = build_merchant_offers_body_for_conn(ds, entity_id, conn)
         .ok_or_else(|| format!("villager {entity_id} unavailable"))?;
     ds.trade_session_set(conn, entity_id);
     let delivered = hub.unicast(conn, packets::PLAY_OPEN_SCREEN_S2C_ID, build_open_screen_body())
@@ -221,5 +250,68 @@ mod tests {
         assert_eq!(packet.offers[0].uses, 1);
         assert_eq!(packet.experience, 1, "villager XP accumulates from successful trades");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn decode_first_offer(body: &[u8]) -> packets::MerchantOffer {
+        let (packet, used) = packets::MerchantOffers::decode_body(body).unwrap();
+        assert_eq!(used, body.len());
+        packet.offers[0].clone()
+    }
+
+    /// P130：同一村民逐人报价不同（Alice rep=10 → special −2、买1价 2；
+    /// Bob rep=0 → special 0、价 4），且无连接身份入口维持声望 0 口径。
+    #[test]
+    fn p130_offers_are_priced_per_player_for_same_villager() {
+        let dir = std::env::temp_dir().join(format!("mc-p130-offers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ds = DropState::new(dir.clone(), 7);
+        ds.enqueue_mob_command(mc_world::MobCommand::Spawn {
+            entity_type_id: mc_world::villager_entity_type_id(),
+            anchor: (0.5, 70.0, 0.5),
+            baby: false,
+            custom_name: None,
+        });
+        let world = mc_world::MutableWorld::new(7);
+        let id = ds.drain_mob_commands(&world).0[0];
+        ds.load_inventory_with_uuid(41, "Alice", "uuid-alice");
+        ds.load_inventory_with_uuid(42, "Bob", "uuid-bob");
+        ds.trade_reputation_adjust_for_conn(41, id, 10);
+
+        let alice = decode_first_offer(&build_merchant_offers_body_for_conn(&ds, id, 41).unwrap());
+        assert_eq!((alice.special_price, alice.cost_a.count), (-2, 2));
+        let bob = decode_first_offer(&build_merchant_offers_body_for_conn(&ds, id, 42).unwrap());
+        assert_eq!((bob.special_price, bob.cost_a.count), (0, 4));
+        let global = decode_first_offer(&build_merchant_offers_body(&ds, id).unwrap());
+        assert_eq!((global.special_price, global.cost_a.count), (0, 4), "no-context view keeps reputation 0");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// P130 金例（发包级）：Alice 连成 3 笔交易后声望 6，下一份 offers
+    /// 买 1 价由 4 变 3、special_price 上线 −1（与结算同公式的预览值）。
+    #[test]
+    fn p130_offers_get_cheaper_after_successful_trades() {
+        let dir = std::env::temp_dir().join(format!("mc-p130-offers2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ds = DropState::new(dir.clone(), 7);
+        ds.enqueue_mob_command(mc_world::MobCommand::Spawn {
+            entity_type_id: mc_world::villager_entity_type_id(),
+            anchor: (0.5, 70.0, 0.5),
+            baby: false,
+            custom_name: None,
+        });
+        let world = mc_world::MutableWorld::new(7);
+        let id = ds.drain_mob_commands(&world).0[0];
+        ds.load_inventory_with_uuid(41, "Alice", "uuid-alice");
+        let specs = villager_trade_specs();
+
+        let before = decode_first_offer(&build_merchant_offers_body_for_conn(&ds, id, 41).unwrap());
+        assert_eq!((before.special_price, before.cost_a.count), (0, 4));
+        for _ in 0..3 {
+            ds.trade_record_success_for_conn(id, 0, &specs[0], 41);
+        }
+        let after = decode_first_offer(&build_merchant_offers_body_for_conn(&ds, id, 41).unwrap());
+        assert_eq!((after.special_price, after.cost_a.count), (-1, 3), "rep 6 -> special -1 -> price 3");
+        assert_eq!(after.uses, 3);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

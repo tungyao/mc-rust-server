@@ -192,13 +192,47 @@ impl DropState {
     }
 
     /// 造成伤害（池层结算；死亡已移出池并由本函数落盘，掉落由调用方落子）。
+    /// 无归因入口：敌对生物/爆炸/箭矢等非玩家近战路径走这里，不记声望
+    /// （不伪造击杀归因）。
     pub fn apply_mob_damage(&self, id: i32, damage: f32) -> Option<MobDamageOutcome> {
+        self.apply_mob_damage_inner(id, damage, None)
+    }
+
+    /// 玩家近战造成伤害（唯一能拿到击杀者的死亡路径，`mob_sync` 攻击结算专用）：
+    /// 目标为村民且本次致死时，先给攻击者记亲手击杀声望 −20（P130），随即按
+    /// P121 死亡口径清该村民交易/声望行（村民已离池，行不得留作孤儿；本轮
+    /// 不做跨村民 gossip 传播，−20 不转移到其他村民）。
+    pub fn apply_mob_damage_by_player(
+        &self,
+        id: i32,
+        damage: f32,
+        conn_id: u64,
+    ) -> Option<MobDamageOutcome> {
+        self.apply_mob_damage_inner(id, damage, Some(conn_id))
+    }
+
+    fn apply_mob_damage_inner(
+        &self,
+        id: i32,
+        damage: f32,
+        killer_conn: Option<u64>,
+    ) -> Option<MobDamageOutcome> {
         let out = {
             let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
             mobs.apply_damage(id, damage)?
         };
         if out.died {
-            // P121：死亡村民同清交易落盘记录（与 Kill 口径一致）。
+            if let Some(conn) = killer_conn {
+                if mc_world::is_villager(out.entity.entity_type_id) {
+                    self.trade_reputation_adjust_for_conn(
+                        conn,
+                        id,
+                        mc_world::REPUTATION_KILL_DELTA,
+                    );
+                }
+            }
+            // P121：死亡村民同清交易落盘记录（与 Kill 口径一致）；P130 声望
+            // 行在 forget 内同点连带删除（记 −20 在此之前，见上）。
             self.forget_trade_state(id);
             self.persist_mobs();
         }

@@ -326,7 +326,10 @@ pub(crate) async fn handle_mob_attack<S: AsyncRead + AsyncWrite + Unpin>(
     } else {
         MOB_BAREHAND_DAMAGE
     };
-    let Some(outcome) = drops.apply_mob_damage(target_id, damage) else {
+    // P130：本路径持有攻击者 conn，是全仓唯一能归因「玩家亲手击杀」的
+    // 死亡路径（村民致死时在池层先记声望 −20 再走死亡清理）；敌对/箭矢路径
+    // 仍走无归因的 apply_mob_damage，不伪造归因。
+    let Some(outcome) = drops.apply_mob_damage_by_player(target_id, damage, opts.conn_id) else {
         return Ok(MobAttackOutcome::Ignored);
     };
     if opts.with_hostile_combat {

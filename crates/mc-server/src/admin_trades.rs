@@ -56,6 +56,10 @@ pub(crate) fn handle_trades_get(state: &AdminState) -> AdminResponse {
                         "xp": spec.villager_xp,
                         // P121 新增（只加字段，向后兼容）：基础价即 cost_a.count 不变，
                         // 最终价/需求/特殊价取运行态。
+                        // P130：本端点是无玩家上下文的全局视图，`special_price` 与
+                        // `effective_cost_a_count` 只显示落盘全局项（现恒 0）；逐人
+                        // 声望折价只体现在该玩家的 merchant_offers 包与结算里，
+                        // 不在此全局视图聚合/猜测任何玩家身份（攻击面：不冒充身份）。
                         "effective_cost_a_count": mc_world::effective_cost_a_count(spec, &st),
                         "demand": st.demand,
                         "special_price": st.special_price,
@@ -225,6 +229,19 @@ mod tests {
         assert_eq!(v["queued"], true);
         assert_eq!(v["conn_id"], 7);
         assert_eq!(st.drops.trade_session(7), Some(id));
+        let _ = std::fs::remove_dir_all(st.drops.save_dir());
+    }
+
+    /// P130：逐人声望不进全局视图——给某身份抬声望后，/api/trades 仍显示
+    /// 全局 special_price=0 与全局最终价（基础价 4，不冒充该玩家折价）。
+    #[test]
+    fn trades_get_global_view_ignores_per_player_reputation() {
+        let st = test_state(true);
+        let id = spawn_villager(&st);
+        st.drops.trade_reputation_adjust(id, "uuid-alice", 10);
+        let full = body_json(&route(&get("/api/trades"), &st));
+        assert_eq!(full["villagers"][0]["offers"][0]["special_price"], 0);
+        assert_eq!(full["villagers"][0]["offers"][0]["effective_cost_a_count"], 4);
         let _ = std::fs::remove_dir_all(st.drops.save_dir());
     }
 
