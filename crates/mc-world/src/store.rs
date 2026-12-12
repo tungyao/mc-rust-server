@@ -65,6 +65,10 @@ const MOB_EFFECTS: TableDefinition<&str, &[u8]> = TableDefinition::new("mob_effe
 /// 不递增 SCHEMA_VERSION（与 P102 `entities` / P114 `mob_effects` 同先例：
 /// 独立小表可按实体单键即时写，交易成功不必重写整张 mob 表）。
 const TRADE_STATES: TableDefinition<i32, &[u8]> = TableDefinition::new("trade_states");
+/// P130：per (村民, 玩家身份) 声望表（扩 `trade_states` 体系的新键前缀表）。
+/// key = `rep|<entity_id>|<identity>`，value = 声望小 codec（见 `p130`）；
+/// 旧库缺表视为空（默认声望 0），不递增 SCHEMA_VERSION，与 P121 同先例。
+const TRADE_REPUTATIONS: TableDefinition<&str, &[u8]> = TableDefinition::new("trade_reputations");
 
 /// stat_id 是本服内部口径（不占用客户端 stat 注册表，也不发包）。
 pub mod stat_id {
@@ -196,6 +200,8 @@ mod p103;
 mod p114; // P114：redb `mob_effects` 表（活跃药水效果；旧库缺表按空）
 mod p121; // P121：redb `trade_states` 表（村民交易状态；旧库缺表按满库存默认）
 mod p124; // P124：redb meta gamerule 四键组（世界级单例；旧库缺键按原版默认）
+mod p130; // P130：redb `trade_reputations` 表（村民逐人声望；旧库缺表按 0 声望默认）
+pub use p130::villager_reputation_key;
 pub use p54::{
     anvil_session_key, brew_session_key, campfire_state_key, chest_state_key, craft_container_key,
     enchant_session_key, ender_chest_key, furnace_session_key, smith_session_key, stone_session_key,

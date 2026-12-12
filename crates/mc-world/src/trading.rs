@@ -5,7 +5,7 @@
 //! 物品 id 不手写，全部经 `mc_registry::item_id("minecraft:...")` 从
 //! `data/777/items.json`（Pumpkin 26.3 Extractor，SHA 见 data/777/SOURCE.md）
 //! 生成表查得；买 1 / 买 2 / 产物的基础数量、使用上限、库存、XP 是本任务为可测闭环
-//! 设定的常量（真实村民职业/声望不做，见残留）。开局背包 hotbar 36 有
+//! 设定的常量（真实村民职业不做，见残留；声望见 P130 段）。开局背包 hotbar 36 有
 //! 64 石头（P18 `STARTER_STONE_COUNT`），故 buy#0 用「石头 ×4 → 面包」便于 e2e 验证。
 //!
 //! 每村民固定 5 条 offers（确定性派生，不随机）；服务端权威的可变部分
@@ -28,9 +28,20 @@
 //! - 需求初值与补货更新式：minecraft.wiki Trading §Sale prices 记初值
 //!   `-2 × 库存`、补货时 `- (剩余可购次数) + 2 × (实际购买次数)`，最终价公式中
 //!   demand 以 `max(0, demand)` 计、价格只作用于买 1、钳制在 1..=64（堆叠上限）。
-//!   本服只有 demand 一路价格修正：声望（reputation）项恒 0（声望系统未做），
-//!   `special_price` 仅落盘保留、现恒 0；确切 vanilla `goSetDemand` 内部合并细节
-//!   未在本仓双源逐行核过，下面常量注明待 26.3 真机校准，不声称验过。
+//!   demand 是全局一路价格修正（落盘于 `TradeUseState::demand`）；确切 vanilla
+//!   `goSetDemand` 内部合并细节未在本仓双源逐行核过，下面常量注明待 26.3 真机
+//!   校准，不声称验过。
+//! - 声望（P130，per (村民, 玩家) 单标量）：方向与量级双源核对——
+//!   minecraft.wiki Villager §Gossiping 表记每次交易 gossip 增益 4、上限 25、
+//!   倍率 1，击杀目击为 `major_negative` 增益 25、上限 100、倍率 −5（即声望
+//!   −125/次、上限 −500），且总声望 = 各 gossip 值 × 倍率之和；
+//!   minecraft.wiki Trading §Sale prices 的 Java 公式为
+//!   `min(max(floor(p·(m·max(0,d)+1)) − floor(m·r) − hero项, 1), 堆叠上限)`，
+//!   声望按玩家逐村民跟踪、只影响买 1、最终价钳制 1..=堆叠上限，与本服
+//!   P121 公式同形。本服取任务指定的简化刻度（交易 +2、亲手击杀 −20、
+//!   `special_price = clamp(−floor(rep/5), −10, +10)`，见下方具名常量）：
+//!   方向与钳制口径有双源依据，但增益/除数**不是 vanilla 值**，登记为
+//!   「本服简化值待校准（26.3 真机）」；不做 gossip 衰减/传播/多类型拆分。
 //! - 工作站绑定：原版要求村民抵达自有工作站（Wikily：距工作站中心 1.73 格内；
 //!   wiki Villager §Working 同义）。本服村民无职业/工作站认领（P108 残留），
 //!   补货推进不查距离，仅查工作时段 + 次数/冷却；`RESTOCK_WORKSTATION_REACH_BLOCKS`
@@ -71,6 +82,47 @@ pub const TRADE_PRICE_MIN: i32 = 1;
 /// P121 最终价上界（堆叠上限）：wiki Trading §Sale prices「or higher than the
 /// stack size」。
 pub const TRADE_PRICE_MAX: i32 = 64;
+
+/// P130 声望范围钳制（本服简化单标量池；防长年漂移/损坏记录撑爆 i32）。
+/// 区间取对称有界值，价格效果另由 [`REPUTATION_SPECIAL_MIN`]..=[`REPUTATION_SPECIAL_MAX`]
+/// 与最终价 1..=64 双重饱和（见 [`special_price_for_reputation`]）。
+pub const REPUTATION_MIN: i32 = -1000;
+pub const REPUTATION_MAX: i32 = 1000;
+/// P130 交易成功声望增量（本服简化值待校准）：wiki Villager §Gossiping 的
+/// `trading` gossip 为增益 4、上限 25、倍率 1；本服单池简化取 +2（任务指定刻度）。
+pub const REPUTATION_TRADE_DELTA: i32 = 2;
+/// P130 玩家亲手击杀该村民的声望增量（本服简化值待校准）：wiki 同表
+/// `major_negative` 为增益 25 × 倍率 −5 = −125/次（且原版只记目击到的其它
+/// 村民，本轮不做 gossip 传播）；本服只对被亲手击杀的该村民记 −20（任务
+/// 指定刻度），随后其声望行随村民死亡清理一并删除（见 DropState::forget_trade_state）。
+pub const REPUTATION_KILL_DELTA: i32 = -20;
+/// P130 声望→折价除数：`special = clamp(−floor(rep/除数), MIN, MAX)`。
+/// vanilla Trading 公式是 `−floor(price_multiplier × rep)`（按报价倍率缩放），
+/// 本服简化为与报价无关的固定除数 5，**本服简化值待校准（26.3 真机）**。
+pub const REPUTATION_SPECIAL_DIVISOR: i32 = 5;
+/// P130 逐人 special_price 下界（最大折扣，买 1 数量）：声望再高也不过此界。
+pub const REPUTATION_SPECIAL_MIN: i32 = -10;
+/// P130 逐人 special_price 上界（最大涨价，买 1 数量）：声望再低也不过此界。
+pub const REPUTATION_SPECIAL_MAX: i32 = 10;
+
+/// P130：声望落盘/运行钳制（越界输入收回有界区间，与 demand 落盘口径同例）。
+pub fn clamp_reputation(reputation: i32) -> i32 {
+    reputation.clamp(REPUTATION_MIN, REPUTATION_MAX)
+}
+
+/// P130：在当前声望上施加增量并钳制（饱和加法，`i32` 输入永不溢出/回绕）。
+pub fn apply_reputation_delta(reputation: i32, delta: i32) -> i32 {
+    clamp_reputation(reputation).saturating_add(delta).clamp(REPUTATION_MIN, REPUTATION_MAX)
+}
+
+/// P130：声望 → 逐人 `special_price`（仅买 1 价格修正贡献项）：
+/// `clamp(−floor(rep / 5), −10, +10)`。
+/// `floor` 用 `div_euclid`（除数为正时即数学 floor）：负声望 −1..=−5 已是 +1
+/// 罚价、−6 起 +2，与公式字面一致；调用方仍须经最终价 1..=64 兜底。
+pub fn special_price_for_reputation(reputation: i32) -> i32 {
+    let rep = clamp_reputation(reputation);
+    (-rep.div_euclid(REPUTATION_SPECIAL_DIVISOR)).clamp(REPUTATION_SPECIAL_MIN, REPUTATION_SPECIAL_MAX)
+}
 
 /// 村民 registry 实体类型 id（26.3 生成表：`minecraft:villager` = 143）。
 /// `mc_registry::entity_id` 非 const，故用 OnceLock 缓存查表结果（防漂移，不写死）。
@@ -181,8 +233,11 @@ pub fn trade_count() -> usize {
 
 /// 一条报价的可变服务端状态（按 (村民 id, 报价下标) 存于 DropState）。
 /// P121 起四字段随 `trade_states` 表落盘：`uses`/`stock` 为 P108 既有计数，
-/// `special_price`（声望未做，恒 0、仅保留落盘形状）、`demand`（初值见规格表，
-/// 成功交易不改、补货时按 wiki 公式更新）。
+/// `special_price` 为**全局**落盘项（现行写入方恒写 0，仅保留形状；
+/// admin `/api/trades` 无玩家上下文，只显示此全局项）、`demand`（初值见规格表，
+/// 成功交易不改、补货时按 wiki 公式更新）。P130 起逐人声望折价不入此结构：
+/// 它按 (村民, 玩家身份) 独立存 `trade_reputations` 表，结算/发包经
+/// [`offer_for_with_reputation`] 把声望项叠加到此全局项之上。
 #[derive(Debug, Clone, PartialEq)]
 pub struct TradeUseState {
     pub uses: i32,
@@ -216,7 +271,8 @@ impl TradeUseState {
 
     /// 补货落子（只由全局 ticker 经 DropState 调用）：按 wiki Trading §Sale prices
     /// 更新 demand（`- 剩余可购 + 2 × 实际购买`，购买数为上次补货以来 uses，
-    /// 因 uses 在此归零），再重置 uses/stock。special_price 不动（声望未做）。
+    /// 因 uses 在此归零），再重置 uses/stock。全局 special_price 与逐人声望
+    /// （P130 独立表）都不动：补货不洗声望。
     pub fn apply_restock(&mut self, spec: &TradeSpec) {
         let purchased = self.uses.clamp(0, spec.max_uses.max(0));
         let remaining = (spec.max_uses - purchased).max(0);
@@ -292,23 +348,51 @@ pub struct VillagerTradeSnapshot {
     pub offers: Vec<TradeUseState>,
 }
 
-/// P121 最终价（仅买 1 受价格波动影响，wiki Trading 口径）：
+/// demand 修正后的买 1 基准价（不含任何 special）：P121 口径
+/// `floor(base × (1 + price_multiplier × max(0, demand)))`，非有限值饱和到 i32 上限。
+/// 全局与逐人两条最终价路径共用此函数，保证同源。
+fn demand_adjusted_base(spec: &TradeSpec, state: &TradeUseState) -> i32 {
+    let demand = state.demand.max(0) as f32;
+    let adjusted = (spec.cost_a.count as f32 * (1.0 + spec.price_multiplier * demand)).floor();
+    if adjusted.is_finite() { adjusted as i32 } else { i32::MAX }
+}
+
+/// P121 最终价（仅买 1 受价格波动影响，wiki Trading 口径，**全局项口径**）：
 ///
 /// `clamp(floor(base × (1 + price_multiplier × max(0, demand))) + special_price, 1, 64)`
 ///
-/// 声望项（wiki 公式中的 reputation 减项）本轮恒 0：`special_price` 字段仍上线
-/// （恒 0），待声望系统接入后再承载声望减价。结果有界钳制：不低于 1、不过 64，
+/// 此函数只含全局落盘 `special_price`（恒 0），供无玩家上下文的全局视图
+/// （admin `/api/trades`）与旧测试路径使用；正式逐人结算/发包走
+/// [`effective_cost_a_count_with_reputation`]。结果有界钳制：不低于 1、不过 64，
 /// 负 demand 不降价（`max(0, demand)`），负 special_price 也不会打穿下界。
 pub fn effective_cost_a_count(spec: &TradeSpec, state: &TradeUseState) -> i32 {
-    let demand = state.demand.max(0) as f32;
-    let adjusted = (spec.cost_a.count as f32 * (1.0 + spec.price_multiplier * demand)).floor();
-    let adjusted = if adjusted.is_finite() { adjusted as i32 } else { i32::MAX };
-    (adjusted.saturating_add(state.special_price)).clamp(TRADE_PRICE_MIN, TRADE_PRICE_MAX)
+    demand_adjusted_base(spec, state)
+        .saturating_add(state.special_price)
+        .clamp(TRADE_PRICE_MIN, TRADE_PRICE_MAX)
+}
+
+/// P130 最终价（逐人，正式 offers 预览与 `select_trade` 结算的**唯一**同源公式）：
+///
+/// `clamp(demand基准价 + 全局 special_price + special_for_reputation(rep), 1, 64)`
+///
+/// 声望项经 [`special_price_for_reputation`] 有界化（钳制 −10..=+10）后叠加；
+/// 全局项现恒 0 时即纯声望项。客户端只有序号可发、没有价格可发，结算恒由
+/// 本函数按服务端当前声望重算，旧预览价无法绕过。
+pub fn effective_cost_a_count_with_reputation(
+    spec: &TradeSpec,
+    state: &TradeUseState,
+    reputation: i32,
+) -> i32 {
+    demand_adjusted_base(spec, state)
+        .saturating_add(state.special_price)
+        .saturating_add(special_price_for_reputation(reputation))
+        .clamp(TRADE_PRICE_MIN, TRADE_PRICE_MAX)
 }
 
 /// 把规格 + 可变状态渲染为协议 offers 条目（不改变规格；线格式与 P108 一致）。
 /// P121：买 1 数量上线为最终价（见 [`effective_cost_a_count`]），`special_price`/
-/// `demand` 取运行态（special 恒 0 = 声望未做）；服务端结算必须按同一最终价扣款。
+/// `demand` 取全局运行态；服务端结算必须按同一最终价扣款。
+/// 逐人路径用 [`offer_for_with_reputation`]（本函数等价于声望 0）。
 pub fn offer_for(spec: &TradeSpec, state: &TradeUseState) -> MerchantOffer {
     let mut cost_a = spec.cost_a.clone();
     cost_a.count = effective_cost_a_count(spec, state);
@@ -324,6 +408,19 @@ pub fn offer_for(spec: &TradeSpec, state: &TradeUseState) -> MerchantOffer {
         price_multiplier: spec.price_multiplier,
         demand: state.demand,
     }
+}
+
+/// P130：逐人 offers 条目（`merchant_offers` 线格式不变）。买 1 数量取
+/// [`effective_cost_a_count_with_reputation`]，上线 `special_price` 为该玩家
+/// 当前总项（全局落盘项 + 声望项；全局现恒 0 时即纯声望项）；
+/// `demand`/uses/stock 仍是全局运行态，不因玩家而异。
+pub fn offer_for_with_reputation(spec: &TradeSpec, state: &TradeUseState, reputation: i32) -> MerchantOffer {
+    let mut offer = offer_for(spec, state);
+    offer.cost_a.count = effective_cost_a_count_with_reputation(spec, state, reputation);
+    offer.special_price = state
+        .special_price
+        .saturating_add(special_price_for_reputation(reputation));
+    offer
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -603,5 +700,53 @@ mod tests {
         );
         assert_eq!(inv.get(36), Some((mc_registry::item_id("minecraft:stone").unwrap() as i32, 60)));
         assert_eq!(apply_trade_with_price(&mut inv, &specs[0], 0), Err(TradeError::MissingCostA));
+    }
+
+    /// P130 金例：spec0 基础价 4、demand 初值 −32（基准价=4）。
+    /// 交易后 rep 每 +2：0→2→4→6，special 0→0→0→−1，下一次报价 4→3；
+    /// 不同玩家（rep 10 vs 0）同村民价 2 vs 4；击杀 −20 后 special 转正涨价。
+    #[test]
+    fn p130_reputation_golden_prices_and_clamps() {
+        let spec = villager_trade_specs().remove(0);
+        let st = TradeUseState::new(&spec);
+        assert_eq!(effective_cost_a_count_with_reputation(&spec, &st, 0), 4);
+        assert_eq!(special_price_for_reputation(0), 0);
+        // 连续 3 次成功交易（+2/次）：前两笔声望未跨除数门槛，第三笔后变便宜。
+        let mut rep = 0;
+        for expected_next_special in [0, 0, -1] {
+            rep = apply_reputation_delta(rep, REPUTATION_TRADE_DELTA);
+            assert_eq!(special_price_for_reputation(rep), expected_next_special);
+        }
+        assert_eq!(rep, 6);
+        let offer = offer_for_with_reputation(&spec, &st, rep);
+        assert_eq!(offer.cost_a.count, 3, "next quote cheaper after 3 trades");
+        assert_eq!(offer.special_price, -1);
+        assert_eq!(offer.demand, st.demand, "demand stays global, reputation does not touch it");
+        // 不同玩家同一村民：rep=10 → special −2 → 价 2；rep=0 → 价 4。
+        assert_eq!(effective_cost_a_count_with_reputation(&spec, &st, 10), 2);
+        assert_eq!(offer_for_with_reputation(&spec, &st, 10).special_price, -2);
+        assert_eq!(offer_for(&spec, &st).cost_a.count, 4, "global view ignores reputation");
+        // 亲手击杀 −20：rep 6 → −14 → special +3 → 价 7；rep 0 → −20 → +4 → 价 8。
+        assert_eq!(apply_reputation_delta(6, REPUTATION_KILL_DELTA), -14);
+        assert_eq!(effective_cost_a_count_with_reputation(&spec, &st, -14), 7);
+        assert_eq!(effective_cost_a_count_with_reputation(&spec, &st, -20), 8);
+        // floor 语义（div_euclid）：负声望 −1..=−5 均为 +1，−6 起 +2。
+        assert_eq!(special_price_for_reputation(-1), 1);
+        assert_eq!(special_price_for_reputation(-5), 1);
+        assert_eq!(special_price_for_reputation(-6), 2);
+        assert_eq!(special_price_for_reputation(4), 0);
+        assert_eq!(special_price_for_reputation(5), -1);
+        // 饱和：声望区间与 special 区间双钳制，最终价再由 1..=64 兜底。
+        assert_eq!(apply_reputation_delta(REPUTATION_MAX, REPUTATION_TRADE_DELTA), REPUTATION_MAX);
+        assert_eq!(apply_reputation_delta(REPUTATION_MIN, REPUTATION_KILL_DELTA), REPUTATION_MIN);
+        assert_eq!(special_price_for_reputation(100_000), REPUTATION_SPECIAL_MIN);
+        assert_eq!(special_price_for_reputation(-100_000), REPUTATION_SPECIAL_MAX);
+        assert_eq!(effective_cost_a_count_with_reputation(&spec, &st, REPUTATION_MAX), TRADE_PRICE_MIN);
+        assert_eq!(effective_cost_a_count_with_reputation(&spec, &st, REPUTATION_MIN), 14);
+        // 全局项非零时叠加（现行写入方恒 0，此路只保形状一致）。
+        let mut with_global = TradeUseState::new(&spec);
+        with_global.special_price = 2;
+        assert_eq!(effective_cost_a_count_with_reputation(&spec, &with_global, 10), 4);
+        assert_eq!(offer_for_with_reputation(&spec, &with_global, 10).special_price, 0);
     }
 }

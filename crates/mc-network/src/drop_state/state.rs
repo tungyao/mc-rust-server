@@ -212,6 +212,10 @@ pub struct DropState {
     /// P121：每村民补货元数据（上次补货全局 tick + 窗口内次数；与 trade_runtime
     /// 同落 redb `trade_states` 表，键 entity_id；旧库无记录默认未补货）。
     pub(super) trade_meta: Mutex<HashMap<i32, mc_world::TradeRestockMeta>>,
+    /// P130：per (村民 entity_id, 玩家身份) 声望（落 redb `trade_reputations` 表，
+    /// 键 `rep|<entity>|<identity>`；旧库无记录默认 0。村民死亡/清除时由
+    /// `forget_trade_state` 连带整村民删除，与 trade_states 同清理点）。
+    pub(super) trade_reputations: Mutex<HashMap<(i32, String), i32>>,
     // --- P107 载具：独立开关 + 单乘客登记（复用生物池/known/redb entities 表） ---
     /// P107：库默认关，`serve()` 从 `NetConfig.with_vehicles` 注入；
     /// 关闭时后台端点 400、Interact 只安全忽略、不发任何载具包。
@@ -333,6 +337,7 @@ impl DropState {
             trade_sessions: Mutex::new(HashMap::new()),
             trade_runtime: Mutex::new(HashMap::new()),
             trade_meta: Mutex::new(HashMap::new()),
+            trade_reputations: Mutex::new(HashMap::new()),
             vehicles_enabled: AtomicBool::new(false),
             vehicle_passengers: Mutex::new(HashMap::new()),
             mobs_enabled: AtomicBool::new(false),
@@ -388,6 +393,18 @@ impl DropState {
                     }
                 }
                 Err(e) => warn!("redb trade_states load failed seed={} ({e})", me.seed),
+            }
+            // P130：一次读入 `trade_reputations` 全表进运行态（(村民, 身份) → 声望）。
+            // 旧库缺表为空：首次访问仍按 0 声望处理；读回值已经 codec 严格校验
+            // （区间内），直接入表。
+            match store.load_all_villager_reputations() {
+                Ok(rows) => {
+                    let mut map = me.trade_reputations.lock().unwrap_or_else(|p| p.into_inner());
+                    for (entity_id, identity, reputation) in rows {
+                        map.insert((entity_id, identity), reputation);
+                    }
+                }
+                Err(e) => warn!("redb trade_reputations load failed seed={} ({e})", me.seed),
             }
         }
         me

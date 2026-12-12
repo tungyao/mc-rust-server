@@ -55,7 +55,8 @@ pub use login_route::{
 };
 pub use login_route::creative_slot::{encode_creative_slot_sync, give_creative};
 pub use login_route::merchant::{
-    build_merchant_offers_body, build_open_screen_body, queue_trade_open, MERCHANT_GUI_TITLE,
+    build_merchant_offers_body, build_merchant_offers_body_for_conn, build_open_screen_body,
+    queue_trade_open, MERCHANT_GUI_TITLE,
 };
 pub use play_events::PlayEvent;
 pub use player_abilities::{abilities_body, abilities_for_mode, apply_gamemode};

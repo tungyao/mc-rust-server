@@ -70,11 +70,15 @@ pub use gamerules::{GameRuleValues, GameRulesState, GAMERULE_RULES};
 pub use inventory::PlayerInventory;
 pub use inventory_components::StackWithComponents;
 pub use trading::{
-    apply_trade, apply_trade_with_price, effective_cost_a_count, is_villager, offer_for,
-    villager_trade_specs, TradeError, TradeRestockMeta, TradeSpec, TradeUseState,
-    VillagerTradeSnapshot, villager_entity_type_id, DEMAND_MAX, DEMAND_MIN, MAX_RESTOCKS_PER_WINDOW,
-    RESTOCK_RESET_TICKS, RESTOCK_SECOND_COOLDOWN_TICKS, RESTOCK_WORKSTATION_REACH_BLOCKS,
-    RESTOCK_WORK_END_TICK, RESTOCK_WORK_START_TICK, TRADE_PRICE_MAX, TRADE_PRICE_MIN,
+    apply_reputation_delta, apply_trade, apply_trade_with_price, clamp_reputation,
+    effective_cost_a_count, effective_cost_a_count_with_reputation, is_villager, offer_for,
+    offer_for_with_reputation, special_price_for_reputation, villager_trade_specs, TradeError,
+    TradeRestockMeta, TradeSpec, TradeUseState, VillagerTradeSnapshot, villager_entity_type_id,
+    DEMAND_MAX, DEMAND_MIN, MAX_RESTOCKS_PER_WINDOW, RESTOCK_RESET_TICKS,
+    RESTOCK_SECOND_COOLDOWN_TICKS, RESTOCK_WORKSTATION_REACH_BLOCKS, RESTOCK_WORK_END_TICK,
+    RESTOCK_WORK_START_TICK, REPUTATION_KILL_DELTA, REPUTATION_MAX, REPUTATION_MIN,
+    REPUTATION_SPECIAL_DIVISOR, REPUTATION_SPECIAL_MAX, REPUTATION_SPECIAL_MIN,
+    REPUTATION_TRADE_DELTA, TRADE_PRICE_MAX, TRADE_PRICE_MIN,
 };
 pub use mutable::{
     chunk_of_block, is_placeable, is_replaceable, with_journal_actor, MutableWorld,
