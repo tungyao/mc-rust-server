@@ -1,9 +1,10 @@
 //! explode: P110 `Explode` 0x24 服务端最小触发（只兼容 26.3/777）。
 //!
-//! 本服无 TNT/苦力怕系统，没有生产爆炸源；本模块只给后台
-//! `POST /api/effects/explode` 提供组包 + 全服扇出入口（与天气 `broadcast_all`
-//! 同口径，视距外也收到——爆炸是全域事件）。包体布局见
-//! `mc_protocol::packets::play_explode`（Pumpkin + wiki 26.3 + data/777 三方）。
+//! 本模块给后台 `POST /api/effects/explode` 提供组包 + 全服扇出入口（与天气
+//! `broadcast_all` 同口径，视距外也收到——爆炸是全域事件）；P120 起苦力怕
+//! 引爆（敌对 AI）复用同一 `broadcast_explode` 工厂作生产爆炸源。
+//! 包体布局见 `mc_protocol::packets::play_explode`
+//!（Pumpkin + wiki 26.3 + data/777 三方）。
 //!
 //! 残留：破坏方块列表 / 粒子池 / 逐玩家 knockback 不做（最小实现恒 0/None/空池）。
 

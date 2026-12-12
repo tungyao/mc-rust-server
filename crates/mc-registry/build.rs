@@ -84,6 +84,8 @@ fn main() {
     let item_max_damage = read_full_items(&full_items_path, &items);
     // P105：挖掘速度门槛的硬度来源（每个方块所有 blockstate 共用一个 hardness）。
     let block_hardness = read_block_hardness(&full_blocks_path);
+    // P120：LOS 遮挡判定来源（每个 blockstate 自己的 opacity，状态间可不同）。
+    let block_opacity = read_block_opacity(&full_blocks_path);
     let entities = read_id_map(&entities_path, "entities");
     let packets = read_packets(&packets_path);
 
@@ -98,6 +100,7 @@ fn main() {
     validate_expected_ids(&blocks, &items, &packets);
     validate_block_states(&block_states, &blocks);
     validate_p105_data(&item_max_damage, &block_hardness);
+    validate_p120_opacity(&block_opacity);
 
     let dest = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"))
         .join("generated.rs");
@@ -109,6 +112,7 @@ fn main() {
             &items,
             &item_max_damage,
             &block_hardness,
+            &block_opacity,
             &entities,
             &packets,
         ),
@@ -337,6 +341,49 @@ fn read_block_hardness(path: &Path) -> Vec<(u32, u16, f32)> {
     out
 }
 
+/// P120：`full/blocks.json` 每 blockstate 的 `opacity` → 合并连续同 opacity
+/// 区间 `(first_state_id, state_count, opacity)`。opacity 是 per-state 字段
+/// （同方块不同状态可不同，如 piston 扩展态），故不能按块共用一个值；
+/// 全表 state id 连续 0..=max，区间按 first 升序供二分查找。LOS 口径取
+/// `opacity == 15` 为完全不透明（见 mc-world::mob::has_line_of_sight）。
+fn read_block_opacity(path: &Path) -> Vec<(u32, u16, u8)> {
+    let v = read_json(path);
+    let arr = v
+        .get("blocks")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("{}: missing `blocks` array", path.display()));
+    let mut states: Vec<(u32, u8)> = Vec::new();
+    for b in arr {
+        let name = b.get("name").and_then(Value::as_str).unwrap_or("?");
+        let block_states = b
+            .get("states")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("{}: {name} missing `states`", path.display()));
+        for state in block_states {
+            let id = as_u32(state.get("id"), &format!("{}: {name}.states[].id", path.display()));
+            let opacity = state
+                .get("opacity")
+                .and_then(Value::as_u64)
+                .unwrap_or_else(|| panic!("{}: {name} state {id} missing `opacity`", path.display()));
+            let opacity = u8::try_from(opacity).unwrap_or_else(|_| {
+                panic!("{}: {name} state {id} opacity out of u8 range", path.display())
+            });
+            states.push((id, opacity));
+        }
+    }
+    states.sort_by_key(|(id, _)| *id);
+    let mut out: Vec<(u32, u16, u8)> = Vec::new();
+    for (id, opacity) in states {
+        match out.last_mut() {
+            Some((first, count, op)) if *op == opacity && *first + u32::from(*count) == id => {
+                *count += 1;
+            }
+            _ => out.push((id, 1, opacity)),
+        }
+    }
+    out
+}
+
 /// PACKETS 的三元组是 (state, name, id)，其中 state = `"<side>.<state>"`
 /// （如 `clientbound.play`），与 `packet_id(side, state, name)` 对应。
 fn read_packets(path: &Path) -> Vec<(String, String, i32)> {
@@ -486,6 +533,21 @@ fn validate_p105_data(max_damage: &[(u32, i32)], hardness: &[(u32, u16, f32)]) {
     assert!(max_damage.len() >= 80, "full items.json max_damage table too small");
 }
 
+/// P120 防漂移：抽样锁定已知 opacity（air 0 / stone 15 / glass 0 / leaves 1）。
+fn validate_p120_opacity(ranges: &[(u32, u16, u8)]) {
+    let at = |id: u32| {
+        ranges
+            .iter()
+            .find(|(first, count, _)| id >= *first && id < first.saturating_add(u32::from(*count)))
+            .map(|(_, _, op)| *op)
+    };
+    assert_eq!(at(0), Some(0), "air opacity drift");
+    assert_eq!(at(1), Some(15), "stone opacity drift");
+    assert_eq!(at(661), Some(0), "glass opacity drift");
+    assert_eq!(at(294), Some(1), "oak_leaves opacity drift");
+    assert!(!ranges.is_empty(), "block opacity table must not be empty");
+}
+
 // ---------------- 代码生成 ----------------
 
 /// 输出合法的 Rust 字符串字面量（名称只含 ASCII 标识符，但仍做完整转义）。
@@ -522,6 +584,7 @@ fn render(
     items: &[(u32, String)],
     item_max_damage: &[(u32, i32)],
     block_hardness: &[(u32, u16, f32)],
+    block_opacity: &[(u32, u16, u8)],
     entities: &[(u32, String)],
     packets: &[(String, String, i32)],
 ) -> String {
@@ -547,6 +610,12 @@ fn render(
     out.push_str("pub static BLOCK_HARDNESS: &[(u32, u16, f32)] = &[\n");
     for (first, count, hardness) in block_hardness {
         out.push_str(&format!("    ({first}, {count}, {hardness:?}),\n"));
+    }
+    out.push_str("];\n\n");
+    out.push_str("// P120: (first_state_id, state_count, opacity) from data/777/full/blocks.json.\n");
+    out.push_str("pub static BLOCK_OPACITY: &[(u32, u16, u8)] = &[\n");
+    for (first, count, opacity) in block_opacity {
+        out.push_str(&format!("    ({first}, {count}, {opacity}),\n"));
     }
     out.push_str("];\n\n");
     render_table(&mut out, "pub static ENTITIES: &[(u32, &str)]", entities);

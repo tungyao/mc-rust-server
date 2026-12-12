@@ -97,8 +97,10 @@ pub struct NetConfig {
     /// 进服/重生 SoundEffect 一次；后台手动触发）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。
     pub sound_particles: bool,
-    /// P110 爆炸（0x24 Explode）开关；库默认 false（无生产爆炸源，
-    /// 后台 `/api/effects/explode` 走 hub 直发），生产入口显式打开。
+    /// P110 爆炸（0x24 Explode）开关；库默认 false（后台
+    /// `/api/effects/explode` 走 hub 直发），生产入口显式打开。
+    /// P120：苦力怕引爆广播不查此开关，由敌对战斗开关
+    /// （`with_hostile_combat`）门控。
     pub explode: bool,
     /// P89 可见玩家装备同步（换主手/穿脱盔甲视距扇出 + Join 新老人互补）开关；
     /// 默认 false 保持既有 e2e 包流，生产入口显式打开。

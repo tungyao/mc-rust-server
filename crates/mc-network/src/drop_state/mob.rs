@@ -21,6 +21,10 @@ pub struct MobSyncedState {
     pub on_ground: bool,
     pub hp: f32,
     pub custom_name: Option<String>,
+    /// P120：苦力怕引信闪烁相位（每 3 tick 一相）；非苦力怕/未点火恒 false。
+    /// 进 `same_data`：相位翻转即补发 SetEntityData 0x65（flags bit0），
+    /// 连接侧只做差集发包、不推进引信（推进只在唯一 ticker）。
+    pub fuse_flash: bool,
 }
 
 impl MobSyncedState {
@@ -32,6 +36,7 @@ impl MobSyncedState {
             on_ground: mob.on_ground,
             hp: mob.hp,
             custom_name: mob.custom_name.clone(),
+            fuse_flash: mob.fuse_flash_on(),
         }
     }
 
@@ -44,7 +49,9 @@ impl MobSyncedState {
     }
 
     pub fn same_data(&self, other: &Self) -> bool {
-        self.hp == other.hp && self.custom_name == other.custom_name
+        self.hp == other.hp
+            && self.custom_name == other.custom_name
+            && self.fuse_flash == other.fuse_flash
     }
 }
 
@@ -61,7 +68,8 @@ impl DropState {
     /// P109：由 `serve()` 从 `NetConfig.with_hostile_combat` 一次性注入（连接侧
     /// 开关走 `PlayOptions`）。库默认关，关时 ticker 不追击、连接侧不改包流。
     pub fn set_hostile_combat_enabled(&self, enabled: bool) {
-        self.hostile_combat_enabled.store(enabled, Ordering::Relaxed);
+        self.hostile_combat_enabled
+            .store(enabled, Ordering::Relaxed);
     }
 
     pub fn hostile_combat_enabled(&self) -> bool {
@@ -72,7 +80,10 @@ impl DropState {
     /// 出手可以结算并占用冷却；`false` 表示冷却未走完（安全忽略，不断线）。
     pub(crate) fn try_player_attack(&self, conn_id: u64, cooldown_ticks: u64) -> bool {
         let now = self.tick_count.load(Ordering::Relaxed);
-        let mut map = self.player_attack_tick.lock().unwrap_or_else(|p| p.into_inner());
+        let mut map = self
+            .player_attack_tick
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         match map.get(&conn_id) {
             Some(last) if now.saturating_sub(*last) < cooldown_ticks => false,
             _ => {
