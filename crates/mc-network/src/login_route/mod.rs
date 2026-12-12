@@ -6,6 +6,7 @@
 use tokio::io::{AsyncRead, AsyncWrite};
 pub mod anvil; // P127：铁砧窗口 10（menu=8，合并 + 材料修理，带组件）
 pub mod block_edit;
+pub mod bow; // P128：玩家持普通弓拉弓/松开发射（UseItem 登记 + RELEASE 结算）
 pub mod chest;
 pub mod command_exec;
 pub mod creative_slot; // P104：0x39 → 9 格创造栏 + S2C 单槽同步
@@ -929,16 +930,45 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 match packets::PlayerAction::decode_body(&payload) {
                     Ok((act, _)) => {
-                        // P117：松开右键 RELEASE_USE_ITEM(6)=蓄饮取消（不消耗、零发包；
-                        // vanilla 对释放本身不回 Ack）。开关关时不拦截，走既有挖掘判定
-                        // （status>=4 忽略）逐字节不变。
-                        if opts.drink_hold
-                            && act.status == packets::PLAYER_ACTION_RELEASE_USE_ITEM
-                        {
+                        // P117+P128：松开右键 RELEASE_USE_ITEM(6)。P128 玩家弓：
+                        // 有拉弓进行态时先结算发射（方向取现行 last_look、不回 Ack，
+                        // vanilla 释放本身不回 Ack）；P117 蓄饮随后照常取消不消耗、
+                        // 零发包。两开关独立：drink_hold 关时若无拉弓进行态不拦截，
+                        // 走既有挖掘判定（status>=4 忽略）逐字节不变。
+                        if act.status == packets::PLAYER_ACTION_RELEASE_USE_ITEM {
+                            // 与原口径一致：drink_hold 开时恒拦截（含 drops=None），
+                            // 不落入挖掘判定。
+                            let mut handled = opts.drink_hold;
                             if let Some(ds) = &opts.drops {
-                                ds.cancel_pending_drink(opts.conn_id);
+                                if ds.pending_bow(opts.conn_id).is_some() {
+                                    match bow::release_bow_shot(
+                                        stream, opts, ds, last_pos, last_look,
+                                    )
+                                    .await
+                                    {
+                                        Ok(outcome) => {
+                                            debug!(
+                                                "play uuid={} bow release settled: {outcome:?}",
+                                                profile.uuid
+                                            );
+                                        }
+                                        Err(e) => {
+                                            debug!(
+                                                "play uuid={} bow release sync failed ({e}), closing",
+                                                profile.uuid
+                                            );
+                                            break;
+                                        }
+                                    }
+                                    handled = true;
+                                }
+                                if opts.drink_hold {
+                                    ds.cancel_pending_drink(opts.conn_id);
+                                }
                             }
-                            continue;
+                            if handled {
+                                continue;
+                            }
                         }
                         // P47：创造模式即时破坏——客户端 START 视为已完成（原版口径），
                         // 且不带掉落；生存仍只在 STOP(3) 落子。
@@ -2188,17 +2218,26 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             } else {
                                 false
                             };
+                            // P128：手持普通弓右键 = 开始拉弓（只登记蓄力起点，
+                            // 松开 RELEASE 时结算发射）。与蓄饮/药水开关独立：
+                            // 不读 drink_hold/potion_effects，开关全关时照常工作；
+                            // 命中后不再走蓄饮/饮用/进食（弓非其物品，天然不命中）。
+                            let bow_drawn = if !splashed && !lingered {
+                                bow::begin_bow_draw(opts, ds, act.hand)
+                            } else {
+                                false
+                            };
                             // P117：蓄饮开关开时命中可饮药水只登记 pending（不结算），
                             // 由唯一 ticker 满 32 ticks 到期结算；开关关时 holding 恒
                             // false，既有即时路径逐字节不变。喷溅瓶已在上分支投掷，不蓄饮。
-                            let holding = if !splashed && !lingered && opts.potion_effects && opts.drink_hold {
+                            let holding = if !splashed && !lingered && !bow_drawn && opts.potion_effects && opts.drink_hold {
                                 potion_drink::begin_drink_hold(
                                     opts, ds, act.hand, last_pos, (act.yaw, act.pitch),
                                 )
                             } else {
                                 false
                             };
-                            let drank = if !splashed && !lingered && !holding && opts.potion_effects {
+                            let drank = if !splashed && !lingered && !bow_drawn && !holding && opts.potion_effects {
                                 match potion_drink::drink_held(
                                     stream, opts, ds, act.hand, mutable, last_pos, (act.yaw, act.pitch),
                                 )
@@ -2213,7 +2252,7 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                             } else {
                                 false
                             };
-                            if !splashed && !lingered && !holding && !drank {
+                            if !splashed && !lingered && !bow_drawn && !holding && !drank {
                                 if let Err(e) = survival_sync::eat_held(stream, opts, ds).await {
                                     debug!("play uuid={} eat sync failed ({e}), closing", profile.uuid);
                                     break;
@@ -2264,6 +2303,13 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                 {
                                     ds.cancel_pending_drink(opts.conn_id);
                                 }
+                            }
+                            // P128：切主手槽（选中变化）取消主手拉弓（不消耗箭；
+                            // 与蓄饮开关独立，此钩子不查 drink_hold）。同槽重发不取消。
+                            if prev_held != now_held
+                                && ds.pending_bow(opts.conn_id).is_some_and(|p| p.hand == 0)
+                            {
+                                ds.cancel_pending_bow(opts.conn_id);
                             }
                             debug!("play uuid={} held slot={slot}", profile.uuid);
                             if opts.equipment {
@@ -2335,8 +2381,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
             }
             Ok((id, payload)) if id == packets::PLAY_SET_CREATIVE_SLOT_C2S_ID => {
                 // P117：创造槽写入是背包操作冲突，取消蓄饮（开关关时零变化）。
-                if opts.drink_hold {
-                    if let Some(ds) = &opts.drops {
+                // P128：同冲突取消拉弓（不消耗箭，与蓄饮开关独立）。
+                if let Some(ds) = &opts.drops {
+                    ds.cancel_pending_bow(opts.conn_id);
+                    if opts.drink_hold {
                         ds.cancel_pending_drink(opts.conn_id);
                     }
                 }
@@ -2410,8 +2458,10 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                     Ok((click, _)) => {
                         // P117：窗口操作冲突取消蓄饮（任何容器点击先摘 pending，
                         // 物品不消耗；开关关时零变化）。
-                        if opts.drink_hold {
-                            if let Some(ds) = &opts.drops {
+                        // P128：同冲突取消拉弓（不消耗箭，与蓄饮开关独立）。
+                        if let Some(ds) = &opts.drops {
+                            ds.cancel_pending_bow(opts.conn_id);
+                            if opts.drink_hold {
                                 ds.cancel_pending_drink(opts.conn_id);
                             }
                         }

@@ -10,9 +10,11 @@
 //! 箭没有元数据字段需求，故不发 SetEntityData（生物的拉弓姿态通道同理未用，
 //! 理由见 `mc_world::mob` 开火处注释）。
 //!
-//! 推进只在全服唯一 ticker（`DropState::tick_hostile_combat` 内的箭 tick），
-//! 本模块绝不推进箭时间（P18.1 R1），只读快照做差集发包。敌对战斗开关关时
-//! 池必空且本入口直接返回，旧包流逐字节不变。
+//! 推进只在全服唯一 ticker（敌对路径为 `DropState::tick_hostile_combat`
+//! 内的箭 tick；P128 非敌对时为同 ticker 的玩家箭步），
+//! 本模块绝不推进箭时间（P18.1 R1），只读快照做差集发包。敌对战斗开关关
+//! 且池空、known 空时本入口直接返回，旧包流逐字节不变（P128 玩家箭使
+//! 「关时池必空」不再恒成立，故门控改为池/known 皆空才短路）。
 //!
 //! 同步成本估算（报告口径）：每支存续箭 × 每名视距内玩家 × 每 tick 一包
 //! 0x23：包体 ≈ VarInt(id 2~3B) + path(1B) + 3×f64(24B) + 2×f32(8B) +
@@ -98,17 +100,20 @@ async fn send_arrow_remove<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// 连接侧箭同步 tick（每 50ms，由 `tick_drops` 与生物同步同一节拍调用；
-/// 绝不推进物理，只做视距差集发包）。开关关（连接侧无敌对战斗）零包。
+/// 绝不推进物理，只做视距差集发包）。敌对战斗关且池空、known 空时零包
+/// 返回（旧口径）；P128 玩家箭存续/刚回收（known 未清）期间照常差集，
+/// 不依赖敌对开关。
 pub(crate) async fn tick_arrows<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
     drops: &DropState,
     view: &ChunkView,
 ) -> io::Result<()> {
-    if !opts.with_hostile_combat || !drops.hostile_combat_enabled() {
+    let snapshots = drops.arrow_snapshots();
+    let combat_on = opts.with_hostile_combat && drops.hostile_combat_enabled();
+    if !combat_on && snapshots.is_empty() && drops.arrow_known_ids(opts.conn_id).is_empty() {
         return Ok(());
     }
-    let snapshots = drops.arrow_snapshots();
     let center = view.center();
     let radius = view.radius();
     let in_view: HashSet<i32> = snapshots

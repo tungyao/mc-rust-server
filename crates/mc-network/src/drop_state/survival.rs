@@ -203,6 +203,8 @@ impl DropState {
         // P117：重生取消蓄饮（尸体等待期间 pending 已在 ticker 死亡检查摘除，
         // 此处双保险：背包被清空重建，绝不能带旧 pending 结算到新背包）。
         self.cancel_pending_drink(conn_id);
+        // P128：重生同样取消拉弓（尸体等待期间不得带旧 pending 发射到新背包）。
+        self.cancel_pending_bow(conn_id);
         // P114：死亡清效果同步落空快照（防断线/停服刷盘前崩溃后重登复活旧效果）。
         self.persist_mob_effects(conn_id, None);
         // P53 A2：复活回满状态时疲劳度也归零（与背包存档同步）。

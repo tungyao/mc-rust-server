@@ -8,8 +8,8 @@ use super::creative::CreativeSlotState;
 use super::sessions::{
     AnvilSession, BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, CropEntry,
     DragState,
-    EnchantSession, EnderChestSession, EnderChestWatch, FurnaceSession, PendingDrink, PlantEntry,
-    SmithSession, StoneSession,
+    EnchantSession, EnderChestSession, EnderChestWatch, FurnaceSession, PendingBow, PendingDrink,
+    PlantEntry, SmithSession, StoneSession,
 };
 use crate::broadcast::BroadcastHub;
 use crate::chunk_cache::ChunkCache;
@@ -195,6 +195,10 @@ pub struct DropState {
     /// P117 蓄饮进行态：conn_id → PendingDrink（纯内存会话，断线即清；
     /// 到期结算只由唯一 ticker 推进，连接侧只登记/取消，绝不倒计时）。
     pub(super) pending_drinks: Mutex<HashMap<u64, PendingDrink>>,
+    /// P128 玩家拉弓进行态：conn_id → PendingBow（纯内存会话，断线即清；
+    /// 与蓄饮分表、不受 `drink_hold` 开关影响；蓄力计时只读唯一全局 ticker
+    /// 的 `tick_count`，连接侧只登记/摘除，绝不倒计时或自排时器）。
+    pub(super) pending_bows: Mutex<HashMap<u64, PendingBow>>,
     /// P112：红石时序推进开关（库默认关，`serve` 按 NetConfig.redstone 注入；
     /// 关时唯一 ticker 不推进中继器/脉冲、不在 tick 同步容器信号，旧行为不变）。
     pub(super) redstone_enabled: AtomicBool,
@@ -322,6 +326,7 @@ impl DropState {
             potion_effects_enabled: AtomicBool::new(false),
             drink_hold_enabled: AtomicBool::new(false),
             pending_drinks: Mutex::new(HashMap::new()),
+            pending_bows: Mutex::new(HashMap::new()),
             redstone_enabled: AtomicBool::new(false),
             mob_effect_mem: Mutex::new(HashMap::new()),
             trading_enabled: AtomicBool::new(false),

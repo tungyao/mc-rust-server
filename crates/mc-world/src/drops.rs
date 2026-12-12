@@ -367,6 +367,10 @@ pub const ITEM_LINGERING_POTION: i32 =
 /// P114：喝药返还的玻璃瓶（`data/777/items.json` 生成表查得，编译期常量）。
 pub const ITEM_GLASS_BOTTLE: i32 =
     crate::registry_id(mc_registry::ITEMS, "minecraft:glass_bottle") as i32;
+/// P128：普通弓与箭物品（`data/777/items.json` 生成表查得，编译期常量；
+/// 十字弓 `minecraft:crossbow` 本轮不做，不在此列）。
+pub const ITEM_BOW: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:bow") as i32;
+pub const ITEM_ARROW: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:arrow") as i32;
 pub const ITEM_BLAZE_POWDER: i32 =
     crate::registry_id(mc_registry::ITEMS, "minecraft:blaze_powder") as i32;
 /// P27 苹果：`data/777/items.json` 的 `apple.id=1007`（仅树叶 decay 小概率掉落；
