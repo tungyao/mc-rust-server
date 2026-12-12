@@ -71,6 +71,58 @@ impl DropState {
         arrows.get(id).cloned()
     }
 
+    /// 一次玩家开火落子（P128，只由连接侧松开结算在验核通过后调用）：
+    /// 分配全局 entity_id（与物品/生物共用分配器，永不冲突）并以本箭伤害
+    /// 写入箭池。落子只入池、不推进物理——箭的位移/命中只由全服唯一
+    /// ticker 的 `tick_arrows` 推进（敌对路径在 `tick_hostile_combat` 内，
+    /// 非敌对时由 `tick_player_arrows` 同拍补推进，见 tick.rs）。箭不落盘，
+    /// 与骷髅箭同口径。返回落子快照（校验失败则 None：箭已在结算入口
+    /// 扣过的不在这里复核，见 `login_route::bow` 的顺序说明）。
+    pub(crate) fn spawn_player_arrow(&self, shot: &mc_world::PlayerBowShot) -> Option<ArrowEntity> {
+        let id = self.alloc_id();
+        let mut arrows = self.arrows.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(e) = arrows.spawn_with_damage(
+            id,
+            shot.origin,
+            shot.velocity,
+            Some(ProjectileOwner::Player(shot.owner_conn)),
+            shot.damage,
+        ) {
+            debug!("player arrow spawn failed id={id} ({e})");
+            return None;
+        }
+        arrows.get(id).cloned()
+    }
+
+    /// 非敌对战斗路径下（P128）的玩家箭推进：与 `tick_hostile_combat` 内的
+    /// 箭步同口径（玩家快照同为 hub 在线且未死亡过滤；生物目标同为
+    /// `tick_arrows` 内快照），只是不含骷髅开火/近战步。池空时零成本短路
+    /// （`tick_arrows` 内部门控），旧包流不变。只由唯一 ticker 调用。
+    pub(super) fn tick_player_arrows(
+        &self,
+        world: &MutableWorld,
+        hub: Option<&BroadcastHub>,
+    ) -> usize {
+        if self
+            .arrows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty()
+        {
+            return 0;
+        }
+        let players: Vec<(u64, (f64, f64, f64))> = match hub {
+            Some(h) => h
+                .snapshot()
+                .into_iter()
+                .filter(|e| self.survival_state(e.conn_id).is_some_and(|s| !s.is_dead()))
+                .map(|e| (e.conn_id, e.pos))
+                .collect(),
+            None => Vec::new(),
+        };
+        self.tick_arrows(world, &players, hub)
+    }
+
     /// 唯一 ticker 内的箭推进 + 命中结算（在骷髅开火落子之后、同一拍调用，
     /// 故新箭当拍即飞一格）。`players` 为 (conn_id, 脚点) 且死亡已过滤；
     /// 生物目标用 tick 当刻快照（同拍已死亡者不在内，不会鞭尸）。
@@ -121,7 +173,8 @@ impl DropState {
     fn apply_arrow_hit_player(&self, hit: &ArrowPlayerHit, hub: Option<&BroadcastHub>) {
         let (cause, mob_id) = match hit.owner {
             Some(ProjectileOwner::Mob(id)) => (Some(id), id),
-            // 玩家射箭本轮未接线，此分支只对未知将来箭成立（cause=本地玩家实体1）。
+            // P128 玩家箭：cause 沿 P125 预留写法恒本地玩家实体 1（与其它
+            // 玩家视角无全局玩家实体 id 的现行广播口径一致，不另立新口径）。
             Some(ProjectileOwner::Player(_)) => {
                 (Some(super::PLAYER_ENTITY_ID), super::PLAYER_ENTITY_ID)
             }

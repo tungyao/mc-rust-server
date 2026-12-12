@@ -239,6 +239,24 @@ pub struct PendingDrink {
     pub look: (f32, f32),
 }
 
+/// P128 玩家拉弓进行态（per-conn，与 [`PendingDrink`] 分表登记，互不干扰）：
+/// 右键持普通弓（`minecraft:bow`）开始蓄力后登记；松开右键
+/// （PlayerAction RELEASE_USE_ITEM(6)）时按全局 ticker 的 `tick_count` 差
+/// 解算拉力并发射（见 `login_route::bow`）；切槽/断线/重生/开窗在发射前摘除
+/// 即取消（不消耗箭）。蓄力只读全局 tick 快照，连接侧不倒计时。
+/// 与蓄饮开关无关：弓不是消耗品状态机，`drink_hold` 关时本表照常工作。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PendingBow {
+    /// 背包槽下标（protocol 槽位口径：主手选中的 36..=44 或副手 45）。
+    pub slot_idx: usize,
+    /// Use Item 的 hand（0=主手、1=副手）。
+    pub hand: i32,
+    /// 开始时的手持物品 id（普通弓；松开须复核仍是同一物品才发射）。
+    pub item_id: i32,
+    /// 开始时的全局 tick（`DropState::tick_count` 快照，只读不推进）。
+    pub start_tick: u64,
+}
+
 /// P37 新植物条目：五种生长模型共用一个跟踪 map。
 /// `stage` 在 age 模型里是 age，在竖向模型里是已长高度（0=基部），
 /// 在树模型里恒 0（单次到期），在侧面模型里是 age。

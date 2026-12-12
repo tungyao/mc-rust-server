@@ -247,6 +247,11 @@ impl DropState {
         // P102 生物：与物品/经验球同一全服唯一 50ms ticker、同一节拍推进；
         // 先 drain 后台队列（生成落点在此算），再游走/重力/落点。锁序恒为
         // items → orbs → mobs（各段不嵌套持锁），连接侧绝不 tick。
+        // P128：敌对路径未跑（生物关或敌对关）时，玩家箭仍须由本唯一 ticker
+        // 推进（池内此时只可能为玩家箭——骷髅开火只在敌对路径内落子；
+        // 池空零成本短路，旧包流不变）。敌对路径跑过时其内已含箭步，不重复。
+        let hostile_ran = (self.mobs_enabled() || self.vehicles_enabled())
+            && self.hostile_combat_enabled();
         if self.mobs_enabled() || self.vehicles_enabled() {
             self.drain_mob_commands(world);
             let rest_for = |x: f64, y: f64, z: f64| {
@@ -270,6 +275,10 @@ impl DropState {
                 mobs.tick_with_support(rest_for);
                 drop(mobs);
             }
+        }
+        if !hostile_ran {
+            let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            self.tick_player_arrows(world, hub.as_deref());
         }
         // P53 A2：疲劳度只在本 ticker 内推进（疾跑/跳跃/游泳标记由连接侧写入）。
         if self.hunger_detail_enabled.load(Ordering::Relaxed) {

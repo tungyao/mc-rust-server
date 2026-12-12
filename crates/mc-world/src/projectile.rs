@@ -1,7 +1,8 @@
 //! projectile: P125 投射物一期纯逻辑（只做箭，服务端权威，无 IO，只兼容 26.3/777）。
 //!
-//! 阶段边界：本轮只有箭（骷髅射出），玩家手持弓不做（后续接线点见模块尾），
-//! 箭拾取回收不做（命中/落地即回收）。池范式与生物/物品同源：
+//! 阶段边界（P128 更新）：箭由骷髅（P125）与玩家持弓（P128，见
+//! `player_bow_shot`）共用本池；箭拾取回收不做（命中/落地即回收）。池范式与
+//! 生物/物品同源：
 //! - `entity_id` 由调用方（网络层共享分配器）分配，本模块只断言唯一、不分配；
 //! - 物理只由全服唯一 50ms ticker 推进（网络层 `tick_hostile_combat` 内），
 //!   连接侧绝不 tick；
@@ -11,10 +12,12 @@
 //! - **不落盘**：箭只是短命飞行实体，重启即消失（与掉落物不同，这是本轮口径，
 //!   与区域效果云同类），网络层从不写箭记录。
 //!
-//! 后续玩家射箭接线点（本轮不做）：连接侧 UseItem（手持弓拉弓/松开）解析出
-//! 发射方向后，只需在唯一 ticker 内以 `ProjectileOwner::Player(conn_id)` 调
-//! 本池 `spawn` 并复用同一 tick/命中结算（受伤路径已对玩家 owner 预留 cause
-//! 口径），不得在连接侧直接推进物理。
+//! 玩家射箭接线（P128 已接）：连接侧 UseItem（手持弓拉弓）登记 pending、
+//! PlayerAction RELEASE_USE_ITEM(6) 松开时用 `player_bow_shot` 解出发射
+//! （蓄力 tick 只取全局 ticker 的 `tick_count` 差）后以
+//! `ProjectileOwner::Player(conn_id)` 调本池 `spawn_with_damage` 落子，
+//! 物理仍只由唯一 ticker 的 tick 推进（连接侧只入池、不推进物理），命中
+//! 结算同池共用（受伤路径对玩家 owner 的 cause 口径即 P125 预留写法）。
 //!
 //! 物理口径（全部具名常量，**简化口径待校准**，非 vanilla 精确值）：
 //! - 速度以方块/秒存储；每 tick（50ms）位移 = 速度 × `PROJECTILE_TICK_SECONDS`；
@@ -82,13 +85,94 @@ pub const SKELETON_SCATTER_YAW_DEG: f64 = 1.5;
 /// 散布 pitch 上限（度，简化口径）：确定性 hash 派生 ±该值均匀偏移。
 pub const SKELETON_SCATTER_PITCH_DEG: f64 = 1.0;
 
-/// 投射物归属（owner）：一期只有骷髅（Mob）实际发射；Player 变体是给后续
-/// 玩家射箭留门（豁免/cause 口径已按玩家预留，本轮不发射）。
+/// P128 玩家满弓蓄力 tick 数（50ms/拍 → 20 拍 = 1.0s）：vanilla 口径为拉弓
+/// 进度以 20 ticks/秒归一（wiki Ranged attack「Bow charge time: 0.9s full /
+/// 1s critical」；满弓曲线在 20 tick 处饱和至 1.0）。**简化等级 L1**：只取
+/// 饱和点，不建模 18 tick（0.9s）与 20 tick 间的临界暴击区间。
+pub const PLAYER_BOW_FULL_CHARGE_TICKS: u64 = 20;
+/// P128 玩家拉弓最小发射拉力（vanilla `BowItem.onStoppedUsing` 的
+/// `f < 0.1F` 不射门槛同值，wiki 同表「0.1s no charge」档）：拉力低于此值
+/// 松开不射、不消耗。对应蓄力约 3 ticks（见 `player_bow_pull`）。
+pub const PLAYER_BOW_MIN_PULL: f64 = 0.1;
+/// P128 玩家满弓伤害（HP）：复用 P125 的 [`ARROW_DAMAGE`] 作满拉力锚点，
+/// 实际伤害 = 该值 × 拉力曲线（见 `player_bow_shot`）。**简化等级 L1**：
+/// vanilla 满弓伤害另有箭速/暴击随机项（wiki 表未附魔满弓约 6 HP、临界
+/// 6–11 HP)，本轮不复刻，按拉力线性缩放复用既有锚点，待真机校准。
+pub const PLAYER_BOW_FULL_DAMAGE: f32 = ARROW_DAMAGE;
+
+/// P128 玩家拉弓拉力曲线（纯函数）：`t = min(charge,20)/20`，
+/// `pull = (t² + 2t) / 3`（vanilla `BowItem.getPullProgress` 同形曲线；
+/// 20 tick 处饱和为 1.0，10 tick 处 = 5/12 ≈ 0.4167）。蓄力 tick 由连接侧
+/// 以唯一全局 ticker 的 `tick_count` 差传入，本函数不读墙钟。
+pub fn player_bow_pull(charge_ticks: u64) -> f64 {
+    let t = (charge_ticks.min(PLAYER_BOW_FULL_CHARGE_TICKS) as f64)
+        / (PLAYER_BOW_FULL_CHARGE_TICKS as f64);
+    (t * t + 2.0 * t) / 3.0
+}
+
+/// 一次玩家开火意图（`player_bow_shot` 纯逻辑产物；网络层分配 id 落子）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerBowShot {
+    /// 玩家 conn_id（owner 键）。
+    pub owner_conn: u64,
+    /// 本次拉力（0.1..=1.0；低于下限返回 None 不构造本结构）。
+    pub pull: f64,
+    /// 出生点：owner 眼位沿发射方向前移 [`ARROW_SPAWN_OFFSET_BLOCKS`]。
+    pub origin: (f64, f64, f64),
+    /// 初速（方块/秒）：拉力 × [`ARROW_SPEED_BLOCKS_PER_SECOND`] 沿方向。
+    pub velocity: (f64, f64, f64),
+    /// 本箭伤害（HP）：拉力 × [`PLAYER_BOW_FULL_DAMAGE`]。
+    pub damage: f32,
+}
+
+/// 玩家一箭的发射解（纯函数）：从眼位沿方向、按蓄力 tick 出速度/伤害。
+///
+/// 公式口径（简化等级 L1，见各常量注）：方向由调用方传入并在本函数归一
+/// （非有限/零向量返回 None）；拉力低于 [`PLAYER_BOW_MIN_PULL`] 不射；
+/// 初速 = 拉力 × P125 的 `ARROW_SPEED_BLOCKS_PER_SECOND`（满弓即骷髅箭速，
+/// 不新增物理常量；vanilla 满弓箭速 3 格/tick 的精确值本轮不取，沿用本仓
+/// 已校准量级），伤害 = 拉力 × [`PLAYER_BOW_FULL_DAMAGE`]。无散布（玩家
+/// 瞄准即所指，与骷髅散布口径分开）。
+pub fn player_bow_shot(
+    owner_conn: u64,
+    eye: (f64, f64, f64),
+    dir: (f64, f64, f64),
+    charge_ticks: u64,
+) -> Option<PlayerBowShot> {
+    for v in [eye.0, eye.1, eye.2, dir.0, dir.1, dir.2] {
+        if !v.is_finite() {
+            return None;
+        }
+    }
+    let pull = player_bow_pull(charge_ticks);
+    if pull < PLAYER_BOW_MIN_PULL {
+        return None;
+    }
+    let len = (dir.0 * dir.0 + dir.1 * dir.1 + dir.2 * dir.2).sqrt();
+    if !(len > 1e-12) {
+        return None;
+    }
+    let unit = (dir.0 / len, dir.1 / len, dir.2 / len);
+    let speed = pull * ARROW_SPEED_BLOCKS_PER_SECOND;
+    Some(PlayerBowShot {
+        owner_conn,
+        pull,
+        origin: (
+            eye.0 + unit.0 * ARROW_SPAWN_OFFSET_BLOCKS,
+            eye.1 + unit.1 * ARROW_SPAWN_OFFSET_BLOCKS,
+            eye.2 + unit.2 * ARROW_SPAWN_OFFSET_BLOCKS,
+        ),
+        velocity: (unit.0 * speed, unit.1 * speed, unit.2 * speed),
+        damage: PLAYER_BOW_FULL_DAMAGE * pull as f32,
+    })
+}
+
+/// 投射物归属（owner）：骷髅（Mob，P125）与玩家持弓（Player，P128）实际发射。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectileOwner {
     /// 生物实体 id（骷髅）。
     Mob(i32),
-    /// 玩家 conn_id（后续玩家射箭用，本轮无发射方）。
+    /// 玩家 conn_id（P128 玩家射箭；豁免/cause 口径沿 P125 预留写法）。
     Player(u64),
 }
 
@@ -106,6 +190,9 @@ pub struct ArrowEntity {
     pub pitch: f32,
     /// 发射者（None = 无主投射物，cause 发包时为空）。
     pub owner: Option<ProjectileOwner>,
+    /// 本箭伤害（HP）：骷髅/旧入口恒 [`ARROW_DAMAGE`]，玩家箭按拉力缩放
+    /// （P128 `spawn_with_damage` 落子）；tick 命中结算用本字段而非常量。
+    pub damage: f32,
     /// 存活 tick 数（TTL 与 owner 豁免都以此为据）。
     pub age_ticks: u64,
     pub chunk: ChunkPos,
@@ -322,7 +409,8 @@ impl ProjectileEntities {
         self.arrows.clone()
     }
 
-    /// 生成一支箭（`id` 必须全局唯一；`vel` 单位方块/秒）。
+    /// 生成一支箭（`id` 必须全局唯一；`vel` 单位方块/秒；伤害恒
+    /// [`ARROW_DAMAGE`]，与 P125 骷髅口径逐字节一致）。
     /// 朝向由速度导出；出生即视为刚刚发射（age=0，owner 豁免保护前数 tick）。
     pub fn spawn(
         &mut self,
@@ -330,6 +418,19 @@ impl ProjectileEntities {
         pos: (f64, f64, f64),
         vel: (f64, f64, f64),
         owner: Option<ProjectileOwner>,
+    ) -> Result<(), &'static str> {
+        self.spawn_with_damage(id, pos, vel, owner, ARROW_DAMAGE)
+    }
+
+    /// 生成一支箭并指定本箭伤害（P128 玩家箭按拉力缩放；伤害须为有限正数）。
+    /// 其余校验/朝向/出生语义与 `spawn` 相同。
+    pub fn spawn_with_damage(
+        &mut self,
+        id: i32,
+        pos: (f64, f64, f64),
+        vel: (f64, f64, f64),
+        owner: Option<ProjectileOwner>,
+        damage: f32,
     ) -> Result<(), &'static str> {
         if self.arrows.iter().any(|a| a.id == id) {
             return Err("duplicate entity id");
@@ -340,8 +441,10 @@ impl ProjectileEntities {
             || !vel.0.is_finite()
             || !vel.1.is_finite()
             || !vel.2.is_finite()
+            || !damage.is_finite()
+            || damage <= 0.0
         {
-            return Err("arrow pos/vel must be finite");
+            return Err("arrow pos/vel/damage must be finite and damage positive");
         }
         let (yaw, pitch) = yaw_pitch_from_velocity(vel, (0.0, 0.0));
         self.arrows.push(ArrowEntity {
@@ -353,6 +456,7 @@ impl ProjectileEntities {
             yaw,
             pitch,
             owner,
+            damage,
             age_ticks: 0,
             chunk: chunk_of_pos(pos.0, pos.2),
             moved: true,
@@ -381,9 +485,18 @@ impl ProjectileEntities {
         let mut i = 0;
         while i < self.arrows.len() {
             // 先取本箭快照推进，结尾再写回/移除（避免借用跨越池修改）。
-            let (id, pos, vel, owner, yaw0, pitch0, age0) = {
+            let (id, pos, vel, owner, yaw0, pitch0, age0, arrow_damage) = {
                 let a = &self.arrows[i];
-                (a.id, a.pos, a.vel, a.owner, a.yaw, a.pitch, a.age_ticks)
+                (
+                    a.id,
+                    a.pos,
+                    a.vel,
+                    a.owner,
+                    a.yaw,
+                    a.pitch,
+                    a.age_ticks,
+                    a.damage,
+                )
             };
             let age = age0 + 1;
             let dt = PROJECTILE_TICK_SECONDS;
@@ -464,7 +577,7 @@ impl ProjectileEntities {
                     owner,
                     target_key: key,
                     target_pos: feet,
-                    damage: ARROW_DAMAGE,
+                    damage: arrow_damage,
                     pos: hit_pos,
                     vel,
                 });
@@ -476,7 +589,7 @@ impl ProjectileEntities {
                     arrow_id: id,
                     owner,
                     mob_id: mid,
-                    damage: ARROW_DAMAGE,
+                    damage: arrow_damage,
                     pos: hit_pos,
                     vel,
                 });
@@ -762,5 +875,127 @@ mod tests {
             .is_err());
         assert_eq!(pool.get(1000).unwrap().entity_type_id, 6);
         assert_eq!(pool.get(1000).unwrap().uuid, items::uuid_for_entity(1000));
+    }
+
+    #[test]
+    fn player_bow_pull_curve_goldens() {
+        // vanilla 形曲线 (t²+2t)/3：0 tick=0、10 tick=5/12、20 tick 饱和 1、
+        // 超满钳制仍 1。低于最小拉力（0.1，约<3 tick）的蓄力不射。
+        assert_eq!(player_bow_pull(0), 0.0);
+        assert!((player_bow_pull(10) - 5.0 / 12.0).abs() < 1e-12);
+        assert!((player_bow_pull(20) - 1.0).abs() < 1e-12);
+        assert!(
+            (player_bow_pull(999) - 1.0).abs() < 1e-12,
+            "over-full clamps"
+        );
+        assert!(player_bow_pull(2) < PLAYER_BOW_MIN_PULL, "2 ticks too weak");
+        assert!(player_bow_pull(3) >= PLAYER_BOW_MIN_PULL, "3 ticks clears");
+        assert_eq!(PLAYER_BOW_FULL_CHARGE_TICKS, 20);
+        assert_eq!(PLAYER_BOW_FULL_DAMAGE, ARROW_DAMAGE);
+    }
+
+    #[test]
+    fn player_bow_full_and_half_shot_goldens() {
+        let eye = (0.5, 66.62, 0.5);
+        // 满弓 20 tick：拉力 1 → 速度 30（P125 箭速锚点）、伤害 4.0，沿 +X。
+        let full = player_bow_shot(42, eye, (1.0, 0.0, 0.0), 20).unwrap();
+        assert!((full.pull - 1.0).abs() < 1e-12);
+        assert!(
+            (full.velocity.0 - 30.0).abs() < 1e-9,
+            "full vx {}",
+            full.velocity.0
+        );
+        assert_eq!(full.velocity.1, 0.0);
+        assert_eq!(full.velocity.2, 0.0);
+        assert!((full.damage - 4.0).abs() < 1e-6, "full dmg {}", full.damage);
+        // 出生点沿方向前移 spawn offset（0.5）。
+        assert!((full.origin.0 - (eye.0 + 0.5)).abs() < 1e-9);
+        assert!((full.origin.1 - eye.1).abs() < 1e-9);
+        // 半弓 10 tick：拉力 5/12 → 速度 12.5、伤害 5/12*4。
+        let half = player_bow_shot(42, eye, (2.0, 0.0, 0.0), 10).unwrap();
+        assert!((half.pull - 5.0 / 12.0).abs() < 1e-12);
+        assert!(
+            (half.velocity.0 - 12.5).abs() < 1e-9,
+            "half vx {}",
+            half.velocity.0
+        );
+        assert!(
+            (half.damage - 4.0 * 5.0 / 12.0).abs() < 1e-6,
+            "half dmg {}",
+            half.damage
+        );
+        assert!(half.velocity.0 < full.velocity.0 && half.damage < full.damage);
+        // 非单位方向归一：模长与单位输入一致。
+        let diag = player_bow_shot(42, eye, (0.0, 3.0, 4.0), 20).unwrap();
+        let sp =
+            (diag.velocity.0.powi(2) + diag.velocity.1.powi(2) + diag.velocity.2.powi(2)).sqrt();
+        assert!((sp - 30.0).abs() < 1e-9, "normalized speed {sp}");
+    }
+
+    #[test]
+    fn player_bow_too_short_or_bad_input_never_shoots() {
+        let eye = (0.5, 66.62, 0.5);
+        assert!(player_bow_shot(42, eye, (1.0, 0.0, 0.0), 0).is_none());
+        assert!(player_bow_shot(42, eye, (1.0, 0.0, 0.0), 2).is_none());
+        assert!(
+            player_bow_shot(42, eye, (0.0, 0.0, 0.0), 20).is_none(),
+            "zero dir"
+        );
+        assert!(
+            player_bow_shot(42, eye, (f64::NAN, 0.0, 0.0), 20).is_none(),
+            "nonfinite dir"
+        );
+        assert!(
+            player_bow_shot(42, (f64::INFINITY, 0.0, 0.0), (1.0, 0.0, 0.0), 20).is_none(),
+            "nonfinite eye"
+        );
+    }
+
+    #[test]
+    fn per_arrow_damage_is_used_in_tick_settlement() {
+        // 玩家半弓箭（伤害 5/12*4）命中生物应按本箭伤害结算，非恒定常量；
+        // 旧 spawn 入口的箭仍恒 ARROW_DAMAGE（骷髅口径不变）。
+        let mut pool = ProjectileEntities::new();
+        let weak = PLAYER_BOW_FULL_DAMAGE * player_bow_pull(10) as f32;
+        pool.spawn_with_damage(
+            2000,
+            (0.5, 65.9, 0.5),
+            (30.0, 0.0, 0.0),
+            Some(ProjectileOwner::Player(42)),
+            weak,
+        )
+        .unwrap();
+        assert_eq!(pool.get(2000).unwrap().damage, weak);
+        assert!(
+            pool.spawn_with_damage(2001, (0.5, 65.9, 0.5), (1.0, 0.0, 0.0), None, 0.0)
+                .is_err(),
+            "zero damage rejected"
+        );
+        assert!(
+            pool.spawn_with_damage(2002, (0.5, 65.9, 0.5), (1.0, 0.0, 0.0), None, f32::NAN)
+                .is_err(),
+            "nonfinite damage rejected"
+        );
+        let mobs = [(3001, (3.5, 65.0, 0.5))];
+        let mut hits = Vec::new();
+        for _ in 0..10 {
+            hits.extend(pool.tick(air, &[], &mobs).mob_hits);
+            if !hits.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(hits.len(), 1);
+        assert!(
+            (hits[0].damage - weak).abs() < 1e-6,
+            "settled dmg {}",
+            hits[0].damage
+        );
+        assert_eq!(hits[0].owner, Some(ProjectileOwner::Player(42)));
+        // 旧入口恒常量（骷髅箭路径）。
+        let mut pool2 = ProjectileEntities::new();
+        pool2
+            .spawn(2003, (0.5, 65.9, 0.5), (30.0, 0.0, 0.0), None)
+            .unwrap();
+        assert_eq!(pool2.get(2003).unwrap().damage, ARROW_DAMAGE);
     }
 }

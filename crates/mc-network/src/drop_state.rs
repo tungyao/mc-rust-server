@@ -20,6 +20,7 @@
 //! 玩法开关见 `gameplay`，会话落盘见 `session_persist`。
 
 mod advancements;
+mod bow_hold; // P128：玩家拉弓 pending 表（登记/摘除/取消；发射结算在 login_route::bow）
 pub mod creative; // P104：创造快捷栏 9 格 per-conn 状态
 mod drink_hold; // P117：蓄饮 pending 表（登记/取消/到期摘取；结算在 potion_drink）
 mod ender_chest; // P126：末影箱 per-player 异空间会话/落盘（与坐标箱分表隔离）
@@ -55,7 +56,7 @@ pub use mob::MobSyncedState;
 pub use projectile::ArrowSyncedState;
 pub use sessions::{
     AnvilSession, BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState,
-    EnchantSession, EnderChestSession, EnderChestWatch, FurnaceSession, PendingDrink,
+    EnchantSession, EnderChestSession, EnderChestWatch, FurnaceSession, PendingBow, PendingDrink,
     SmithSession, StoneSession,
 };
 pub use state::{
