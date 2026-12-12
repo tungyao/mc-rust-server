@@ -927,6 +927,11 @@ pub(crate) async fn tick_drops<S: AsyncRead + AsyncWrite + Unpin>(
     if opts.with_mobs || opts.with_vehicles {
         crate::mob_sync::tick_mobs(stream, opts, drops, view).await?;
     }
+    // P123：区域效果云差集同步同节拍（推进只在唯一 ticker，本处只发包）；
+    // 药水开关关时 tick 内部门控零包。独立 known 集，不干扰物品/生物差集。
+    if opts.potion_effects {
+        crate::lingering_sync::tick_lingering_clouds(stream, opts, drops, view).await?;
+    }
     Ok(())
 }
 

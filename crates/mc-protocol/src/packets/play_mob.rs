@@ -21,6 +21,10 @@
 //!   index 9 Float(3) health（LivingEntity）、index 16 Boolean(8) baby
 //!   （AgeableMob，本阶段四种动物均属 Animal→AgeableMob 链）。
 //!   类型特定变体/声音字段（猪 18/19/20 等）取默认值不发。
+//! - P123 区域效果云 metadata（四源一致才发包，见 `AreaEffectCloudEntityData`）：
+//!   index 8 Float(3) Radius（默认 3.0）、index 9 Boolean(8) Waiting（默认 false）、
+//!   index 10 Particle(16)（26.3 默认 `ENTITY_EFFECT` 色 -1）。本服只发 8/9，
+//!   省略 10 用客户端 `defineSynchedData` 默认粒子（药水色无双源色表，不猜）。
 //!
 //! 本阶段不发 HurtAnimation/DamageEvent（归 p109），攻击只走本文件解析。
 
@@ -130,6 +134,24 @@ pub const META_TYPE_BYTE: i32 = 0;
 pub const META_TYPE_FLOAT: i32 = 3;
 pub const META_TYPE_OPTIONAL_COMPONENT: i32 = 6;
 pub const META_TYPE_BOOLEAN: i32 = 8;
+/// P123：Particle 元数据 type id（26.3 注册序第 16 位；Pumpkin
+/// `meta_data_type.rs` PARTICLE=16 + wiki 类型表 Particle(16) 双源）。
+/// 本服区域效果云不发 index 10（见 `AreaEffectCloudEntityData`），此常量
+/// 只作双源对照与防误用旧版 17 的锚点。
+pub const META_TYPE_PARTICLE: i32 = 16;
+
+/// P123：区域效果云（`minecraft:area_effect_cloud`，实体 type id=3 查
+/// `data/777/entities.json` 生成表 + Pumpkin `entity_type.rs` AREA_EFFECT_CLOUD
+/// id=3 双源）元数据索引（四源一致：Pumpkin `tracked_data::area_effect_cloud`
+/// DATA_RADIUS id8/FLOAT · DATA_WAITING id9/BOOLEAN · DATA_PARTICLE id10/PARTICLE；
+/// wiki Entity Metadata 同表；26.3 反编译 `AreaEffectCloud.defineSynchedData`
+/// 依次定义 RADIUS(3.0F)/WAITING(false)/PARTICLE 且基类 Entity 占 0..=7；
+/// Azalea 生成 `metadata.rs` 8 Radius f32 默认 3.0 / 9 Waiting / 10 Particle）。
+pub const AREA_CLOUD_RADIUS_INDEX: u8 = 8;
+/// Waiting 字段索引（等候期 true 时客户端只显示单点小粒子、服务端不施效）。
+pub const AREA_CLOUD_WAITING_INDEX: u8 = 9;
+/// Particle 字段索引（本服不发，见模块头）。
+pub const AREA_CLOUD_PARTICLE_INDEX: u8 = 10;
 
 fn encode_component(text: &str, out: &mut Vec<u8>) {
     // 纯文本 Text Component：无名 StringTag（与 SystemChat/OpenScreen 同写器）。
@@ -264,6 +286,92 @@ impl MobEntityData {
                 no_gravity,
                 health,
                 baby,
+            },
+            off,
+        ))
+    }
+}
+
+/// P123：区域效果云元数据（S2C `set_entity_data` 0x65）。
+///
+/// 双源对照（26.3 线上线索，索引/类型/默认逐项一致后才发包）：
+/// | index | 类型(type id) | 含义 | 客户端默认 |
+/// |---|---|---|---|
+/// | 8 | Float(3) | 半径 Radius | 3.0 |
+/// | 9 | Boolean(8) | Waiting（等候期单点粒子） | false |
+/// | 10 | Particle(16) | 粒子（`ENTITY_EFFECT`，色随药水） | 色 -1 |
+///
+/// 来源：① Pumpkin master `generated/tracked_data.rs::area_effect_cloud`
+/// （8/FLOAT、9/BOOLEAN、10/PARTICLE）+ `generated/meta_data_type.rs`
+/// （FLOAT=3、BOOLEAN=8、PARTICLE=16）；② wiki Entity Metadata（现行表
+/// 同布局：8 Float 默认 3.0、9 Boolean、10 Particle(16)）；③ 26.3 反编译
+/// `AreaEffectCloud.defineSynchedData`（RADIUS=3.0F、WAITING=false、
+/// PARTICLE=`ENTITY_EFFECT` 色 -1）+ `EntityDataSerializers` 注册序
+/// （FLOAT 第 3 位、BOOLEAN 第 8 位、PARTICLE 第 16 位）；④ Azalea 生成
+/// `metadata.rs`（8 Radius 默认 3.0、9 Waiting、10 Particle）。
+/// 持续时长/药水内容不是同步元数据（26.3 服务端字段 `duration`/
+/// `potionContents` 只在服务端，客户端只看半径/等待/粒子），故无此类索引。
+/// 本服省略 index 10：协议不要求发全字段，省略即客户端默认粒子
+/// （`ENTITY_EFFECT` 白色向）；按 holder 猜药水色无双源色表，不做（残留）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AreaEffectCloudEntityData {
+    pub entity_id: i32,
+    /// index 8 Float：当前半径（格，客户端按 2×Radius 定包围盒/粒子分布）。
+    pub radius: f32,
+    /// index 9 Boolean：等候期标记（true 时客户端只在中心出少量粒子）。
+    pub waiting: bool,
+}
+
+impl AreaEffectCloudEntityData {
+    pub fn encode_body(&self, out: &mut Vec<u8>) {
+        write_varint(self.entity_id, out);
+        // index 8：Float 半径
+        out.push(AREA_CLOUD_RADIUS_INDEX);
+        write_varint(META_TYPE_FLOAT, out);
+        write_f32_be(self.radius, out);
+        // index 9：Boolean 等候期
+        out.push(AREA_CLOUD_WAITING_INDEX);
+        write_varint(META_TYPE_BOOLEAN, out);
+        write_bool(self.waiting, out);
+        out.push(0xFF);
+    }
+
+    pub fn decode_body(buf: &[u8]) -> Result<(Self, usize), ProtocolError> {
+        let mut off = 0;
+        let (entity_id, n) = read_varint(&buf[off..])?;
+        off += n;
+        let mut radius = 3.0f32;
+        let mut waiting = false;
+        loop {
+            if buf.len() <= off {
+                return Err(ProtocolError::UnexpectedEof);
+            }
+            let index = buf[off];
+            off += 1;
+            if index == 0xFF {
+                break;
+            }
+            let (typ, n) = read_varint(&buf[off..])?;
+            off += n;
+            match index {
+                8 if typ == META_TYPE_FLOAT => {
+                    let (v, n) = read_f32_be(&buf[off..])?;
+                    off += n;
+                    radius = v;
+                }
+                9 if typ == META_TYPE_BOOLEAN => {
+                    let (v, n) = read_bool(&buf[off..])?;
+                    off += n;
+                    waiting = v;
+                }
+                _ => return Err(ProtocolError::UnexpectedEof),
+            }
+        }
+        Ok((
+            Self {
+                entity_id,
+                radius,
+                waiting,
             },
             off,
         ))
@@ -428,6 +536,40 @@ mod tests {
             &[7, 0, 0, 0, 2],
             "entity varint + index0 + type0 + flags0 + next index2"
         );
+    }
+
+    #[test]
+    fn area_cloud_data_roundtrip_uses_dual_source_indices_8_and_9() {
+        // 双源：Pumpkin tracked_data/meta_data_type + wiki/26.3 反编译（见结构体注）。
+        assert_eq!(AREA_CLOUD_RADIUS_INDEX, 8);
+        assert_eq!(AREA_CLOUD_WAITING_INDEX, 9);
+        assert_eq!(AREA_CLOUD_PARTICLE_INDEX, 10);
+        assert_eq!(META_TYPE_FLOAT, 3);
+        assert_eq!(META_TYPE_BOOLEAN, 8);
+        assert_eq!(META_TYPE_PARTICLE, 16);
+        // 实体 type id 查生成表（data/777/entities.json area_effect_cloud=3）。
+        assert_eq!(mc_registry::entity_id("minecraft:area_effect_cloud"), Some(3));
+        assert_eq!(mc_registry::entity_id("area_effect_cloud"), Some(3));
+        for data in [
+            AreaEffectCloudEntityData { entity_id: 7001, radius: 3.0, waiting: true },
+            AreaEffectCloudEntityData { entity_id: 7002, radius: 2.495, waiting: false },
+            AreaEffectCloudEntityData { entity_id: 7003, radius: 0.5, waiting: false },
+        ] {
+            let mut body = Vec::new();
+            data.encode_body(&mut body);
+            assert_eq!(*body.last().unwrap(), 0xFF);
+            let (back, used) = AreaEffectCloudEntityData::decode_body(&body).unwrap();
+            assert_eq!(used, body.len());
+            assert_eq!(back, data);
+        }
+        // 索引布局抽查：entity varint 后紧跟 index8/type Float(3)，其后 index9/type Bool(8；
+        // index 10 粒子本服不发（客户端默认 ENTITY_EFFECT，见结构体注）。
+        let mut body = Vec::new();
+        AreaEffectCloudEntityData { entity_id: 7, radius: 3.0, waiting: true }.encode_body(&mut body);
+        assert_eq!(&body[..4], &[7, 8, 3, 0x40], "entity + index8 + type3 + radius 首字节");
+        assert!(body.windows(2).any(|w| w == [9, 8]), "must carry index9/Boolean(8)");
+        assert!(!body.contains(&AREA_CLOUD_PARTICLE_INDEX),
+            "index10 particle must be omitted (client default)");
     }
 
     #[test]

@@ -13,6 +13,7 @@ pub mod explode; // P110：Explode 0x24 最小触发（后台入口）
 pub mod fluid_sync;
 pub mod framing;
 pub mod handshake_route;
+pub mod lingering_sync; // P123：区域效果云连接侧差集同步（池在 drop_state::lingering）
 pub mod login_route;
 pub mod mob_sync; // P102：生物连接侧差集同步 + 攻击结算（池在 mc-world::mob / drop_state::mob）
 pub mod play_events;

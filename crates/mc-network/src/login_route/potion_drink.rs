@@ -46,7 +46,8 @@
 //!   到期复核失败（槽内物品/holder 与登记不一致）。逐条接线见
 //!   `drop_state::drink_hold` 模块头与 mod.rs 对应分支。
 //! - 范围外沿用旧口径：喷溅药水右键即投掷不蓄饮；牛奶/食物走既有吃食
-//!   路径；滞留药水需区域效果云实体（本服无此实体模型），不做。
+//!   路径；滞留药水右键即投掷（P123，与喷溅同投掷函数、`item_id` 分流），
+//!   落地生成区域效果云（见 `drop_state::lingering`），不蓄饮、不饮用。
 //!
 //! 喷溅口径（`throw_splash_held`，P114）：手持 `minecraft:splash_potion`
 //! 右键使用即按既有 Q 扔路径（`spawn_thrown_items_with_components`，朝向
@@ -77,6 +78,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 const ITEM_POTION: i32 = mc_world::drops::ITEM_POTION;
 /// P114：喷溅药水物品 id（投掷路径与普通物品的区分点，编译期查生成表）。
 const ITEM_SPLASH_POTION: i32 = mc_world::drops::ITEM_SPLASH_POTION;
+/// P123：滞留药水物品 id（右键投掷复用喷溅投掷函数，落地分流成云）。
+const ITEM_LINGERING_POTION: i32 = mc_world::drops::ITEM_LINGERING_POTION;
 /// P114：玻璃瓶返还物品 id。
 const ITEM_GLASS_BOTTLE: i32 = mc_world::drops::ITEM_GLASS_BOTTLE;
 
@@ -530,11 +533,12 @@ fn spawn_bottle_drop_hub(
     }
 }
 
-/// P114：手持喷溅药水右键投掷（Use Item 分支）。手持槽由 hand 决定
-/// （0=主手、1=副手 45）；命中 `minecraft:splash_potion` 时权威扣 1 并按
-/// 既有 Q 扔路径朝向抛物线落子，落地后果由唯一 ticker 统一结算（碎裂 +
-/// 半径效果，见 `crate::potion_effects::handle_splash_landings`）。
-/// 非喷溅瓶/空手/开关关返回 `Ok(false)` 零副作用（调用方走饮用/进食路径）。
+/// P114/P123：手持可投掷药水瓶右键投掷（Use Item 分支）。手持槽由 hand 决定
+/// （0=主手、1=副手 45）；命中目标瓶（喷溅/滞留）时权威扣 1 并按既有 Q 扔路径
+/// 朝向抛物线落子，落地后果由唯一 ticker 按 item_id 分流结算（喷溅碎裂见
+/// `handle_splash_landings`；滞留成云见 `handle_lingering_landings`，P123）。
+/// 非目标瓶/空手/开关关返回 `Ok(false)` 零副作用（调用方走饮用/进食路径）。
+/// 两支共用同一函数体（仅 `target_item_id` 不同），喷溅包流逐字节不变。
 pub(crate) async fn throw_splash_held<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     opts: &PlayOptions,
@@ -543,6 +547,32 @@ pub(crate) async fn throw_splash_held<S: AsyncRead + AsyncWrite + Unpin>(
     hand: i32,
     feet: (f64, f64, f64),
     look: (f32, f32),
+) -> io::Result<bool> {
+    throw_potion_bottle_held(stream, opts, drops, world, hand, feet, look, ITEM_SPLASH_POTION).await
+}
+
+/// P123：手持滞留药水右键投掷（与喷溅同函数、不同目标物品；落地成云在 ticker）。
+pub(crate) async fn throw_lingering_held<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    drops: &DropState,
+    world: &MutableWorld,
+    hand: i32,
+    feet: (f64, f64, f64),
+    look: (f32, f32),
+) -> io::Result<bool> {
+    throw_potion_bottle_held(stream, opts, drops, world, hand, feet, look, ITEM_LINGERING_POTION).await
+}
+
+async fn throw_potion_bottle_held<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    drops: &DropState,
+    world: &MutableWorld,
+    hand: i32,
+    feet: (f64, f64, f64),
+    look: (f32, f32),
+    target_item_id: i32,
 ) -> io::Result<bool> {
     if !opts.potion_effects {
         return Ok(false);
@@ -557,14 +587,14 @@ pub(crate) async fn throw_splash_held<S: AsyncRead + AsyncWrite + Unpin>(
     if idx == usize::MAX || idx >= mc_world::inventory::SLOT_COUNT {
         return Ok(false);
     }
-    // 读手持整栈（holder + 通用组件随投掷保真）；复核仍是喷溅瓶后同锁扣 1。
+    // 读手持整栈（holder + 通用组件随投掷保真）；复核仍是目标瓶后同锁扣 1。
     let held = drops
         .with_inventory(opts.conn_id, |inv| inv.get_with_components(idx))
         .flatten();
     let Some(stack) = held else {
         return Ok(false);
     };
-    if stack.item_id != ITEM_SPLASH_POTION || stack.count <= 0 {
+    if stack.item_id != target_item_id || stack.count <= 0 {
         return Ok(false);
     }
     let consumed = drops
@@ -572,7 +602,7 @@ pub(crate) async fn throw_splash_held<S: AsyncRead + AsyncWrite + Unpin>(
             let Some(cur) = inv.get_with_components(idx) else {
                 return false;
             };
-            if cur.item_id != ITEM_SPLASH_POTION || cur.count <= 0 {
+            if cur.item_id != target_item_id || cur.count <= 0 {
                 return false;
             }
             if cur.count > 1 {
@@ -595,7 +625,7 @@ pub(crate) async fn throw_splash_held<S: AsyncRead + AsyncWrite + Unpin>(
         world,
         feet,
         look,
-        ITEM_SPLASH_POTION,
+        target_item_id,
         1,
         stack.potion,
         &stack.components,

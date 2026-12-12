@@ -28,6 +28,7 @@ mod growth;
 mod mob; // P102：生物池接入（开关/队列/known/已同步位置/落盘恢复，sync 发包在 crate::mob_sync）
 mod hostile; // P109：敌对 AI tick（唯一 ticker 内）+ 玩家受伤结算/反馈包
 mod inventory;
+mod lingering; // P123：区域效果云池（滞留药水落地生成/唯一 ticker 推进/独立 known，sync 发包在 crate::lingering_sync）
 mod session_persist;
 mod sessions;
 mod state;
@@ -42,6 +43,12 @@ mod vehicle; // P107：载具开关/单乘客登记/断线清理（本体复用�
 pub use drink_hold::DRINK_HOLD_TICKS;
 pub use gameplay::{enchant_code, gamemode_code, stat_name};
 pub use mob_effects::AppliedEffect;
+pub use lingering::{
+    CloudSyncedState, LingeringCloud, CLOUD_APPLICATION_INTERVAL_TICKS, CLOUD_DURATION_TICKS,
+    CLOUD_INSTANT_FACTOR, CLOUD_MIN_RADIUS, CLOUD_RADIUS_ON_USE, CLOUD_RADIUS_PER_TICK,
+    CLOUD_REAPPLICATION_DELAY_TICKS, CLOUD_WAIT_TICKS, lingering_cloud_entity_type_id,
+    LINGERING_INITIAL_RADIUS,
+};
 pub use mob::MobSyncedState;
 pub use sessions::{
     BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState, EnchantSession,
