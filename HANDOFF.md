@@ -51,8 +51,8 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 ### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main`（P94–P127 共 34 个缺口任务全合，P124–P127 本轮合入；push 同步状态见 §8）；
-`cargo test --workspace --exclude mc-server` **1090 passed**（--no-fail-fast）+ `cargo test -p mc-server` **155 passed**（34 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
+**仓库状态**：`main`（P94–P132 共 39 个缺口任务全合，P128–P132 本轮合入；push 同步状态见 §8）；
+`cargo test --workspace --exclude mc-server` **1137 passed**（--no-fail-fast）+ `cargo test -p mc-server` **159 passed**（39 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
 `cargo check --workspace --tests`、`scripts/check_budget.sh`（软 WARN：mod.rs/live_bot/crafting 基线 + redstone.rs/mob.rs/session_persist.rs 新增超线 + admin.rs/play_entity.rs 此前已超；恒 pass；7 个 `gen --check` 全一致）、
 `node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
 任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
@@ -2940,12 +2940,33 @@ P122 的 `doDaylightCycle`、载具物理（P107 残留）。
 骷髅箭命中手感、末影箱开关窗、铁砧 GUI 价显）；p32 签名链；村民职业/声望/工作站、
 载具物理、玩家持弓、生物池效果状态（喷溅/云对生物生效）、真 swell 元数据。
 
+## 5.92 第七波残留任务 P128–P132 合入（2026-12-12，5 个任务全绿）
+
+> 独立 worktree 派发、逐个 `merge --no-ff`；冲突三处 additive 手工解决：
+> P129 在 `mob_sync.rs` known 补发点与 P132 的 swell 补发并存；P131 在
+> `tick.rs` 非敌对分支、`hostile.rs` 敌对分支与 P129 的到期转发叠加（两条
+> ticker 路径都取完整 outcome 同时转发到期效果与浮力移动），`mob.rs` 头注并存。
+> 全量 `cargo test --workspace --exclude mc-server --no-fail-fast` **1137 passed** +
+> `cargo test -p mc-server` **159 passed**；任务库 **102 done / 1 blocked**。
+
+| 任务 | 提交 | 能力 / 口径 | 关键残留 |
+|---|---|---|---|
+| P128 玩家持弓 | `04a6323` | 右键拉弓分表蓄力（与喝药分开）、松开以全局 tick 差计拉力，pull=(t²+2t)/3、20 tick 满弓简化曲线（L1，不建模 0.9s/1.0s 暴击区间），最低拉力 0.1 不射；速度/伤害按拉力缩放复用 P125 箭池（每箭独立伤害），生存扣一支箭、创造不扣；切槽/容器/断线取消。与 drink_hold 开关独立 | 十字弓/附魔弓/药水箭/弓耐久未做；UseItemOn 瞄方块拉弓路径未接；无拉弓姿态动画；真机手感待验 |
+| P129 生物效果 | `a313e18` | 池内实体加 `effects` 状态（内存不落盘，MobRecord v1 不变）：喷溅（4 格衰减同玩家式）、滞留云（全效/瞬时×0.5/20 tick 再效）、后台 `entity_id` 分支（与玩家定位互斥 400）三来源全通；regen 回满钳上限、poison 钳不低于 1 HP 在 mob tick 推进；到期/施加向 known 视者发 0x87/0x4F，新视者补发全量；移速因子（Speed+20%/级、Slowness−15%/级）与近战力量因子（Strength+3/Weakness−4 每级）纯函数接入 | 效果不落盘重启清空（设计）；`GET /api/effects` 仍只列玩家；瞬时致死无来源侧 DamageEvent 反馈；因子为简化量级非完整属性系统 |
+| P130 村民声望 | `fa6a0c3` | 独立表 `trade_reputations` 键 `rep|<entity>|<identity>` 定长 5B（旧 trade_states v1 不动可共存读）；交易 +2、近战亲手击杀 −20（归因仅玩家近战一条，箭/爆炸不伪造，杀后删行故 −20 无持续价格效果、只到调整层可测）；`special = clamp(−floor(rep/5), −10, +10)` 只作用买 1，预览与结算同源；`/api/trades` 全局视图不冒充逐人价 | 职业/等级、hero 过期、gossip 衰减与多村民传播未做；|rep|≥50 special 饱和；箭杀村民不归因 |
+| P131 船浮力 | `890a8e6` | 五列窗口采样最高水面（level 满格 y+1、1–7 按 (8−l)/8、falling 钳 1/8，自定简化折算），吃水 −0.35（自定简化、量级互证船高）、每 tick 钳 0.05 趋近，离水落既有支撑面，空船亦浮；两条 ticker 路径经 `broadcast_boat_moves` 扇出 MoveVehicle | 矿车轨道门禁 defer（shape↔state 无既验解码+缺速度/连通建模，有位置不变 pin）；吃水/折算未双源校准；骑乘者位置仍客户端驱动（橡皮筋感待真机）；旁观者 MoveVehicle 无 entity id 锚点（P107 既有） |
+| P132 真 swell | `c390c78` | 四源一致（Pumpkin/wiki/Azalea mc26.3/jar 常量）：16 swell_dir（VarInt，只取 −1/1 方向，客户端本地累加膨胀至 30）/ 17 powered（Boolean，确认但不发）/ 18 ignited（Boolean，手动火石才为真，本服恒 false）；mob_sync 三处差分发包（生成/补齐/方向翻转），包量从约 10/引信降到至多 2；纠正任务书“swell 为 0..1 进度”的预置理解 | 火石点火、雷击充电 powered、跌落增膨胀未做；MobEntityData 仍发 index16 baby Boolean 靠后发纠正（既有共存清理待单开） |
+
+**仍欠账**：真机目视回归（清单 111 项未勾，本波重点：满/半弓手感、生物受效与补发、
+声望折价、船浮吃水线、苦力怕膨胀动画）；p32 签名链；矿车轨道、玩家十字弓、
+村民职业/工作站、生物效果落盘与列表端点。
+
 ## 8. Git 状态 / 提交注意
 
-- **P75 起均已 push**：P94–P127 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
+- **P75 起均已 push**：P94–P132 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
   下轮 push 前先确认 live 服无新 world 脏数据。不提交：
   `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
-- 当前分支 `main`（P94–P127 共 34 任务全合；1090+155 测试全绿）；P19–P127 均已合入，历史提交见
+- 当前分支 `main`（P94–P132 共 39 任务全合；1137+159 测试全绿）；P19–P132 均已合入，历史提交见
   `git log` / `tasks/events.jsonl`；任务真相源是 `tasks/*.json` + `events.jsonl`（见 `tasks/README.md`）。
   近期关键提交：P84 `7ea6259`、P85 `f9b8b51`、P86 `2ebfa2c`、P87 `46c01f9`、P88 `6d71dd0`、P89 `dd457f8`、
   P90 `e496ab7`、P91 `a372e78`、P92 `be68ab1`、P93 `2ef5a9a`；更早 P70 `3c26889`、P75 `92b9e26`。

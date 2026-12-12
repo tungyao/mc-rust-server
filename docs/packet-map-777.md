@@ -602,3 +602,14 @@ Pumpkin WindowType 双源），`block_entity_data 0x06` 因箱子 BlockEntityTyp
 | damage_type `arrow` | `0`（注册表序，非包号） | P125：解析 `registry_19.bin` 的 damage_type 序，首条目即 arrow；同序 mob_attack=28 / player_attack=34 与 P109 双针一致互证。箭命中玩家 DamageEvent 用 source_type=arrow、cause=射手+1、direct=箭实体+1。 |
 | 菜单 `anvil` | `8` | P127：jar `MenuType` 注册序 + Pumpkin **钉版 0.2.2+26.3** `WindowType` 枚举序双源一致。注意 Pumpkin master 已插入 Jukebox 会把 anvil 顶到 9，与 26.3/777 不符，代码钉版不用 master。窗口 id 为服务端分配（取首空位 10），非协议常量。 |
 | 菜单 `generic_9x3`（末影箱复用） | `2` | P126：末影箱与普通箱同菜单（jar 链 + Pumpkin 枚举 + wiki Inventory 页三证），标题 "Ender Chest"，BE type=3（双源）。实体包复用：add/set_data/remove 无新增。 |
+
+### §26 第七波残留任务（P128–P132）包表增补（2026-12-12）
+
+> 本波亦无新增包型。P129 的 `UpdateMobEffect 0x87` / `RemoveMobEffect 0x4F` 对 mob
+> 实体 id 的复用（施加/到期/新视者补发全量）沿 §20 布局，不另立新行；P128 拉弓复用
+> P125 的 add_entity/move 实体通道。
+
+| 方向 | 包 / 字段 | 777 ID | 本轮口径 |
+|---|---|---|---|
+| S2C | set_entity_data（creeper metadata） | `101 = 0x65` | P132：index 16 `swell_dir`（VarInt，只取 -1/1，膨胀进度客户端本地累加至 DEFAULT_MAX_SWELL=30）、17 `powered`（Boolean，确认但不发送）、18 `ignited`（Boolean，仅手动火石点火，本服恒 false）。Pumpkin/wiki/Azalea(mc26.3)/jar 常量四源一致；排在 MobEntityData（index16 baby Boolean）之后发送、后发者为准。 |
+| S2C | move_vehicle | `58 = 0x3A` | P131 船浮力 Y 修正经此包扇出（给骑乘者本人 + known 视者），线格式仍为位置+旋转、无 entity id（P107 既有口径不变）。 |
