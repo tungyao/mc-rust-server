@@ -591,3 +591,14 @@ Pumpkin WindowType 双源），`block_entity_data 0x06` 因箱子 BlockEntityTyp
 | S2C | set_time | `115 = 0x73` | P122 自动循环：Join 直补当前 tick（advance=true）；ticker 在 %1200==0 / 入夜 13000 / 跨日界时全服同步。关开关时 Join 零包回退 P54。 |
 | S2C | game_event | `39 = 0x27` | P122 天气渐变包序：切换只发 Begin/End（reason 1/2），其后每 10 tick 发变化侧 Rain/ThunderLevel（7/8，10 步到终态、终态不重发）；关渐变回 P79 三包 snap。 |
 | S2C | add_entity / set_entity_data / remove_entities | `1 / 101 / 78` | P123 area_effect_cloud（type=3）：metadata 只发 index 8 半径（Float，3.0 起每 tick -0.005、施效再 -0.5）与 9 等待（Bool）；index 10 粒子省略走客户端默认（无双源药水色表不猜）。四源对照见代码头注。 |
+
+### §25 第六波残留任务（P124–P127）包表增补（2026-12-12）
+
+> 本波亦无新增包型；P124 明确**不发** `game_rule_values` 包（待双源）。下列为 damage
+> type 与菜单的复用/钉版口径：
+
+| 项 | 数值 | 口径 |
+|---|---|---|
+| damage_type `arrow` | `0`（注册表序，非包号） | P125：解析 `registry_19.bin` 的 damage_type 序，首条目即 arrow；同序 mob_attack=28 / player_attack=34 与 P109 双针一致互证。箭命中玩家 DamageEvent 用 source_type=arrow、cause=射手+1、direct=箭实体+1。 |
+| 菜单 `anvil` | `8` | P127：jar `MenuType` 注册序 + Pumpkin **钉版 0.2.2+26.3** `WindowType` 枚举序双源一致。注意 Pumpkin master 已插入 Jukebox 会把 anvil 顶到 9，与 26.3/777 不符，代码钉版不用 master。窗口 id 为服务端分配（取首空位 10），非协议常量。 |
+| 菜单 `generic_9x3`（末影箱复用） | `2` | P126：末影箱与普通箱同菜单（jar 链 + Pumpkin 枚举 + wiki Inventory 页三证），标题 "Ender Chest"，BE type=3（双源）。实体包复用：add/set_data/remove 无新增。 |

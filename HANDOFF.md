@@ -51,9 +51,9 @@ P13 的能力保持：`compression_threshold` 配置化（默认 -1，256 已真
 
 ### 1.1 交接快照（2026-11-30，给下一轮 Windows 真机/开发）
 
-**仓库状态**：`main`（P94–P123 共 30 个缺口任务全合，P120–P123 本轮合入；push 同步状态见 §8）；
-`cargo test --workspace --exclude mc-server` **1035 passed**（--no-fail-fast）+ `cargo test -p mc-server` **152 passed**（30 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
-`cargo check --workspace --tests`、`scripts/check_budget.sh`（软 WARN：mod.rs/live_bot/crafting 基线 + redstone.rs/mob.rs 新增超线 + admin.rs/play_entity.rs 此前已超；恒 pass）、
+**仓库状态**：`main`（P94–P127 共 34 个缺口任务全合，P124–P127 本轮合入；push 同步状态见 §8）；
+`cargo test --workspace --exclude mc-server` **1090 passed**（--no-fail-fast）+ `cargo test -p mc-server` **155 passed**（34 个任务全合后重跑；并行跑偶发 p27 flake，单跑即过）；
+`cargo check --workspace --tests`、`scripts/check_budget.sh`（软 WARN：mod.rs/live_bot/crafting 基线 + redstone.rs/mob.rs/session_persist.rs 新增超线 + admin.rs/play_entity.rs 此前已超；恒 pass；7 个 `gen --check` 全一致）、
 `node admin-ui/scripts/check-offline.mjs` 全绿；6 个 `gen --check` + checker 1185/0/0/0 全一致。
 任务真相源 `tasks/*.json` + `events.jsonl`：`p30–p75` 全部 done，**仅 `p32-broadcast-chat` 保持 blocked**
 （等真实 777 聊天包抓包，用户明确要求暂缓；`p68-furnace-family` 空占位已关闭，被 `p68-furnace` 替代）。
@@ -2919,12 +2919,33 @@ PlayerChat 签名链 + INITIALIZE_CHAT 密钥交换仍缺，P78 SystemChat 路�
 昼夜/天气渐变、滞留云）；p32 签名链；P121 的职业/声望、P120 的骷髅射箭与真 swell、
 P122 的 `doDaylightCycle`、载具物理（P107 残留）。
 
+## 5.91 第六波残留任务 P124–P127 合入（2026-12-12，4 个任务全绿）
+
+> 独立 worktree 派发、逐个 `merge --no-ff`；冲突共 3 处全 additive 并手工解决：
+> P124 在 `mc-world/lib.rs` 导出与 `hostile.rs` 测试追加区与 P125 叠加（保留双方导出与
+> 全部测试）、P127 在 `drop_state.rs`/`state.rs`/`store.rs` 三处导入表与 P126 的
+> Ender 项叠加（取并集）。全量
+> `cargo test --workspace --exclude mc-server --no-fail-fast` **1090 passed** +
+> `cargo test -p mc-server` **155 passed**，7 个 `gen_* --check` 全一致；
+> 任务库 **97 done / 1 blocked**。`check_budget.sh` 软 WARN 新增 `session_persist.rs`（2105 行）。
+
+| 任务 | 提交 | 能力 / 口径 | 关键残留 |
+|---|---|---|---|
+| P124 gamerule | `611f731` | 四条规则 meta 四键组落盘（旧库缺省原版值、不升 schema），统一入口先落盘后改内存；`/gamerule` 命令（声明收窄至 4 条，其余 8 条回 Unknown）与 `POST /api/gamerule` 共用写入，`/api/world` 暴露值。`doDaylightCycle` 冻相位停周期同步、`doWeatherCycle` 冻天气段（手动=永久手动）、`mobGriefing` 关只伤实体不毁方块、`keepInventory` 保留全背包 | 未发 `game_rule_values` 包（客户端规则显示不更新，待双源）；其余 8 条旧声明规则未生效；经验死亡口径未改 |
+| P125 投射物 | `8312310` | 箭池新模块（type=6 查表 pin；初速 30 格/s、重力 20、阻尼 0.99、TTL 120 tick 全为简化具名常量）；方块 opacity15 命中回收（不钉住）、实体线段半径 0.9 命中，owner 5 tick 豁免；damage arrow=0（registry_19 解析，与 28/34 针对照），protection 减伤适用；骷髅 LOS 内 2–16 格、40 tick 冷却、重力补偿+splitmix 确定性散布开火 | 玩家持弓射箭未接（接线点已留头注）、箭不可拾取；无拉弓姿态（无现成已验通道）；物理常量待真机校准；无移动预判 |
+| P126 末影箱 | `a3e0be5` | 菜单 generic_9x3=2 双源（jar 链 + Pumpkin 枚举 + wiki 互证），标题 "Ender Chest"，BE type=3；按玩家存 `ender|<identity>` 双键镜像于同表；相邻不合并、破坏不 spill 不删异空间、本体掉落按现行表；观看者与坐标箱分表隔离互不同步（双向反例测试） | 非精准采集“掉 8 黑曜石”偏差不做；潜行禁开/上方压实/猫同普通箱残留；组分不同步；同玩家第二连接无实时同步 |
+| P127 铁砧 | `fda22f7` | 菜单 anvil=**8** 双源并钉 Pumpkin 26.3 版（master 插入 Jukebox 会变 9，明确不用 master 口径），窗口取首空位 10；同种合并耐久=sum+12%max（金例：钻石剑 500+500→0、铁镐 200+200→120），附魔冲突拒绝合并（偏离 vanilla 合并升级，有意登记）；XP 合并 2 级/材料 1 级每单位（简化价，去 prior-work 税）；材料表 75 件由 repairable 组件+tag 递归双源、生成器可校验；取走才扣料、关窗退料不吞物、会话落盘 | 改名/附魔书应用二期；不发 ContainerData 价格灰显（显示层可能与服务端不一致）；铁砧本体 12% 磨损未做；本窗拖拽/THROW 不出料 |
+
+**仍欠账**：真机目视回归（清单仍 111 项未勾，本波重点：四条 gamerule 的实际效果、
+骷髅箭命中手感、末影箱开关窗、铁砧 GUI 价显）；p32 签名链；村民职业/声望/工作站、
+载具物理、玩家持弓、生物池效果状态（喷溅/云对生物生效）、真 swell 元数据。
+
 ## 8. Git 状态 / 提交注意
 
-- **P75 起均已 push**：P94–P123 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
+- **P75 起均已 push**：P94–P127 缺口任务全部合入 main；最新同步状态以 `git status` 为准（ahead 0 = 已同步）；
   下轮 push 前先确认 live 服无新 world 脏数据。不提交：
   `world/`、`server_smoke*.log`、`mc-test-client-2/`、散文件、`__pycache__/`、`logs/`、`target/`。
-- 当前分支 `main`（P94–P123 共 30 任务全合；1035+152 测试全绿）；P19–P123 均已合入，历史提交见
+- 当前分支 `main`（P94–P127 共 34 任务全合；1090+155 测试全绿）；P19–P127 均已合入，历史提交见
   `git log` / `tasks/events.jsonl`；任务真相源是 `tasks/*.json` + `events.jsonl`（见 `tasks/README.md`）。
   近期关键提交：P84 `7ea6259`、P85 `f9b8b51`、P86 `2ebfa2c`、P87 `46c01f9`、P88 `6d71dd0`、P89 `dd457f8`、
   P90 `e496ab7`、P91 `a372e78`、P92 `be68ab1`、P93 `2ef5a9a`；更早 P70 `3c26889`、P75 `92b9e26`。
