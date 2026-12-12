@@ -8,6 +8,10 @@
 //! 给骷髅加开火意图（[`MobTickOutcome::shots`]，物理在 `crate::projectile`）。
 //! 驯服/繁殖/骑乘/交易接口仍只留门（[`MobSpec::category`]、`get_mut`/`teleport`/
 //! `set_custom_name`），不在本模块实现（p107 载具 / p108 交易在此之上扩展）。
+//! P129 在同池条目上加药水效果状态（`MobEntity::effects`，复用
+//! `crate::potion_effects::ActiveMobEffect` 同一合并/周期口径）：只存内存、
+//! **不落盘**（`MobRecord` v1 布局不变，重启清空，与喷溅/滞留云短效语义一致）；
+//! 推进只在同 tick 内（见 `tick_targets_inner`），施加/到期事件由网络层发包。
 //!
 //! 与物品/经验球池同范式：
 //! - `entity_id` 由调用方分配（全局自增，与物品/经验球共用同一分配器，本模块
@@ -24,6 +28,9 @@
 //! 与经验值是确定性常量表，见 [`MobSpec`]。
 
 use crate::items;
+use crate::potion_effects::{
+    hostile_melee_damage, movement_speed_factor, ActiveMobEffect, EFFECT_POISON, EFFECT_REGENERATION,
+};
 use crate::projectile::{
     skeleton_shot, SkeletonShot, SKELETON_MAX_FIRE_RANGE, SKELETON_MIN_FIRE_RANGE,
     SKELETON_SHOOT_COOLDOWN_TICKS,
@@ -370,6 +377,10 @@ pub struct MobEntity {
     /// P125：骷髅射箭剩余冷却（tick）；每拍递减，归零且目标在开火区间才发射。
     /// 其余敌对恒 0；不进持久化记录（重启归零，与 `attack_cooldown` 同口径）。
     pub shoot_cooldown_ticks: u16,
+    /// P129：活跃药水效果（与玩家同一 `ActiveMobEffect` 状态形状/合并规则）。
+    /// 只存内存、**不进 `MobRecord`**（重启清空；喷溅/滞留云本就是短效，恢复
+    /// 生物恒空）。载具不是 LivingEntity：网络层来源不施加，本字段恒空。
+    pub effects: Vec<ActiveMobEffect>,
 }
 
 impl MobEntity {
@@ -421,6 +432,24 @@ impl MobEntity {
 
     pub fn max_hp(&self) -> f32 {
         self.spec().map(|s| s.max_hp).unwrap_or(10.0)
+    }
+
+    /// P129：某效果的当前 amplifier（无则 None；移动/近战因子用）。
+    pub fn effect_amplifier(&self, effect_id: i32) -> Option<i32> {
+        self.effects
+            .iter()
+            .find(|e| e.effect_id == effect_id)
+            .map(|e| e.amplifier)
+    }
+
+    /// P129：移动速度因子（Speed/Slowness，见 `movement_speed_factor` 口径）。
+    pub fn movement_speed_factor(&self) -> f64 {
+        movement_speed_factor(&self.effects)
+    }
+
+    /// P129：敌对近战伤害（Strength/Weakness 修正后，见 `hostile_melee_damage`）。
+    pub fn hostile_melee_damage(&self, base: f32) -> f32 {
+        hostile_melee_damage(&self.effects, base)
     }
 
     /// 死亡掉落（简化表）：幼崽不掉物品；经验幼崽减半保底 1。
@@ -492,6 +521,22 @@ pub struct CreeperExplosion {
     pub entity: MobEntity,
 }
 
+/// P129：一条效果在本 tick 到期摘除（网络层据此向 known 视者发 RemoveMobEffect）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MobEffectExpired {
+    pub mob_id: i32,
+    pub effect_id: i32,
+}
+
+/// P129：池条目施加一条定时效果的结果（与玩家侧 `AppliedEffect` 同形状；
+/// 瞬时效果不走此结构，由网络层在施加当拍结算、不存留）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MobEffectApply {
+    pub snapshot: ActiveMobEffect,
+    pub changed: bool,
+    pub created: bool,
+}
+
 /// 一次带目标 tick 的纯逻辑产物（移动集由调用方发 Teleport 0x23 差集）。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MobTickOutcome {
@@ -500,6 +545,8 @@ pub struct MobTickOutcome {
     pub explosions: Vec<CreeperExplosion>,
     /// P125：本拍骷髅开火意图（网络层分配 id 后落入投射物池；无 LOS/超距/冷却中为空）。
     pub shots: Vec<SkeletonShot>,
+    /// P129：本拍到期的药水效果（已在池内摘除，网络层补发 RemoveMobEffect）。
+    pub effect_expired: Vec<MobEffectExpired>,
 }
 
 /// 后台待执行命令（admin 线程只入队，ticker/连接侧 tick 时统一执行；
@@ -923,6 +970,7 @@ impl MobEntities {
             creeper_fuse_ticks: 0,
             creeper_fuse_target: None,
             shoot_cooldown_ticks: 0,
+            effects: Vec::new(),
         });
         Ok(())
     }
@@ -966,8 +1014,71 @@ impl MobEntities {
             creeper_fuse_ticks: 0,
             creeper_fuse_target: None,
             shoot_cooldown_ticks: 0,
+            // P129：效果不落盘，恢复条目恒空（重启清除，见字段说明）。
+            effects: Vec::new(),
         });
         Ok(())
+    }
+
+    /// P129：对池内实体施加/合并一条定时效果（与玩家同一校验/简化合并口径：
+    /// 未注册效果、amplifier 非 0..=255、duration 为 0 或 < -1、实体不存在全拒绝）。
+    /// 瞬时效果由网络层先行结算、不调用本函数（调用方保证）。
+    pub fn apply_effect(
+        &mut self,
+        id: i32,
+        effect_id: i32,
+        amplifier: i32,
+        duration: i32,
+        flags: i8,
+    ) -> Option<MobEffectApply> {
+        if crate::potion_effects::mob_effect_name(effect_id).is_none()
+            || !(0..=255).contains(&amplifier)
+            || duration == 0
+            || duration < -1
+        {
+            return None;
+        }
+        let e = self.get_mut(id)?;
+        if let Some(existing) = e.effects.iter_mut().find(|x| x.effect_id == effect_id) {
+            let changed = existing.merge_incoming(amplifier, duration, flags);
+            return Some(MobEffectApply { snapshot: *existing, changed, created: false });
+        }
+        let fresh = ActiveMobEffect::new(effect_id, amplifier, duration, flags);
+        e.effects.push(fresh);
+        Some(MobEffectApply { snapshot: fresh, changed: true, created: true })
+    }
+
+    /// P129：摘除一条效果并返回快照（不存在返回 None）。
+    pub fn remove_effect(&mut self, id: i32, effect_id: i32) -> Option<ActiveMobEffect> {
+        let e = self.get_mut(id)?;
+        let pos = e.effects.iter().position(|x| x.effect_id == effect_id)?;
+        Some(e.effects.remove(pos))
+    }
+
+    /// P129：清空实体全部效果并返回快照（按 effect_id 排序）。
+    pub fn clear_effects(&mut self, id: i32) -> Vec<ActiveMobEffect> {
+        let Some(e) = self.get_mut(id) else { return Vec::new() };
+        let mut out = std::mem::take(&mut e.effects);
+        out.sort_by_key(|x| x.effect_id);
+        out
+    }
+
+    /// P129：实体当前效果快照（按 effect_id 排序；不存在为空）。
+    pub fn effects_of(&self, id: i32) -> Vec<ActiveMobEffect> {
+        let mut out = self.get(id).map(|e| e.effects.clone()).unwrap_or_default();
+        out.sort_by_key(|x| x.effect_id);
+        out
+    }
+
+    /// P129：回血（钳到规格 `max_hp`；生物无饥饿/饱和概念，只回血）。
+    /// 返回结算后 hp（实体不存在 None；非正/非有限量不变化）。
+    pub fn heal(&mut self, id: i32, amount: f32) -> Option<f32> {
+        let e = self.get_mut(id)?;
+        if amount > 0.0 && amount.is_finite() {
+            let max = e.max_hp();
+            e.hp = (e.hp + amount).min(max);
+        }
+        Some(e.hp)
     }
 
     /// 物理 tick（只由全服唯一 ticker 调用）：游走 + 重力/落点 + 锚点钳制。
@@ -1034,6 +1145,7 @@ impl MobEntities {
         let mut attacks = Vec::new();
         let mut explosions: Vec<CreeperExplosion> = Vec::new();
         let mut shots: Vec<SkeletonShot> = Vec::new();
+        let mut effect_expired: Vec<MobEffectExpired> = Vec::new();
         for e in self.mobs.iter_mut() {
             // P107：载具无自主 AI/浮力/重力/轨道吸附，位置只由乘客移动包驱动，
             // 唯一 ticker 不推进它（也不改 chunk/moved），避免与 MoveVehicle 差集打架。
@@ -1057,6 +1169,40 @@ impl MobEntities {
                 }
             };
             e.knockback = (decay(kx), decay(kz));
+
+            // P129 效果 tick（只在本唯一 ticker 的 mob tick 内推进，连接侧不递减）：
+            // 每条效果 tick_one；到期摘除并记事件（网络层补 RemoveMobEffect）；
+            // Regeneration 周期 +1 HP 钳上限，Poison 周期 -1 HP 且不低于 1 HP
+            // （vanilla 口径：poison 不致死）。先于移动/攻击结算，故本拍生效。
+            if !e.effects.is_empty() {
+                let max_hp = e.max_hp();
+                let mut keep: Vec<ActiveMobEffect> = Vec::with_capacity(e.effects.len());
+                for mut eff in e.effects.drain(..) {
+                    if eff.tick_one() {
+                        effect_expired.push(MobEffectExpired {
+                            mob_id: e.id,
+                            effect_id: eff.effect_id,
+                        });
+                        continue;
+                    }
+                    if eff.periodic_due() {
+                        match eff.effect_id {
+                            EFFECT_REGENERATION => {
+                                e.hp = (e.hp + 1.0).min(max_hp);
+                            }
+                            EFFECT_POISON => {
+                                if e.hp > 1.0 {
+                                    e.hp = (e.hp - 1.0).max(1.0);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    keep.push(eff);
+                }
+                e.effects = keep;
+            }
+            let speed_factor = movement_speed_factor(&e.effects);
 
             // 目标只作用于敌对生物；非敌对（含开关关时的敌对）走原 hash 游走。
             // P120：先距离仇恨（<16 格）再 LOS 直线遮挡；被挡视为无目标。
@@ -1119,20 +1265,21 @@ impl MobEntities {
                             e.creeper_fuse_target = Some(key);
                         } else {
                             let rad = yaw_deg.to_radians();
-                            vx = -rad.sin() * HOSTILE_CHASE_SPEED;
-                            vz = rad.cos() * HOSTILE_CHASE_SPEED;
+                            vx = -rad.sin() * HOSTILE_CHASE_SPEED * speed_factor;
+                            vz = rad.cos() * HOSTILE_CHASE_SPEED * speed_factor;
                         }
                     }
                 } else {
                     let rad = yaw_deg.to_radians();
-                    vx = -rad.sin() * HOSTILE_CHASE_SPEED;
-                    vz = rad.cos() * HOSTILE_CHASE_SPEED;
+                    vx = -rad.sin() * HOSTILE_CHASE_SPEED * speed_factor;
+                    vz = rad.cos() * HOSTILE_CHASE_SPEED * speed_factor;
                     // 接触 <1.5 格且冷却归零 → 产生一次攻击意图并重置 1s 冷却。
                     if flat < HOSTILE_ATTACK_RANGE && e.attack_cooldown == 0 {
                         attacks.push(HostileAttack {
                             mob_id: e.id,
                             target_key: key,
-                            damage: HOSTILE_ATTACK_DAMAGE,
+                            // P129：Strength/Weakness 在此结算（纯函数口径见 potion_effects）。
+                            damage: hostile_melee_damage(&e.effects, HOSTILE_ATTACK_DAMAGE),
                             mob_pos: e.pos,
                             yaw: e.yaw,
                         });
@@ -1172,15 +1319,15 @@ impl MobEntities {
                     let yaw_deg = ((h >> 16) % 360) as f64;
                     e.yaw = yaw_deg as f32;
                     let rad = yaw_deg.to_radians();
-                    vx = -rad.sin() * WALK_SPEED;
-                    vz = rad.cos() * WALK_SPEED;
+                    vx = -rad.sin() * WALK_SPEED * speed_factor;
+                    vz = rad.cos() * WALK_SPEED * speed_factor;
                 }
             } else if !idle {
                 let yaw_deg = ((h >> 16) % 360) as f64;
                 e.yaw = yaw_deg as f32;
                 let rad = yaw_deg.to_radians();
-                vx = -rad.sin() * WALK_SPEED;
-                vz = rad.cos() * WALK_SPEED;
+                vx = -rad.sin() * WALK_SPEED * speed_factor;
+                vz = rad.cos() * WALK_SPEED * speed_factor;
             }
             let mut nx = e.pos.0 + vx + kx;
             let mut nz = e.pos.2 + vz + kz;
@@ -1257,6 +1404,7 @@ impl MobEntities {
             attacks,
             explosions,
             shots,
+            effect_expired,
         }
     }
 
@@ -2235,5 +2383,92 @@ mod tests {
             |_, _, _| crate::AIR_BLOCK_ID,
         );
         assert!(out.shots.is_empty(), "beyond aggro radius: no shot");
+    }
+
+    /// P129 纯逻辑：池内效果合并/校验、regen 周期回血钳上限、poison 周期扣血
+    /// 钳不低于 1、短效到期事件、strength 修正僵尸近战伤害。
+    #[test]
+    fn p129_pool_effects_tick_regen_poison_expire_and_melee() {
+        use crate::potion_effects::{
+            EFFECT_FLAGS_POTION, EFFECT_POISON, EFFECT_REGENERATION, EFFECT_SPEED, EFFECT_STRENGTH,
+        };
+        let mut mobs = MobEntities::new();
+        mobs.spawn(1000, pig_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        mobs.apply_damage(1000, 6.0).unwrap(); // hp 10 -> 4
+        // 校验/合并与玩家同口径。
+        assert!(mobs.apply_effect(1000, 999, 0, 100, 0x06).is_none());
+        assert!(mobs.apply_effect(1000, EFFECT_SPEED, 256, 100, 0x06).is_none());
+        assert!(mobs.apply_effect(9999, EFFECT_SPEED, 0, 100, 0x06).is_none());
+        let a = mobs
+            .apply_effect(1000, EFFECT_REGENERATION, 0, 900, EFFECT_FLAGS_POTION)
+            .unwrap();
+        assert!(a.changed && a.created);
+        let b = mobs
+            .apply_effect(1000, EFFECT_REGENERATION, 0, 100, EFFECT_FLAGS_POTION)
+            .unwrap();
+        assert!(!b.changed && !b.created, "same level shorter must be ignored");
+        // Regen I 间隔 50：49 tick 不回，第 50 tick +1。
+        for _ in 0..49 {
+            mobs.tick_with_support(flat_rest);
+        }
+        assert_eq!(mobs.get(1000).unwrap().hp, 4.0);
+        mobs.tick_with_support(flat_rest);
+        assert_eq!(mobs.get(1000).unwrap().hp, 5.0, "regen heals 1 at tick 50");
+        // 钳上限：灌到满血后再等一个周期不超 10。
+        mobs.heal(1000, 100.0).unwrap();
+        assert_eq!(mobs.get(1000).unwrap().hp, 10.0);
+        for _ in 0..50 {
+            mobs.tick_with_support(flat_rest);
+        }
+        assert_eq!(mobs.get(1000).unwrap().hp, 10.0, "regen clamps at max_hp");
+        // 短效到期：speed 3 ticks 后摘除且事件上报。
+        mobs.apply_effect(1000, EFFECT_SPEED, 0, 3, EFFECT_FLAGS_POTION)
+            .unwrap();
+        let mut expired_seen = false;
+        for _ in 0..3 {
+            let out = mobs.tick_with_support_and_targets(flat_rest, |_| None);
+            if out
+                .effect_expired
+                .iter()
+                .any(|x| x.mob_id == 1000 && x.effect_id == EFFECT_SPEED)
+            {
+                expired_seen = true;
+            }
+        }
+        assert!(expired_seen, "expiry must be reported exactly via outcome");
+        assert!(mobs
+            .effects_of(1000)
+            .iter()
+            .all(|e| e.effect_id != EFFECT_SPEED));
+        // Poison：hp 2 -> 周期后 1，继续钳在 1（不致死）。
+        mobs.apply_damage(1000, 8.0).unwrap();
+        assert_eq!(mobs.get(1000).unwrap().hp, 2.0);
+        mobs.apply_effect(1000, EFFECT_POISON, 0, 900, EFFECT_FLAGS_POTION)
+            .unwrap();
+        for _ in 0..25 {
+            mobs.tick_with_support(flat_rest);
+        }
+        assert_eq!(mobs.get(1000).unwrap().hp, 1.0, "poison -1 at tick 25");
+        for _ in 0..25 {
+            mobs.tick_with_support(flat_rest);
+        }
+        assert_eq!(mobs.get(1000).unwrap().hp, 1.0, "poison floors at 1 HP");
+        assert!(mobs.get(1000).is_some(), "poison must not kill the pig");
+        // Strength I：僵尸接触攻击伤害 2 -> 5。
+        let mut zs = MobEntities::new();
+        zs.spawn(2000, zombie_id(), (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        zs.apply_effect(2000, EFFECT_STRENGTH, 0, 3600, EFFECT_FLAGS_POTION)
+            .unwrap();
+        let near = (0.7, 65.0, 0.5, 42u64);
+        let out = zs.tick_with_support_and_targets(flat_rest, |_| Some(near));
+        assert_eq!(out.attacks.len(), 1);
+        assert_eq!(out.attacks[0].damage, 5.0, "strength I adds 3 to hostile melee");
+        // 清除语义。
+        assert!(mobs.remove_effect(1000, EFFECT_POISON).is_some());
+        let cleared = mobs.clear_effects(1000);
+        assert!(!cleared.is_empty());
+        assert!(mobs.effects_of(1000).is_empty());
     }
 }

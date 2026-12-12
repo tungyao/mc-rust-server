@@ -228,6 +228,28 @@ pub(crate) async fn tick_mobs<S: AsyncRead + AsyncWrite + Unpin>(
                 )
                 .await?;
             }
+            // P129：新视者进入视距（known 建立点）补发现行全部效果（只在此发，
+            // 每 tick 差集不重发；到期/施加另行经 known 轨通知）。
+            let mut effects = mob.effects.clone();
+            effects.sort_by_key(|e| e.effect_id);
+            for e in &effects {
+                let mut body = Vec::new();
+                packets::UpdateMobEffect {
+                    entity_id: mob.id,
+                    effect_id: e.effect_id,
+                    amplifier: e.amplifier,
+                    duration: e.remaining,
+                    flags: e.flags,
+                }
+                .encode_body(&mut body);
+                write_packet_any(
+                    stream,
+                    packets::PLAY_UPDATE_MOB_EFFECT_S2C_ID,
+                    &body,
+                    opts.threshold,
+                )
+                .await?;
+            }
             drops.mob_mark_known(opts.conn_id, mob.id);
             drops.mob_set_synced(opts.conn_id, mob.id, MobSyncedState::from_mob(mob));
             continue;

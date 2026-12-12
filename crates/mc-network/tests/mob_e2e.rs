@@ -215,3 +215,58 @@ async fn two_viewers_known_only_in_view_then_reentry_spawns() {
         "same pig entity must be re-spawned to the returning viewer"
     );
 }
+
+/// P129 socket e2e：猪在任何视者 known 之前已被施加 strength → 客户端加入
+/// 进入视距（known 建立）时，除 AddEntity/SetEntityData 外补发
+/// UpdateMobEffect(entity=猪, strength)，后续 tick 不重发。
+#[tokio::test]
+async fn p129_new_viewer_receives_current_mob_effects_on_known() {
+    use mc_world::potion_effects::{EFFECT_FLAGS_POTION, EFFECT_STRENGTH};
+    let (drops, addr) = setup("effect-known").await;
+    enqueue_pig(&drops);
+    // 等 ticker drain 落子后、客户端加入前把效果挂到池条目上。
+    let pig_id = {
+        let mut found = None;
+        for _ in 0..200 {
+            if let Some(pig) = drops.mob_snapshots().into_iter().find(|m| !m.is_vehicle()) {
+                found = Some(pig.id);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        found.expect("pig must spawn via ticker drain")
+    };
+    drops
+        .apply_mob_entity_effect(pig_id, EFFECT_STRENGTH, 0, 3600, EFFECT_FLAGS_POTION)
+        .expect("apply strength to pig");
+    let assert_pig = mc_world::spec_by_name("pig").unwrap().entity_type_id;
+    let mut c = login_and_join(addr, "EffectViewer", 2).await;
+    read_content(&mut c).await;
+    let mut saw_spawn = false;
+    let mut saw_update = false;
+    for _ in 0..600 {
+        let (id, payload) = read_frame_timeout(&mut c, Duration::from_secs(3))
+            .await
+            .unwrap_or_else(|e| panic!("waiting for P129 frames: {e}"));
+        if id == packets::PLAY_SPAWN_ENTITY_S2C_ID {
+            if let Ok((sp, _)) = packets::SpawnMobEntity::decode_body(&payload) {
+                if sp.entity_type_id == assert_pig {
+                    saw_spawn = true;
+                }
+            }
+        }
+        if id == packets::PLAY_UPDATE_MOB_EFFECT_S2C_ID {
+            if let Ok((u, _)) = packets::UpdateMobEffect::decode_body(&payload) {
+                if u.entity_id == pig_id && u.effect_id == EFFECT_STRENGTH {
+                    saw_update = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(saw_spawn, "viewer must receive the pig spawn");
+    assert!(
+        saw_update,
+        "new viewer must receive current effects on known establishment"
+    );
+}

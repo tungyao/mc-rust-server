@@ -27,7 +27,8 @@
 //! 衰减、瞬时效果量同比例衰减；衰减后不足 1 tick 跳过）。落地反馈只复用
 //! P88 已有工厂（`make_particles_body` 白色 dust ×20 + `make_sound_body`
 //! 实体喷溅碎裂内联音）按区块视距扇出，碎裂实体给 known 连接补
-//! RemoveEntities。生物池（P102）无效果状态模型，本任务不施加（残留）。
+//! RemoveEntities。P129 起生物池同口径扩面（池快照内非载具实体、known 轨
+//! 通知 0x87，见 `apply_to_mob_and_notify`）。
 //!
 //! P123 滞留（`handle_lingering_landings` + 云池在 `drop_state::lingering`）：
 //! `minecraft:lingering_potion` 投掷物落地后不碎裂成掉落，而是生成区域效果云
@@ -35,13 +36,18 @@
 //! `play_mob::AreaEffectCloudEntityData`）；旧投掷物实体给 known 连接补
 //! RemoveEntities。云参数（半径 3.0/持续 600/等候 10/每 tick -0.005/应用后
 //! -0.5/再应用 20 ticks）取 26.3 反编译滞留创建式 + Pumpkin 默认佐证，
-//! 强度口径（全效时长、瞬时 ×0.5）与简化（水平半径判定、生物池不挂效果、
-//! 云不落盘）见 `drop_state::lingering` 模块头。喷溅路径逐字节不变。
+//! 强度口径（全效时长、瞬时 ×0.5）与简化（水平半径判定、云不落盘）见
+//! `drop_state::lingering` 模块头；P129 起云内生物同强度口径受效。喷溅
+//! 玩家路径逐字节不变。
+//!
+//! P129 生物轨残留：效果不落盘（重启清空）；`GET /api/effects` 仍只列玩家；
+//! 载具不收生物效果；瞬时致死掉落落子但无来源侧 DamageEvent/HurtAnimation
+//! 反馈包（仅 RemoveEntities）；后台玩家轨瞬时仍沿 P94 定时存活口径（生物轨
+//! 瞬时当拍结算不存留，两轨刻意不同，见偏差清单）。
 //!
 //! 残留：visibility 关时视者无效果表现（含登录恢复只补本人）；同效果
 //! 「弱效果隐藏复活」不实现（简化合并）；云粒子省略 index 10（客户端默认
-//! `ENTITY_EFFECT`，不按 holder 猜色）；生物池无效果状态模型，云不作用于
-//! 生物（与 P114 喷溅同口径）；云不落盘，重启消失。
+//! `ENTITY_EFFECT`，不按 holder 猜色）；云不落盘，重启消失。
 
 use crate::broadcast::{chunk_of_pos, BroadcastHub};
 use crate::drop_state::{AppliedEffect, DropState, PLAYER_ENTITY_ID};
@@ -190,6 +196,150 @@ pub fn clear_and_notify(
     removed
 }
 
+// ---------------------------------------------------------------------------
+// P129：生物池实体的效果轨（同一 0x87/0x4F 包型、同一 holder 表；受众为
+// 已知该实体（mob known）的连接，逐连接 unicast 实体 id=mob_id）。
+// ---------------------------------------------------------------------------
+
+/// P129 施加结果（定时轨 snapshot 为合并后快照；瞬时轨当拍结算不存留，
+/// snapshot=None，hp_left/died 如实回给调用方）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AppliedMobEffect {
+    pub snapshot: Option<ActiveMobEffect>,
+    pub changed: bool,
+    pub created: bool,
+    pub hp_left: Option<f32>,
+    pub died: bool,
+}
+
+/// 向已知该生物的连接发 UpdateMobEffect（entity=mob_id）。返回投递连接数。
+pub fn send_mob_effect_update_to_viewers(
+    hub: &BroadcastHub,
+    drops: &DropState,
+    mob_id: i32,
+    e: &ActiveMobEffect,
+) -> usize {
+    let body = update_body(mob_id, e);
+    let mut sent = 0;
+    for conn in hub.conn_ids() {
+        if drops.mob_is_known(conn, mob_id) && hub.unicast(conn, PLAY_UPDATE_MOB_EFFECT_S2C_ID, body.clone()) {
+            sent += 1;
+        }
+    }
+    sent
+}
+
+/// 向已知该生物的连接发 RemoveMobEffect（entity=mob_id）。返回投递连接数。
+pub fn send_mob_effect_remove_to_viewers(
+    hub: &BroadcastHub,
+    drops: &DropState,
+    mob_id: i32,
+    effect_id: i32,
+) -> usize {
+    let body = remove_body(mob_id, effect_id);
+    let mut sent = 0;
+    for conn in hub.conn_ids() {
+        if drops.mob_is_known(conn, mob_id) && hub.unicast(conn, PLAY_REMOVE_MOB_EFFECT_S2C_ID, body.clone()) {
+            sent += 1;
+        }
+    }
+    sent
+}
+
+/// 生物死亡/移除通知：只发既有 RemoveEntities（不发多余 RemoveMobEffect——
+/// 客户端实体已消失、其效果随实体消亡）；同步摘 known 与已同步状态防重发。
+fn notify_mob_entity_gone(hub: &BroadcastHub, drops: &DropState, mob_id: i32) {
+    let mut body = Vec::new();
+    RemoveEntities { ids: vec![mob_id] }.encode_body(&mut body);
+    for conn in hub.conn_ids() {
+        if drops.mob_is_known(conn, mob_id) {
+            hub.unicast(conn, PLAY_REMOVE_ENTITIES_S2C_ID, body.clone());
+            drops.mob_unmark_known(conn, mob_id);
+            drops.mob_synced_remove(conn, mob_id);
+        }
+    }
+}
+
+/// P129：对池内生物施加一条效果并通知 known 视者（三来源共用）。
+/// 定时效果登记并在变化时发 UpdateMobEffect；瞬时效果当拍结算不存留
+/// （`instant_scale` 为来源缩放：喷溅距离因子 / 云 0.5 / 后台 1.0；Saturation
+/// 对生物无饥饿语义，恒 no-op）。载具不施加（非 LivingEntity）；实体不存在
+/// 或形状非法返回 None。致死时掉落已由 DropState 落子，此处补 RemoveEntities。
+pub fn apply_to_mob_and_notify(
+    hub: Option<&BroadcastHub>,
+    drops: &DropState,
+    mob_id: i32,
+    effect_id: i32,
+    amplifier: i32,
+    duration: i32,
+    flags: i8,
+    instant_scale: f32,
+) -> Option<AppliedMobEffect> {
+    let mob = drops.mob_get(mob_id)?;
+    if mob.is_vehicle() {
+        return None;
+    }
+    if is_instant_effect(effect_id) {
+        let before = mob.hp;
+        let (hp_left, died) = match effect_id {
+            EFFECT_INSTANT_HEALTH => {
+                let amount = instant_health_amount(amplifier) * instant_scale;
+                (Some(drops.heal_mob_entity(mob_id, amount)?), false)
+            }
+            EFFECT_INSTANT_DAMAGE => {
+                let amount = instant_damage_amount(amplifier) * instant_scale;
+                let out = drops.settle_mob_entity_instant_damage(mob_id, amount)?;
+                (Some(out.hp_left), out.died)
+            }
+            _ => (Some(before), false),
+        };
+        if died {
+            if let Some(hub) = hub {
+                notify_mob_entity_gone(hub, drops, mob_id);
+            }
+        }
+        return Some(AppliedMobEffect {
+            snapshot: None,
+            changed: died || hp_left.is_some_and(|hp| hp != before),
+            created: false,
+            hp_left,
+            died,
+        });
+    }
+    let applied = drops.apply_mob_entity_effect(mob_id, effect_id, amplifier, duration, flags)?;
+    if applied.changed {
+        if let Some(hub) = hub {
+            send_mob_effect_update_to_viewers(hub, drops, mob_id, &applied.snapshot);
+        }
+    }
+    Some(AppliedMobEffect {
+        snapshot: Some(applied.snapshot),
+        changed: applied.changed,
+        created: applied.created,
+        hp_left: drops.mob_get(mob_id).map(|m| m.hp),
+        died: false,
+    })
+}
+
+/// 后台清除池内生物效果一站式：摘除指定/全部，逐条向 known 视者发
+/// RemoveMobEffect；不存在时返回空表零包（幂等）。实体不存在返回空表
+/// （调用方按「未知实体」另行把关）。
+pub fn clear_mob_and_notify(
+    hub: &BroadcastHub,
+    drops: &DropState,
+    mob_id: i32,
+    effect_id: Option<i32>,
+) -> Vec<ActiveMobEffect> {
+    let removed = match effect_id {
+        Some(id) => drops.remove_mob_entity_effect(mob_id, id).into_iter().collect(),
+        None => drops.clear_mob_entity_effects(mob_id),
+    };
+    for e in &removed {
+        send_mob_effect_remove_to_viewers(hub, drops, mob_id, e.effect_id);
+    }
+    removed
+}
+
 /// P114：喷溅落地碎裂音（vanilla 内联全名；category=7 Players，与 P88
 /// `make_sound_body` 校验口径一致，工厂不新增包格式）。
 pub const SPLASH_SOUND_NAME: &str = "minecraft:entity.splash_potion.break";
@@ -284,6 +434,48 @@ pub fn apply_splash(
             if applied.is_some() && !affected.contains(&conn) {
                 affected.push(conn);
             }
+        }
+    }
+    // P129：生物池同口径扩面——池快照内非载具实体按 `1 - dist/4` 衰减
+    // （定时缩时长、瞬时缩量，衰减后不足 1 tick 跳过，与玩家支完全同式）。
+    // 返回值仍只含玩家 conn（既有口径不变）；生物受众经 known 轨通知。
+    for mob in drops.mob_snapshots() {
+        if mob.is_vehicle() {
+            continue;
+        }
+        let dist = dist3(center, mob.pos);
+        let factor = splash_factor(dist);
+        if factor <= 0.0 {
+            continue;
+        }
+        for &(effect_id, base_duration, amplifier) in effects {
+            if is_instant_effect(effect_id) {
+                let _ = apply_to_mob_and_notify(
+                    Some(hub),
+                    drops,
+                    mob.id,
+                    effect_id,
+                    amplifier,
+                    base_duration,
+                    EFFECT_FLAGS_POTION,
+                    factor as f32,
+                );
+                continue;
+            }
+            let scaled = splash_scaled_duration(base_duration, dist);
+            if scaled <= 0 {
+                continue;
+            }
+            let _ = apply_to_mob_and_notify(
+                Some(hub),
+                drops,
+                mob.id,
+                effect_id,
+                amplifier,
+                scaled,
+                EFFECT_FLAGS_POTION,
+                1.0,
+            );
         }
     }
     for (conn, state) in &health_changed {
@@ -642,6 +834,79 @@ mod tests {
         assert!(ds.lingering_snapshots().is_empty(), "splash must never spawn a lingering cloud");
         assert!(!ds.is_known(1, 9200), "splash shatter must still unmark known");
         assert_eq!(ds.active_effects(1)[0].remaining, 3600, "splash full-at-center caliber unchanged");
+    }
+
+    fn spawn_pig(ds: &DropState) -> i32 {
+        let world = mc_world::MutableWorld::new(mc_world::DEFAULT_SEED);
+        let pig = mc_world::spec_by_name("pig").unwrap().entity_type_id;
+        ds.enqueue_mob_command(mc_world::MobCommand::Spawn {
+            entity_type_id: pig,
+            anchor: (0.5, 70.0, 0.5),
+            baby: false,
+            custom_name: None,
+        });
+        let (spawned, _) = ds.drain_mob_commands(&world);
+        assert_eq!(spawned.len(), 1, "pig spawn must drain");
+        spawned[0]
+    }
+
+    fn scan_mob_update(rx: &crossbeam_channel::Receiver<crate::QueuedPacket>, mob_id: i32) -> bool {
+        while let Ok(pkt) = rx.try_recv() {
+            if pkt.id == PLAY_UPDATE_MOB_EFFECT_S2C_ID {
+                if let Ok((v, _)) = UpdateMobEffect::decode_body(&pkt.body) {
+                    if v.entity_id == mob_id {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn p129_splash_hits_pig_and_notifies_known_viewer() {
+        use mc_world::potion_effects::{EFFECT_INSTANT_DAMAGE, EFFECT_STRENGTH};
+        let (hub, arx, _brx) = hub_pair();
+        let ds = test_drops("splash-pig");
+        ds.set_mobs_enabled(true);
+        let pig_id = spawn_pig(&ds);
+        let pig = ds.mob_get(pig_id).unwrap();
+        ds.mob_mark_known(1, pig_id);
+        // strength(holder 34) 落点即猪脚下：全效 3600 存入池条目，known 视者收包。
+        let _ = apply_splash(Some(&hub), &ds, pig.pos, 34);
+        let effs = ds.mob_entity_effects(pig_id);
+        assert_eq!(effs.len(), 1);
+        assert_eq!((effs[0].effect_id, effs[0].remaining), (EFFECT_STRENGTH, 3600));
+        assert!(
+            scan_mob_update(&arx, pig_id),
+            "known viewer must receive UpdateMobEffect for the pig"
+        );
+        // 瞬时 harming(26, amp0=6HP) 中心全量结算：hp 10->4，不存留效果条目。
+        let _ = apply_splash(Some(&hub), &ds, pig.pos, 26);
+        assert_eq!(ds.mob_get(pig_id).unwrap().hp, 4.0);
+        assert!(ds
+            .mob_entity_effects(pig_id)
+            .iter()
+            .all(|e| e.effect_id != EFFECT_INSTANT_DAMAGE));
+    }
+
+    #[test]
+    fn p129_cloud_applies_full_effect_to_pig_inside() {
+        use mc_world::potion_effects::EFFECT_STRENGTH;
+        let (hub, arx, _brx) = hub_pair();
+        let ds = test_drops("cloud-pig");
+        let pig_id = spawn_pig(&ds);
+        let pig = ds.mob_get(pig_id).unwrap();
+        ds.mob_mark_known(1, pig_id);
+        let _cloud = ds.spawn_lingering_cloud(pig.pos, 34).expect("spawn cloud");
+        // 等候 10 ticks（age%5==0 首次应用），云内生物得全效 3600。
+        for _ in 0..10 {
+            ds.tick_lingering_clouds(Some(&hub));
+        }
+        let effs = ds.mob_entity_effects(pig_id);
+        assert_eq!(effs.len(), 1, "cloud must affect the pig inside: {effs:?}");
+        assert_eq!((effs[0].effect_id, effs[0].remaining), (EFFECT_STRENGTH, 3600));
+        assert!(scan_mob_update(&arx, pig_id), "cloud apply must notify known viewer");
     }
 
     #[test]

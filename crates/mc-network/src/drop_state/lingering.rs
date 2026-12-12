@@ -9,8 +9,8 @@
 //! - 强度口径（本服定义并测试）：云内玩家得 holder 全表定时时长（无距离衰减，
 //!   与喷溅 4 格线性衰减不同；边界即半径）、瞬时量 ×0.5；同一玩家每 20 ticks
 //!   最多被同一云应用一次（`victims` 表），每次应用后半径 -0.5。
-//! - 受众：只对在线玩家（经既有活跃效果表 `apply_and_notify` 施加）；生物池
-//!   （P102）无效果状态模型，不挂效果（与 P114 喷溅残留同口径）。
+//! - 受众：在线玩家（经既有活跃效果表 `apply_and_notify` 施加）与生物池实体
+//!   （P129 起同口径：定时全效、瞬时 ×0.5、20 tick 再应用，载具除外）。
 //! - 生命周期：只在本内存池，**不落盘**（重启即消失，与效果云短命语义一致）；
 //!   推进只在全服唯一 ticker（`physics_tick` → `tick_lingering_clouds`），
 //!   连接侧只做视距差集发包（`crate::lingering_sync`），绝不推进云时间。
@@ -69,6 +69,8 @@ pub struct LingeringCloud {
     pub chunk: ChunkPos,
     /// conn_id → 下次可被本云应用的云年龄（再应用延迟表，纯内存）。
     pub(crate) victims: HashMap<u64, u64>,
+    /// P129：mob entity_id → 下次可被本云应用的云年龄（与玩家表同口径）。
+    pub(crate) mob_victims: HashMap<i32, u64>,
 }
 
 impl LingeringCloud {
@@ -94,10 +96,11 @@ impl CloudSyncedState {
     }
 }
 
-/// 一次应用计划（锁外施效用：持云快照的 holder 与受众 conn 集）。
+/// 一次应用计划（锁外施效用：持云快照的 holder 与受众 conn/mob 集）。
 struct CloudApplicationPlan {
     holder: u32,
     victims: Vec<u64>,
+    mob_victims: Vec<i32>,
 }
 
 impl DropState {
@@ -121,6 +124,7 @@ impl DropState {
             age_ticks: 0,
             chunk: mc_world::chunk_of_block(pos.0.floor() as i32, pos.2.floor() as i32),
             victims: HashMap::new(),
+            mob_victims: HashMap::new(),
         };
         self.lingering_clouds
             .lock()
@@ -154,6 +158,13 @@ impl DropState {
         let positions: Vec<(u64, (f64, f64, f64))> = hub
             .map(crate::potion_effects::splash_player_positions)
             .unwrap_or_default();
+        // P129：云内生物受众快照（非载具；判定式与玩家同口径：水平半径 + |dy|≤1）。
+        let mob_positions: Vec<(i32, (f64, f64, f64))> = self
+            .mob_snapshots()
+            .into_iter()
+            .filter(|m| !m.is_vehicle())
+            .map(|m| (m.id, m.pos))
+            .collect();
         let mut expired: Vec<i32> = Vec::new();
         let mut plans: Vec<CloudApplicationPlan> = Vec::new();
         {
@@ -207,10 +218,37 @@ impl DropState {
                             break;
                         }
                     }
-                    if !victims.is_empty() {
+                    // P129：生物受众同式判定与再应用延迟（radiusOnUse 同计）。
+                    cloud.mob_victims.retain(|_, next| *next > age);
+                    let mut mob_victims: Vec<i32> = Vec::new();
+                    if !discard {
+                        for &(mob_id, pos) in &mob_positions {
+                            if cloud.mob_victims.contains_key(&mob_id) {
+                                continue;
+                            }
+                            let dx = pos.0 - cloud.pos.0;
+                            let dz = pos.2 - cloud.pos.2;
+                            let r = cloud.radius as f64;
+                            if dx * dx + dz * dz > r * r {
+                                continue;
+                            }
+                            if (pos.1 - cloud.pos.1).abs() > CLOUD_VERTICAL_TOLERANCE {
+                                continue;
+                            }
+                            mob_victims.push(mob_id);
+                            cloud.mob_victims.insert(mob_id, reapply_at);
+                            cloud.radius += CLOUD_RADIUS_ON_USE;
+                            if cloud.radius < CLOUD_MIN_RADIUS {
+                                discard = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !victims.is_empty() || !mob_victims.is_empty() {
                         plans.push(CloudApplicationPlan {
                             holder: cloud.holder,
                             victims,
+                            mob_victims,
                         });
                     }
                 }
@@ -262,6 +300,21 @@ impl DropState {
                         {
                             affected.push(conn);
                         }
+                    }
+                }
+                // P129：生物受众同口径——定时全效时长、瞬时 ×0.5（apply 轨内结算）。
+                for &mob_id in &plan.mob_victims {
+                    for &(effect_id, base_duration, amplifier) in effects {
+                        let _ = crate::potion_effects::apply_to_mob_and_notify(
+                            Some(hub),
+                            self,
+                            mob_id,
+                            effect_id,
+                            amplifier,
+                            base_duration,
+                            EFFECT_FLAGS_POTION,
+                            CLOUD_INSTANT_FACTOR,
+                        );
                     }
                 }
                 for &(conn, ref state) in &health_changed {

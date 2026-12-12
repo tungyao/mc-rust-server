@@ -271,9 +271,25 @@ impl DropState {
                 self.tick_hostile_combat(world, &rest_for);
             } else {
                 // P102 原路径：关开关时逐字节不变（敌对规格也只按被动 hash 游走）。
-                let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
-                mobs.tick_with_support(rest_for);
-                drop(mobs);
+                // P129：改取完整 outcome 仅为转发到期效果事件（移动语义不变，
+                // 同 tick_with_support 内部路径），其余字段在此忽略。
+                let outcome = {
+                    let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+                    mobs.tick_with_support_and_targets(rest_for, |_| None)
+                };
+                if !outcome.effect_expired.is_empty() {
+                    let hub = self.hub.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                    if let Some(hub) = hub.as_deref() {
+                        for expired in &outcome.effect_expired {
+                            crate::potion_effects::send_mob_effect_remove_to_viewers(
+                                hub,
+                                self,
+                                expired.mob_id,
+                                expired.effect_id,
+                            );
+                        }
+                    }
+                }
             }
         }
         if !hostile_ran {

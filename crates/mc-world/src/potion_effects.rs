@@ -210,6 +210,37 @@ pub fn instant_health_amount(amplifier: i32) -> f32 {
     (4i32 << amplifier.clamp(0, 7)) as f32
 }
 
+/// P129：移动速度因子（纯函数；Speed 每级 +20%、Slowness 每级 -15%，两类乘积、
+/// 非负钳制；简化理想化口径，wiki `Speed`/`Slowness` 页逐级量级，非完整属性
+/// 修饰符系统）。须置于 `ActiveMobEffect` 定义之后调用方无碍（Rust 模块内顺序无关）；
+/// 无对应效果恒 1.0（既有移动路径逐字节不变）。定义在此仅为与周期常量同处。
+pub fn movement_speed_factor(effects: &[ActiveMobEffect]) -> f64 {
+    let amp_of = |id: i32| effects.iter().find(|e| e.effect_id == id).map(|e| e.amplifier);
+    let mut factor = 1.0f64;
+    if let Some(amp) = amp_of(EFFECT_SPEED) {
+        factor *= 1.0 + 0.20 * (amp.max(0) as f64 + 1.0);
+    }
+    if let Some(amp) = amp_of(EFFECT_SLOWNESS) {
+        factor *= (1.0 - 0.15 * (amp.max(0) as f64 + 1.0)).max(0.0);
+    }
+    factor.max(0.0)
+}
+
+/// P129：敌对近战基础伤害经 Strength（每级 +3）/ Weakness（每级 -4）修正后的
+/// 结果（纯函数；wiki `Strength`/`Weakness` 页逐级量级，钳到非负）。
+/// 先加 Strength 再减 Weakness（两者同存时净额结算，简化口径）。
+pub fn hostile_melee_damage(effects: &[ActiveMobEffect], base: f32) -> f32 {
+    let amp_of = |id: i32| effects.iter().find(|e| e.effect_id == id).map(|e| e.amplifier);
+    let mut damage = base.max(0.0);
+    if let Some(amp) = amp_of(EFFECT_STRENGTH) {
+        damage += 3.0 * (amp.max(0) as f32 + 1.0);
+    }
+    if let Some(amp) = amp_of(EFFECT_WEAKNESS) {
+        damage -= 4.0 * (amp.max(0) as f32 + 1.0);
+    }
+    damage.max(0.0)
+}
+
 /// Instant Damage 立即伤害量（HP）：I=6、II=12，公式 `6 << amp`（wiki Potion 页）；
 /// amp 钳到 0..=7。
 pub fn instant_damage_amount(amplifier: i32) -> f32 {
@@ -677,5 +708,28 @@ mod tests {
         // 有限不能压过无限（同级）。
         assert!(!f.merge_incoming(0, 9999, EFFECT_FLAGS_POTION));
         assert!(f.is_infinite());
+    }
+
+    #[test]
+    fn p129_movement_and_melee_factors_are_pure_and_clamped() {
+        let eff = |id: i32, amp: i32| ActiveMobEffect::new(id, amp, 100, EFFECT_FLAGS_POTION);
+        assert_eq!(movement_speed_factor(&[]), 1.0, "no effect: identity");
+        assert_eq!(movement_speed_factor(&[eff(EFFECT_SPEED, 0)]), 1.2);
+        assert_eq!(movement_speed_factor(&[eff(EFFECT_SPEED, 1)]), 1.4);
+        assert_eq!(movement_speed_factor(&[eff(EFFECT_SLOWNESS, 0)]), 0.85);
+        assert_eq!(movement_speed_factor(&[eff(EFFECT_SLOWNESS, 3)]), 0.4, "strong slowness IV");
+        let both = movement_speed_factor(&[eff(EFFECT_SPEED, 0), eff(EFFECT_SLOWNESS, 3)]);
+        assert!((both - 0.48).abs() < 1e-12, "factors multiply: {both}");
+        assert_eq!(movement_speed_factor(&[eff(EFFECT_SLOWNESS, 20)]), 0.0, "clamped at zero");
+        // 近战：base 2（本服敌对 constants）+Strength I(+3)=5；Weakness I(-4) 钳 0；
+        // 两者同存净额 1；无修正逐字节原值。
+        assert_eq!(hostile_melee_damage(&[], 2.0), 2.0);
+        assert_eq!(hostile_melee_damage(&[eff(EFFECT_STRENGTH, 0)], 2.0), 5.0);
+        assert_eq!(hostile_melee_damage(&[eff(EFFECT_STRENGTH, 1)], 2.0), 8.0);
+        assert_eq!(hostile_melee_damage(&[eff(EFFECT_WEAKNESS, 0)], 2.0), 0.0);
+        assert_eq!(
+            hostile_melee_damage(&[eff(EFFECT_STRENGTH, 0), eff(EFFECT_WEAKNESS, 0)], 2.0),
+            1.0
+        );
     }
 }
