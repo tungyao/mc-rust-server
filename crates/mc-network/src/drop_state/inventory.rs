@@ -28,6 +28,12 @@ impl DropState {
         *self.world_time.lock().unwrap_or_else(|p| p.into_inner()) = Some(time);
     }
 
+    /// P124：当前 redb store 的 Arc 句柄（`None` = legacy 无 store 模式；
+    /// 命令执行 `/gamerule` 经此决定是否落盘，见 `command_exec`）。
+    pub fn store_arc(&self) -> Option<Arc<mc_world::store::WorldStore>> {
+        self.store.clone()
+    }
+
     /// P54 A6：后台读取同一个状态（缺省新建一份，便于单测/legacy 入口）。
     pub fn world_time(&self) -> Arc<mc_world::world_time::WorldTimeState> {
         self.world_time.lock().unwrap_or_else(|p| p.into_inner())

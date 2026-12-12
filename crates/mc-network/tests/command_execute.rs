@@ -357,6 +357,60 @@ async fn suggestion_request_answers_with_literal_prefix_matches() {
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
+/// P124：`/gamerule` set/get 真生效于共享 `world_time`（ticker/爆炸/死亡共读
+/// 同一原子组）；未知规则与非 bool 值按现行错误口径回反馈且不断线。
+/// 本夹具 drops 为 legacy 无 store 模式，set/get 反馈须注明 `(not persisted)`；
+/// 落盘重启恢复另由 mc-world 单测与 gamerule_admin_e2e 覆盖。
+#[tokio::test]
+async fn gamerule_command_set_get_and_error_discipline_take_effect() {
+    let fx = spawn_fixture_async("gamerule", true).await;
+    let mut a = login_and_join(fx.addr, "CmdGR", 2).await;
+    drain_leftovers(&mut a).await;
+
+    // get 缺省（单段查询子集不变）。
+    send_chat_command(&mut a, "gamerule keepInventory").await;
+    let text = read_system_chat_until(&mut a, "keepInventory is false", "A(gr get default)").await;
+    assert!(text.contains("Game rule keepInventory is false"), "feedback: {text}");
+    assert!(text.contains("(not persisted)"), "legacy mode must note memory-only: {text}");
+
+    // set 真值落共享状态（非进程内私有 map）。
+    send_chat_command(&mut a, "gamerule keepInventory true").await;
+    let text = read_system_chat_until(&mut a, "set to true", "A(gr set true)").await;
+    assert!(text.contains("Game rule keepInventory set to true"), "feedback: {text}");
+    assert!(text.contains("(not persisted)"), "legacy mode must note memory-only: {text}");
+    assert_eq!(fx.world_time.gamerule("keepInventory"), Some(true), "shared state must change");
+
+    // doDaylightCycle 同口径落共享状态，随后恢复默认（tick 恢复推进）。
+    send_chat_command(&mut a, "gamerule doDaylightCycle false").await;
+    let _ = read_system_chat_until(&mut a, "doDaylightCycle set to false", "A(gr daylight)").await;
+    assert_eq!(fx.world_time.gamerule("doDaylightCycle"), Some(false));
+
+    // 未知规则（含本轮范围外原版名）：明确未知反馈，不新建、不改状态。
+    send_chat_command(&mut a, "gamerule noSuchRule_xyz true").await;
+    let text = read_system_chat_until(&mut a, "Unknown gamerule: noSuchRule_xyz", "A(gr unknown)").await;
+    assert!(text.contains("Unknown gamerule"), "feedback: {text}");
+    send_chat_command(&mut a, "gamerule doFireTick true").await;
+    let _ = read_system_chat_until(&mut a, "Unknown gamerule: doFireTick", "A(gr out of scope)").await;
+    assert_eq!(fx.world_time.gamerule("doFireTick"), None);
+
+    // 非 bool 值：parse 层现行口径拒绝（InvalidBool)，状态不变。
+    send_chat_command(&mut a, "gamerule keepInventory yes").await;
+    let text = read_system_chat_until(&mut a, "Invalid bool value", "A(gr bad bool)").await;
+    assert!(text.contains("yes"), "feedback must echo bad value: {text}");
+    assert_eq!(fx.world_time.gamerule("keepInventory"), Some(true), "bad bool must not change state");
+
+    // 不断线：其后 get 读回真值；再恢复两条缺省收尾。
+    send_chat_command(&mut a, "gamerule keepInventory").await;
+    let _ = read_system_chat_until(&mut a, "keepInventory is true", "A(gr get true)").await;
+    send_chat_command(&mut a, "gamerule keepInventory false").await;
+    let _ = read_system_chat_until(&mut a, "keepInventory set to false", "A(gr restore keep)").await;
+    send_chat_command(&mut a, "gamerule doDaylightCycle true").await;
+    let _ = read_system_chat_until(&mut a, "doDaylightCycle set to true", "A(gr restore daylight)").await;
+    assert_eq!(fx.world_time.gamerule("keepInventory"), Some(false));
+    assert_eq!(fx.world_time.gamerule("doDaylightCycle"), Some(true));
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
 #[tokio::test]
 async fn command_execute_off_ignores_packets_without_disconnect() {
     let fx = spawn_fixture_async("off", false).await;

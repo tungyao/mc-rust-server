@@ -899,3 +899,51 @@
         }
         assert!(drain(&rx).is_empty(), "settled weather must not re-emit final packets");
     }
+
+    /// P124：`doDaylightCycle=false` 时唯一 ticker 不再发周期 `set_time` 且
+    /// 相位冻结（不 sleep：逐次 `physics_tick` 驱动）；手动 `set_tick` 改相位
+    /// 本身不发包（发包在 admin/命令调用方直发，本测只钉 ticker 周期同步门）。
+    /// 恢复规则后入夜点同步照常发出。
+    #[test]
+    fn p124_physics_tick_daylight_off_suppresses_periodic_set_time() {
+        use mc_world::world_time::{WorldTimeState, DEFAULT_NIGHT_TICK, TIME_SYNC_INTERVAL_TICKS};
+        let world = MutableWorld::new(1);
+        let st = DropState::new(std::env::temp_dir(), 1);
+        let hub = Arc::new(crate::BroadcastHub::new());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        hub.register(42, tx, 2, (0.5, 70.0, 0.5));
+        st.set_hub(Arc::clone(&hub));
+        let time = Arc::new(WorldTimeState::from_seed(777));
+        time.set_auto_cycle(true);
+        time.set_time_sync(true);
+        st.set_world_time(Arc::clone(&time));
+
+        let drain = |rx: &crossbeam_channel::Receiver<crate::QueuedPacket>| -> Vec<crate::QueuedPacket> {
+            let mut out = Vec::new();
+            while let Ok(pkt) = rx.try_recv() {
+                out.push(pkt);
+            }
+            out
+        };
+        // 关昼夜：置于入夜前一 tick——开时下一 tick 必发 set_time，关时全程静默
+        // 且 tick 不动（手动 set_tick 只改状态值，不经 ticker 发包）。
+        time.set_gamerule(mc_world::gamerules::RULE_DO_DAYLIGHT_CYCLE, false, None).unwrap();
+        time.set_tick(DEFAULT_NIGHT_TICK - 1);
+        for _ in 0..10 {
+            st.physics_tick(&world);
+            assert!(drain(&rx).is_empty(), "daylight off: ticker must send no periodic set_time");
+            assert_eq!(time.tick(), DEFAULT_NIGHT_TICK - 1, "phase frozen in ticker");
+        }
+        // 同理周期整点（1200）不发包。
+        time.set_tick(TIME_SYNC_INTERVAL_TICKS - 1);
+        st.physics_tick(&world);
+        assert!(drain(&rx).is_empty(), "daylight off: periodic sync point must stay silent");
+        // 恢复缺省：入夜点同步照常（恰一包 set_time(13000, true)）。
+        time.set_gamerule(mc_world::gamerules::RULE_DO_DAYLIGHT_CYCLE, true, None).unwrap();
+        time.set_tick(DEFAULT_NIGHT_TICK - 1);
+        st.physics_tick(&world);
+        let pkts = drain(&rx);
+        assert_eq!(pkts.len(), 1, "restored daylight must sync at nightfall: {pkts:?}");
+        assert_eq!(pkts[0].id, mc_protocol::packets::PLAY_SET_TIME_ID);
+        assert_eq!(i64::from_be_bytes(pkts[0].body[..8].try_into().unwrap()), DEFAULT_NIGHT_TICK);
+    }

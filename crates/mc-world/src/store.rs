@@ -88,6 +88,12 @@ const META_WEATHER_SEGMENT_WEATHER: &str = "weather_seg_weather";
 const META_WEATHER_SEGMENT_LEFT: &str = "weather_seg_left";
 const META_WEATHER_MANUAL_LEFT: &str = "weather_manual_left";
 const META_WEATHER_UNTIL: &str = "weather_until";
+/// P124 gamerule 四条真系统（meta 四键组，与 P122 六键组同先例：世界级单例
+/// 元数据；缺键 = 原版默认，值 u64 0/1 与 `world_time`/`weather` 同编码）。
+const META_GAMERULE_DO_DAYLIGHT_CYCLE: &str = "gamerule_do_daylight_cycle";
+const META_GAMERULE_DO_WEATHER_CYCLE: &str = "gamerule_do_weather_cycle";
+const META_GAMERULE_MOB_GRIEFING: &str = "gamerule_mob_griefing";
+const META_GAMERULE_KEEP_INVENTORY: &str = "gamerule_keep_inventory";
 
 /// 日志操作码（与 `Op` 一一对应，落盘 u8）。
 pub mod op_code {
@@ -189,6 +195,7 @@ mod p54;
 mod p103;
 mod p114; // P114：redb `mob_effects` 表（活跃药水效果；旧库缺表按空）
 mod p121; // P121：redb `trade_states` 表（村民交易状态；旧库缺表按满库存默认）
+mod p124; // P124：redb meta gamerule 四键组（世界级单例；旧库缺键按原版默认）
 pub use p54::{
     brew_session_key, campfire_state_key, chest_state_key, craft_container_key, enchant_session_key,
     furnace_session_key, smith_session_key, stone_session_key, CraftSnapshot, WorldTimeCycleRecord,

@@ -8,6 +8,7 @@ pub mod drops;
 pub mod enchanting; // P106：附魔台纯逻辑（holder 常量 + 确定性选附魔 + 组件写入）
 pub mod fluid;
 pub mod furnace; // P68：炉子全家（smelting/blasting/smoking/campfire，tag 展开）
+pub mod gamerules; // P124：全服 gamerule 真系统（4 条 bool 规则原子状态 + 值快照）
 pub mod inventory;
 pub mod inventory_components; // P100：通用组件保真扩展（StackWithComponents + 存档块 + 搬运 API）
 pub mod inventory_potion; // P77：背包组分扩展（与 inventory 同体的组分 helpers，拆分避预算）
@@ -52,6 +53,7 @@ pub use mob::{
     HOSTILE_ATTACK_DAMAGE, HOSTILE_ATTACK_RANGE, HOSTILE_CHASE_SPEED, KNOCKBACK_DAMPING,
     KNOCKBACK_EPS, vehicle_specs,
 };
+pub use gamerules::{GameRuleValues, GameRulesState, GAMERULE_RULES};
 pub use inventory::PlayerInventory;
 pub use inventory_components::StackWithComponents;
 pub use trading::{
