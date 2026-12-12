@@ -1280,6 +1280,7 @@ export const Dashboard = {
       { label: '僵尸 hostile', value: 'zombie' },
       { label: '骷髅 hostile', value: 'skeleton' },
       { label: '蜘蛛 hostile', value: 'spider' },
+      { label: '苦力怕 hostile', value: 'creeper' },
       { label: '村民 villager', value: 'villager' },
     ];
     const mobCategoryOptions = [
