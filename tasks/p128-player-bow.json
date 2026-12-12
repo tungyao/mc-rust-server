@@ -1,13 +1,18 @@
 {
   "id": "p128-player-bow",
   "title": "p128 玩家持弓:拉弓蓄力+松开射箭(复用P125箭池,RELEASE_USE_ITEM序号已确认)",
-  "status": "todo",
+  "status": "done",
   "owner": "subagent-p128",
   "priority": "p3",
   "deps": [],
   "branch": "p128-player-bow",
   "created": "2026-12-12T08:42:23+00:00",
-  "updated": "2026-12-12T08:42:23+00:00",
-  "detail": "",
-  "files": []
+  "updated": "2026-12-12T08:58:15+00:00",
+  "detail": "玩家持弓:RELEASE=6沿P117三源,右键UseItem蓄力分表pending_bows(与喝药分开),松开按pull=(t^2+2t)/3 t=min(tick,20)/20简化曲线(20t满弓)发射,最低拉力0.1不射,生存扣箭创造不消耗,切槽/断线取消;复用P125箭池、独立伤害入池,同ticker推进;十字弓/拉弓动画/UseItemOn路径未做;04a6323;world347+network343+bow7+drink5+potion11+skeleton1(合并后)",
+  "files": [
+    "login_route/bow.rs",
+    "drop_state/bow_hold.rs",
+    "projectile.rs",
+    "tests/player_bow_e2e.rs"
+  ]
 }

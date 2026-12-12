@@ -309,3 +309,4 @@
 - [2026-12-12 08:42 UTC] agent=subagent-p130 task=p130-villager-reputation status=todo detail=p130 村民声望:per-player声望落盘+special_price折价(P108/P121残留,无AI/职业) files=
 - [2026-12-12 08:42 UTC] agent=subagent-p131 task=p131-vehicle-buoyancy status=todo detail=p131 载具浮力:船随水面浮沉(矿车轨道视可行性,P107残留) files=
 - [2026-12-12 08:42 UTC] agent=subagent-p132 task=p132-creeper-swell status=todo detail=p132 苦力怕真swell元数据:双源核实index后替换flags闪烁代偿(P120残留) files=
+- [2026-12-12 08:58 UTC] agent=subagent-p128 task=p128-player-bow status=done detail=玩家持弓:RELEASE=6沿P117三源,右键UseItem蓄力分表pending_bows(与喝药分开),松开按pull=(t^2+2t)/3 t=min(tick,20)/20简化曲线(20t满弓)发射,最低拉力0.1不射,生存扣箭创造不消耗,切槽/断线取消;复用P125箭池、独立伤害入池,同ticker推进;十字弓/拉弓动画/UseItemOn路径未做;04a6323;world347+network343+bow7+drink5+potion11+skeleton1(合并后) files=login_route/bow.rs,drop_state/bow_hold.rs,projectile.rs,tests/player_bow_e2e.rs
