@@ -82,6 +82,25 @@ pub struct ChestWatch {
     pub second: Option<(i32, i32, i32)>,
 }
 
+/// P126 末影箱异空间：内容按**玩家身份**唯一（内存键 = 主身份字符串，
+/// 落盘键 `ender|<identity>` 双键镜像，见 `drop_state::ender_chest`），
+/// 与被打开方块的坐标无关——同一玩家在任意末影箱看到同一份 27 槽，
+/// 不同玩家互不可见。每格只存 `(物品 id, 数量)`（与普通箱同简化口径）。
+#[derive(Debug, Clone)]
+pub struct EnderChestSession {
+    pub slots: [Option<(i32, i32)>; 27],
+}
+
+/// P126 末影箱观看登记（conn 登记）：`owner` 是内容键（主身份），
+/// `pos` 仅是开窗来源方块坐标（发 0x06 与破坏时关窗定位用），**不参与
+/// 内容寻址**。与 [`ChestWatch`] 分表登记、互斥（一 conn 同时只看一种
+/// 窗口 6），观看者同步按种类隔离（末影内容永不广播给坐标箱观看者）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnderChestWatch {
+    pub owner: String,
+    pub pos: (i32, i32, i32),
+}
+
 impl ChestWatch {
     /// 布局内全部箱子坐标（单格 1 个、双格 [first, second]）。
     pub fn positions(&self) -> Vec<(i32, i32, i32)> {

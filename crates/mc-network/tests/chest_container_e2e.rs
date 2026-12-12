@@ -188,6 +188,153 @@ async fn serve_chest(
     (spawn_server(config).await, drops, mutable)
 }
 
+/// P126 末影箱 socket e2e 用服务端：与 `serve_chest` 同预置，
+/// 仅手持栈换成末影箱 ×2（放一只、破坏后原位再放一只验证异空间留存）。
+async fn serve_ender(
+    dir: &std::path::Path,
+    user: &str,
+) -> (std::net::SocketAddr, Arc<DropState>, Arc<MutableWorld>) {
+    let mut inv = PlayerInventory::new();
+    inv.set_slot(36, Some((mc_world::drops::ITEM_ENDER_CHEST, 2)));
+    inv.set_slot(9, Some((mc_world::drops::ITEM_DIRT, 5)));
+    inv.save_to_dir(dir, user, DEFAULT_SEED).unwrap();
+    let mutable = Arc::new(MutableWorld::new(DEFAULT_SEED));
+    let cache = Arc::new(ChunkCache::new(DEFAULT_SEED, 64).with_mutable(Arc::clone(&mutable)));
+    let drops = Arc::new(DropState::new(dir.to_path_buf(), DEFAULT_SEED));
+    let config = NetConfig::new(100, "p126-ender".into(), Arc::new(AtomicUsize::new(0)))
+        .with_view_distance(2)
+        .with_chunk_cache(cache)
+        .with_mutable_world(Arc::clone(&mutable))
+        .with_drops(Arc::clone(&drops))
+        .with_hub(Arc::new(BroadcastHub::new()))
+        .with_chest_container(true);
+    (spawn_server(config).await, drops, mutable)
+}
+
+/// 退到目标 3 格外 STOP 挖掘，读到首个掉落实体即停（末影破坏只掉本体）。
+async fn dig_block_to_air_once(
+    s: &mut tokio::net::TcpStream,
+    tx: i32,
+    ty: i32,
+    tz: i32,
+) -> (usize, bool) {
+    send_pos_y(s, tx as f64 + 3.5, ty as f64, tz as f64 + 0.5).await;
+    let mut body = Vec::new();
+    packets::PlayerAction {
+        status: 3,
+        x: tx,
+        y: ty,
+        z: tz,
+        face: 1,
+        sequence: 91,
+    }
+    .encode_body(&mut body);
+    mc_network::framing::write_packet(s, packets::PLAY_PLAYER_ACTION_C2S_ID, &body)
+        .await
+        .unwrap();
+    let mut spawns = 0usize;
+    let mut saw_block_update = false;
+    for _ in 0..60 {
+        let (id, _body) = read_frame_timeout(s, Duration::from_secs(5)).await.unwrap();
+        if id == packets::PLAY_BLOCK_UPDATE_S2C_ID {
+            saw_block_update = true;
+        }
+        if id == packets::PLAY_SPAWN_ENTITY_S2C_ID {
+            spawns += 1;
+            if spawns >= 1 {
+                break;
+            }
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    (spawns, saw_block_update)
+}
+
+/// P126 末影箱 socket e2e：放末影箱（不开窗）→ 右键开窗 6（menu 2 /
+/// 标题 "Ender Chest"）→ 存入泥土 → 关窗 → 破坏方块只掉本体、内容
+/// 不 spill → 原位再放一只并重开，异空间泥土仍在。
+#[tokio::test]
+async fn ender_chest_open_store_break_keeps_contents() {
+    let dir = std::env::temp_dir().join(format!("mc-p126-ender-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (addr, drops, mutable) = serve_ender(&dir, "EnderE2E").await;
+    let mut s = login_and_join(addr, "EnderE2E", 2).await;
+
+    // 放末影箱：手持末影箱物品走通用放置（沿用 place_chest_on 的包序）。
+    let place_ids = place_chest(&mut s).await;
+    assert!(place_ids.contains(&packets::PLAY_BLOCK_CHANGED_ACK_S2C_ID));
+    assert!(
+        !place_ids.contains(&packets::PLAY_OPEN_SCREEN_S2C_ID),
+        "placing an ender chest must not open a GUI"
+    );
+    let (sx, sy, sz) = spawn_block();
+    assert_eq!(mutable.get(sx, sy, sz), mc_world::drops::ENDER_CHEST_BLOCK_ID);
+
+    // 右键：menu=generic_9x3=2、标题 Ender Chest、0x06（type=3）+ 63 槽。
+    let (open, content, ids) = right_click_chest(&mut s, 44).await;
+    assert_eq!(open.window_id, WINDOW_ID);
+    assert_eq!(open.menu_type, 2, "generic_9x3 dual-source for ender chest");
+    assert_eq!(open.title, "Ender Chest");
+    assert_eq!(content.slots.len(), 63, "27 ender + 36 player slots");
+    assert!(
+        ids.contains(&packets::PLAY_BLOCK_ENTITY_DATA_S2C_ID),
+        "opening an ender chest sends block_entity_data 0x06 (type=ender=3)"
+    );
+
+    // 存入：背包窗口 27 拿起 5 泥土 -> 异空间槽 0 放下。
+    send_click(&mut s, 1, 27, 0, packets::CLICK_PICKUP).await;
+    let c = read_content_window(&mut s, WINDOW_ID).await;
+    assert_eq!(c.carried, stack(mc_world::drops::ITEM_DIRT, 5));
+    send_click(&mut s, 2, 0, 0, packets::CLICK_PICKUP).await;
+    let c = read_content_window(&mut s, WINDOW_ID).await;
+    assert_eq!(c.slots[0], stack(mc_world::drops::ITEM_DIRT, 5));
+
+    close_chest_window(&mut s).await;
+
+    // 破坏：只掉末影箱本体 ×1，泥土不 spill（异空间留存不在掉落池）。
+    let (spawns, saw_update) = dig_block_to_air_once(&mut s, sx, sy, sz).await;
+    assert!(saw_update, "dig must broadcast the ender chest removal");
+    assert!(spawns >= 1, "ender chest itself must drop ({spawns} spawns)");
+    assert_eq!(mutable.get(sx, sy, sz), mc_world::AIR_BLOCK_ID);
+    {
+        let items = drops.items.lock().unwrap();
+        let stacks: Vec<(i32, i32)> = items
+            .ids()
+            .iter()
+            .filter_map(|id| items.get(*id))
+            .filter(|e| {
+                e.pos.0 > sx as f64 - 2.0
+                    && e.pos.0 < sx as f64 + 2.0
+                    && e.pos.2 > sz as f64 - 2.0
+                    && e.pos.2 < sz as f64 + 2.0
+            })
+            .map(|e| (e.item_id, e.count))
+            .collect();
+        assert!(
+            stacks.contains(&(mc_world::drops::ITEM_ENDER_CHEST, 1)),
+            "ender chest block drop missing: {stacks:?}"
+        );
+        assert!(
+            !stacks.contains(&(mc_world::drops::ITEM_DIRT, 5)),
+            "ender contents must NOT spill on break: {stacks:?}"
+        );
+    }
+
+    // 原位再放一只并重开：异空间泥土完好（破坏不删玩家键）。
+    place_chest_on(&mut s, sx, sy, sz, false).await;
+    assert_eq!(mutable.get(sx, sy, sz), mc_world::drops::ENDER_CHEST_BLOCK_ID);
+    let (open2, content2, _ids2) = right_click_chest_at(&mut s, sx, sy, sz, 45).await;
+    assert_eq!(open2.menu_type, 2);
+    assert_eq!(open2.title, "Ender Chest");
+    assert_eq!(
+        content2.slots[0],
+        stack(mc_world::drops::ITEM_DIRT, 5),
+        "ender contents must survive block break + replace"
+    );
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn chest_place_open_store_close_reopen_and_break_spills_contents() {
     let dir = std::env::temp_dir().join(format!("mc-p96-chest-e2e-{}", std::process::id()));

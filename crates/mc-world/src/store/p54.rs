@@ -78,6 +78,17 @@ pub fn chest_state_key(pos: (i32, i32, i32)) -> String {
     format!("chest|{},{},{}", pos.0, pos.1, pos.2)
 }
 
+/// P126：末影箱异空间键（按玩家，不按坐标）。与 `chest|...` 共用同一张
+/// `block_entities` 表、只换前缀的理由：沿用 P70/P96 在同表加前缀的先例
+/// （`save/load_raw_block_entity` 现成、旧库缺键默认空箱、扫描互不串扰），
+/// 不另立表、不升 SCHEMA_VERSION。键形为 `ender|<identity>`，其中 identity
+/// 是双键镜像的一把身份（稳定 UUID 主键 / 用户名镜像，见 mc-network
+/// `drop_state::ender_chest` 的落盘口径，与背包/成就 P59/P103 一致）；
+/// 单玩家恰好一把异空间 27 槽，与被打开的方块坐标无关。
+pub fn ender_chest_key(identity: &str) -> String {
+    format!("ender|{identity}")
+}
+
 fn encode_craft_snapshot(s: &CraftSnapshot) -> Vec<u8> {
     let mut out = Vec::new();
     let owner = s.owner.as_bytes();

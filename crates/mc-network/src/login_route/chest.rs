@@ -58,8 +58,27 @@
 //! （只动自己背包/光标）不广播。无 hub 的旧入口同步包无处投递（单连接
 //! 模式下也无人可同步）。断线/关窗清 watching 沿用 P96 口径。
 //!
-//! 残留（MVP 不做）：末影箱 per-player 背包（`is_chest_block` 明确排除，
-//! P115 维持不做）、拖拽分堆（QUICK_CRAFT 中间步静默、落子 no-op）、
+//! 末影箱（P126）：菜单与标题双源核实后接线，与坐标箱同走窗口 6 但
+//! 会话分表隔离。菜单：**没有独立的末影菜单类型**——源 1（jar）
+//! `MenuType.<clinit>` 注册序 `generic_9x1..9x6(0–5)` 全表无 ender 项、
+//! 且 vanilla 26.3 `ChestMenu.threeRows(container…)` 以
+//! `MenuType.GENERIC_9x3` 构造（与单箱同链）；源 2（Pumpkin master
+//! 只读参照）`WindowType` 枚举序 Generic9x1/9x2/Generic9x3… 无 Ender
+//! 变体、Generic9x3 下标同为 2。另 minecraft.wiki 协议 Inventory 页
+//! 明文「type 2 generic_9x3 用于 Ender Chest」互证，三源同得
+//! **generic_9x3 = 2**（复用 `GENERIC_9X3_MENU_TYPE_ID`，不新增菜单型）。
+//! 标题双源：wiki 末影箱 GUI 通称 + lang 键 `container.enderchest` =
+//! "Ender Chest"（与单箱 "Chest"/双格 "Large Chest" 同纯文本口径）。
+//! BlockEntityData 类型 = **3**（提取表 `block_entity_types[3]` +
+//! `BlockEntityTypes` 注册序 FURNACE→CHEST→TRAPPED→ENDER，双源见
+//! `mc_protocol::packets::play_block_entity` 文件头）。
+//! 内容 per-player：见 `drop_state::ender_chest`（键 `ender|<identity>`
+//! 双键镜像，破坏不 spill、相邻不合并、观看同步恒为空——末影变更绝
+//! 不广播给同坐标的双格/单格坐标箱观看者，反之亦然）。
+//! 破坏掉落按现行掉落表（同名物品 ×1，`drops_for_block` 口径）不变；
+//! vanilla 非精准采集掉 8 黑曜石的偏差本轮不做（残留）。
+//!
+//! 残留（MVP 不做）：拖拽分堆（QUICK_CRAFT 中间步静默、落子 no-op）、
 //! 双击收集（PICKUP_ALL）、潜行右键贴箱放置（与炉子等现有开窗分支同
 //! 口径：身份不分 sneak）、箱内存药水类型（potion_contents 与炉子输入格
 //! 同简化，进箱成无组分瓶）、箱子上方压实心方块/猫坐时 vanilla 禁开窗
@@ -67,7 +86,7 @@
 //! 无强制回滚其客户端预测（关窗后重开即拉齐）。
 
 use crate::broadcast::QueuedPacket;
-use crate::drop_state::{ChestSession, ChestWatch, DropState};
+use crate::drop_state::{ChestWatch, DropState};
 use mc_protocol::packets;
 use mc_world::drops::ChestLayout;
 
@@ -84,6 +103,8 @@ pub const INV_END: i16 = 62;
 pub const CHEST_GUI_TITLE: &str = "Chest";
 /// 双格箱界面标题（vanilla `container.chestDouble` 英文文案）。
 pub const DOUBLE_CHEST_GUI_TITLE: &str = "Large Chest";
+/// 末影箱界面标题（vanilla `container.enderchest` 英文文案；双源见文件头）。
+pub const ENDER_CHEST_GUI_TITLE: &str = "Ender Chest";
 /// 满栈上限（与 `PlayerInventory` 同口径：物品表统一 64）。
 const MAX_STACK: i32 = 64;
 
@@ -155,7 +176,12 @@ fn chest_cell_slot(cell: Option<(i32, i32)>) -> packets::Slot {
 }
 
 /// 组箱子全量同步包（0x12）：箱格区（单 27 / 双 54）+ 背包镜像 + carried。
+/// P126：本连接在看末影箱（`ender_watch`）时分发到末影全量（异空间 27 格），
+/// 与坐标箱布局互斥——两条路径的观看登记分表，此处按登记种类二选一。
 pub fn build_chest_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
+    if ds.ender_watch(conn).is_some() {
+        return build_ender_content_body(ds, conn);
+    }
     let watch = ds.chest_layout(conn)?;
     let chest_count = layout_chest_count(&watch);
     let (slots, carried, state) = ds.with_inventory(conn, |inv| {
@@ -171,6 +197,33 @@ pub fn build_chest_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
     }
     for w in chest_count as i16..(chest_count + 36) as i16 {
         if let Some(p) = inv_slot(w, chest_count) {
+            window_slots[w as usize] = slots[p as usize].clone();
+        }
+    }
+    let mut body = Vec::new();
+    packets::SetContainerContent {
+        window_id: WINDOW_ID,
+        state_id: state,
+        slots: window_slots,
+        carried,
+    }
+    .encode_body(&mut body);
+    Some(body)
+}
+
+/// 组末影箱全量同步包（0x12）：异空间 27 格 + 背包镜像（27..=62）+ carried，
+/// 槽位布局与单格坐标箱完全同形（generic_9x3）。
+pub fn build_ender_content_body(ds: &DropState, conn: u64) -> Option<Vec<u8>> {
+    let session = ds.ender_session(conn)?;
+    let (slots, carried, state) = ds.with_inventory(conn, |inv| {
+        (inv.to_protocol_slots(), inv.cursor_slot(), inv.next_state())
+    })?;
+    let mut window_slots = vec![packets::Slot::empty(); CHEST_SLOT_COUNT + 36];
+    for (i, cell) in session.slots.iter().enumerate() {
+        window_slots[i] = chest_cell_slot(*cell);
+    }
+    for w in CHEST_SLOT_COUNT as i16..(CHEST_SLOT_COUNT + 36) as i16 {
+        if let Some(p) = inv_slot(w, CHEST_SLOT_COUNT) {
             window_slots[w as usize] = slots[p as usize].clone();
         }
     }
@@ -249,6 +302,43 @@ pub fn open_chest_gui(
     Some(out)
 }
 
+/// P126 打开末影箱 GUI：登记观看（owner 键，`pos` 仅来源坐标）->
+/// `BlockEntityData(0x06)`（type=ender_chest=3、空组分、坐标 = 被点方块）
+/// + `OpenScreen(0x3c)`（menu=generic_9x3=2、标题 "Ender Chest"）
+/// + `Content(0x12)`（63 槽）。相邻末影箱不合并：布局恒单格 27 槽，
+/// 调用方禁止对末影箱走 `chest_layout_at` 双格判定。
+/// 无身份/无背包时返回 None 不发包（坐标箱同口径）。
+pub fn open_ender_chest_gui(
+    ds: &DropState,
+    conn: u64,
+    pos: (i32, i32, i32),
+) -> Option<Vec<QueuedPacket>> {
+    if ds.with_inventory(conn, |_| ()).is_none() {
+        return None;
+    }
+    if !ds.open_ender_chest(conn, pos) {
+        return None;
+    }
+    let content = build_ender_content_body(ds, conn)?;
+    Some(vec![
+        QueuedPacket {
+            id: packets::PLAY_BLOCK_ENTITY_DATA_S2C_ID,
+            body: build_block_entity_data_body(pos, packets::ENDER_CHEST_BLOCK_ENTITY_TYPE_ID),
+        },
+        QueuedPacket {
+            id: packets::PLAY_OPEN_SCREEN_S2C_ID,
+            body: build_open_screen_body(
+                packets::GENERIC_9X3_MENU_TYPE_ID,
+                ENDER_CHEST_GUI_TITLE,
+            ),
+        },
+        QueuedPacket {
+            id: packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID,
+            body: content,
+        },
+    ])
+}
+
 /// 把 `(id, count)` 放进箱子：先合同物空格补满、再进空槽（与背包 `add_item`
 /// 同口径）。返回放不下剩余量。
 fn insert_into_chest(
@@ -285,13 +375,13 @@ fn insert_into_chest(
 /// 同语义，炉子输入格同款写法）。光标组分不保持（`set_cursor` 清组分，
 /// 与炉子一致，见头注残留）。
 fn pickup_chest_slot(
-    s: &mut ChestSession,
+    slots: &mut [Option<(i32, i32)>; CHEST_SLOT_COUNT],
     inv: &mut mc_world::PlayerInventory,
     slot: usize,
     button: i8,
 ) {
     let mut cursor = inv.cursor();
-    let mut cell = s.slots[slot];
+    let mut cell = slots[slot];
     if button == 0 {
         match (cell, cursor) {
             (None, None) => {}
@@ -342,7 +432,7 @@ fn pickup_chest_slot(
             _ => {}
         }
     }
-    s.slots[slot] = cell;
+    slots[slot] = cell;
     inv.set_cursor(cursor);
 }
 
@@ -368,6 +458,20 @@ pub fn apply_click_and_sync(
     conn: u64,
     click: &packets::ContainerClick,
 ) -> (bool, Option<(i32, i32, Option<u32>)>, Vec<(u64, QueuedPacket)>) {
+    // P126 会话种类隔离（硬门禁）：末影观看者走异空间路径且**恒不产生
+    // 观看者同步包**——返回的同步列表为空，同坐标的坐标箱观看者（及
+    // 任何他人）收不到末影格变更；反向由下方坐标路径的登记分表保证
+    //（`chest_viewers_of` 只枚举 `chest_watch`，从不枚举末影观看者）。
+    if ds.ender_watch(conn).is_some() {
+        if click.container_id != WINDOW_ID {
+            return (false, None, Vec::new());
+        }
+        let (handled, thrown) = apply_ender_click_inner(ds, conn, click);
+        if handled {
+            ds.persist_ender_chest(conn);
+        }
+        return (handled, thrown, Vec::new());
+    }
     let Some(watch) = ds.chest_layout(conn) else {
         return (false, None, Vec::new());
     };
@@ -411,6 +515,11 @@ pub fn apply_click_and_sync(
     }
     let mut sync = Vec::new();
     for viewer in viewers {
+        // P126 隔离守卫：末影观看者（正常由互斥登记不可能同时在坐标表）
+        // 绝不接收坐标箱差分同步。
+        if ds.ender_watch(viewer).is_some() {
+            continue;
+        }
         let Some(vwatch) = ds.chest_layout(viewer) else { continue };
         // state_id 取收件人自己的下一状态号（同一批包共用一次取号）。
         let mut state: Option<i32> = None;
@@ -455,7 +564,9 @@ fn apply_click_inner(
         match click.click_type {
             packets::CLICK_PICKUP => {
                 ds.with_chest_at(pos, |s| {
-                    ds.with_inventory(conn, |inv| pickup_chest_slot(s, inv, slot, click.button));
+                    ds.with_inventory(conn, |inv| {
+                        pickup_chest_slot(&mut s.slots, inv, slot, click.button)
+                    });
                 });
                 return (true, None);
             }
@@ -558,6 +669,112 @@ fn apply_click_inner(
             }
             _ => {
                 // PICKUP/SWAP 等：直接走背包既有准测（p 已在 9..=44 可操作区）。
+                ds.with_inventory(conn, |inv| {
+                    inv.apply_click(p, click.button, click.click_type);
+                });
+                return (true, None);
+            }
+        }
+    }
+    (false, None)
+}
+
+/// P126 末影箱点击内层：27 异空间格（0..=26）+ 背包镜像（27..=62），
+/// 操作语义与单格坐标箱逐项同形（PICKUP/QUICK_MOVE/SWAP/THROW），
+/// 落子目标是调用者自己的异空间（`with_ender_chest`），不是坐标格。
+/// 拖拽/双击收集等残留与坐标箱同口径 no-op（调用方发全量回滚预测）。
+fn apply_ender_click_inner(
+    ds: &DropState,
+    conn: u64,
+    click: &packets::ContainerClick,
+) -> (bool, Option<(i32, i32, Option<u32>)>) {
+    // 异空间格区（0..=26）。
+    if (0..27).contains(&click.slot) {
+        let slot = click.slot as usize;
+        match click.click_type {
+            packets::CLICK_PICKUP => {
+                ds.with_ender_chest(conn, |s| {
+                    ds.with_inventory(conn, |inv| {
+                        pickup_chest_slot(&mut s.slots, inv, slot, click.button)
+                    });
+                });
+                return (true, None);
+            }
+            packets::CLICK_QUICK_MOVE => {
+                ds.with_ender_chest(conn, |s| {
+                    if let Some((id, count)) = s.slots[slot].take() {
+                        ds.with_inventory(conn, |inv| {
+                            let left = inv.add_item(id, count);
+                            if left > 0 {
+                                s.slots[slot] = Some((id, left));
+                            }
+                        });
+                    }
+                });
+                return (true, None);
+            }
+            packets::CLICK_SWAP => {
+                let hidx = match click.button {
+                    0..=8 => 36usize + click.button as usize,
+                    40 => 45usize,
+                    _ => return (true, None),
+                };
+                ds.with_ender_chest(conn, |s| {
+                    ds.with_inventory(conn, |inv| {
+                        let hot = inv.get(hidx);
+                        let cell = s.slots[slot];
+                        inv.set_slot(hidx, cell);
+                        s.slots[slot] = hot;
+                    });
+                });
+                return (true, None);
+            }
+            packets::CLICK_THROW => {
+                let mut thrown = None;
+                ds.with_ender_chest(conn, |s| {
+                    ds.with_inventory(conn, |inv| {
+                        if inv.cursor().is_some() {
+                            return;
+                        }
+                        if let Some((id, count)) = s.slots[slot] {
+                            let n = if click.button == 1 { count } else { 1 };
+                            s.slots[slot] =
+                                if count > n { Some((id, count - n)) } else { None };
+                            thrown = Some((id, n, None));
+                        }
+                    });
+                });
+                return (true, thrown);
+            }
+            _ => return (true, None),
+        }
+    }
+    // 背包镜像区（27..=62，与单格坐标箱同映射）。
+    if let Some(p) = inv_slot(click.slot, CHEST_SLOT_COUNT) {
+        match click.click_type {
+            packets::CLICK_QUICK_MOVE => {
+                // 背包 SHIFT -> 进异空间（合同物优先、再进空槽；放不下留包）。
+                let stack = ds.with_inventory(conn, |inv| inv.get(p as usize)).flatten();
+                if let Some((id, count)) = stack {
+                    let leftover = ds
+                        .with_ender_chest(conn, |s| insert_into_chest(&mut s.slots, id, count))
+                        .unwrap_or(count);
+                    ds.with_inventory(conn, |inv| {
+                        inv.set_slot(
+                            p as usize,
+                            if leftover > 0 { Some((id, leftover)) } else { None },
+                        );
+                    });
+                }
+                return (true, None);
+            }
+            packets::CLICK_THROW => {
+                let thrown = ds
+                    .with_inventory(conn, |inv| inv.throw_from_index_full(p as usize, click.button))
+                    .flatten();
+                return (true, thrown);
+            }
+            _ => {
                 ds.with_inventory(conn, |inv| {
                     inv.apply_click(p, click.button, click.click_type);
                 });
@@ -895,5 +1112,146 @@ mod tests {
         .0;
         assert_eq!(content.slots.len(), 63);
         assert_eq!((content.slots[2].item_id, content.slots[2].count), (d, 4));
+    }
+
+    #[test]
+    fn ender_open_packets_menu_title_be_and_63_slots() {
+        let ds = state();
+        // 无背包（未 load）不开窗，与坐标箱同口径。
+        assert!(open_ender_chest_gui(&ds, 91, (4, 64, 4)).is_none());
+        ds.load_inventory(91, "EnderOpenUT");
+        let pkts = open_ender_chest_gui(&ds, 91, (4, 64, 4)).unwrap();
+        assert_eq!(pkts.len(), 3, "0x06 + OpenScreen + Content");
+        assert_eq!(pkts[0].id, packets::PLAY_BLOCK_ENTITY_DATA_S2C_ID);
+        let be = packets::BlockEntityData::decode_body(&pkts[0].body).unwrap().0;
+        assert_eq!((be.x, be.y, be.z), (4, 64, 4));
+        assert_eq!(be.type_id, packets::ENDER_CHEST_BLOCK_ENTITY_TYPE_ID, "ender BE type=3 dual-source");
+        assert_eq!(be.tag, packets::EMPTY_COMPOUND_TAG.to_vec());
+        let open = packets::OpenScreen::decode_body(&pkts[1].body).unwrap().0;
+        assert_eq!(
+            (open.window_id, open.menu_type, open.title.as_str()),
+            (WINDOW_ID, packets::GENERIC_9X3_MENU_TYPE_ID, ENDER_CHEST_GUI_TITLE)
+        );
+        assert_eq!(open.menu_type, 2, "generic_9x3 dual-source (jar order + Pumpkin WindowType)");
+        assert_eq!(open.title, "Ender Chest");
+        let content = packets::SetContainerContent::decode_body(&pkts[2].body).unwrap().0;
+        assert_eq!(content.slots.len(), 63, "27 ender + 36 player slots");
+        assert!(ds.ender_watch(91).is_some());
+        assert!(ds.chest_layout(91).is_none(), "ender viewing must not register a chest layout");
+    }
+
+    #[test]
+    fn ender_two_players_isolated_adjacent_no_merge_and_clicks_route() {
+        let ds = state();
+        ds.load_inventory(81, "EnderIsoA");
+        ds.load_inventory(82, "EnderIsoB");
+        let d = dirt();
+        let stone = mc_world::drops::ITEM_STONE;
+        let pos = (2, 64, 2);
+        // 双玩家同坐标开末影箱：各看各的异空间。
+        assert!(open_ender_chest_gui(&ds, 81, pos).is_some());
+        assert!(open_ender_chest_gui(&ds, 82, pos).is_some());
+        ds.with_inventory(81, |inv| inv.set_cursor(Some((d, 5))));
+        let (handled, _, sync) = apply_click_and_sync(&ds, 81, &click(0, 0, packets::CLICK_PICKUP));
+        assert!(handled);
+        assert!(sync.is_empty(), "ender clicks never produce viewer sync");
+        assert_eq!(ds.ender_session(81).unwrap().slots[0], Some((d, 5)));
+        assert_eq!(ds.ender_session(82).unwrap().slots[0], None, "B must not see A's ender space");
+        ds.with_inventory(82, |inv| inv.set_cursor(Some((stone, 3))));
+        assert!(apply_click(&ds, 82, &click(1, 0, packets::CLICK_PICKUP)).0);
+        assert_eq!(ds.ender_session(82).unwrap().slots[1], Some((stone, 3)));
+        assert_eq!(ds.ender_session(81).unwrap().slots[1], None);
+        // A 的异空间 SHIFT 回背包、背包 SHIFT 再入异空间（点击路由通）。
+        assert!(apply_click(&ds, 81, &click(0, 0, packets::CLICK_QUICK_MOVE)).0);
+        assert_eq!(ds.ender_session(81).unwrap().slots[0], None);
+        ds.with_inventory(81, |inv| inv.set_slot(9, Some((d, 5))));
+        assert!(apply_click(&ds, 81, &click(27, 0, packets::CLICK_QUICK_MOVE)).0);
+        assert_eq!(ds.ender_session(81).unwrap().slots[0], Some((d, 5)));
+        // 相邻末影箱不合并：A 在邻格重开仍是单格 27 槽菜单（menu 2 / 63 槽），
+        // 且看到同一份玩家异空间（不是双格、不是按坐标的新空箱）。
+        let pkts = open_ender_chest_gui(&ds, 81, (3, 64, 2)).unwrap();
+        let open = packets::OpenScreen::decode_body(
+            &find_packet(&pkts, packets::PLAY_OPEN_SCREEN_S2C_ID).body,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(open.menu_type, 2, "adjacent ender chests must not merge into generic_9x6");
+        let content = packets::SetContainerContent::decode_body(
+            &find_packet(&pkts, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID).body,
+        )
+        .unwrap()
+        .0;
+        assert_eq!(content.slots.len(), 63);
+        assert_eq!((content.slots[0].item_id, content.slots[0].count), (d, 5));
+        // 错窗口号对末影观看者同样拒绝。
+        let mut bad = click(0, 0, packets::CLICK_PICKUP);
+        bad.container_id = 3;
+        assert!(!apply_click(&ds, 81, &bad).0);
+    }
+
+    #[test]
+    fn ender_changes_never_sync_to_chest_viewer_same_pos_and_vice_versa() {
+        // 反例测试：末影观看者 A 与坐标箱观看者 B/C 在**同一坐标**开窗，
+        // 任何一方的格变更都不得同步给另一方（会话种类隔离）。
+        let ds = state();
+        ds.load_inventory(71, "EnderSyncA");
+        ds.load_inventory(72, "ChestSyncB");
+        ds.load_inventory(73, "ChestSyncC");
+        let d = dirt();
+        let stone = mc_world::drops::ITEM_STONE;
+        let pos = (6, 64, 6);
+        assert!(open_ender_chest_gui(&ds, 71, pos).is_some());
+        assert!(open_chest_gui(&ds, 72, single(pos), packets::GENERIC_9X3_MENU_TYPE_ID, packets::CHEST_BLOCK_ENTITY_TYPE_ID).is_some());
+        assert!(open_chest_gui(&ds, 73, single(pos), packets::GENERIC_9X3_MENU_TYPE_ID, packets::CHEST_BLOCK_ENTITY_TYPE_ID).is_some());
+        // A 改末影格 0：同步列表必须为空（B/C 都是坐标箱观看者，零接收）。
+        ds.with_inventory(71, |inv| inv.set_cursor(Some((d, 5))));
+        let (handled, _, sync) = apply_click_and_sync(&ds, 71, &click(0, 0, packets::CLICK_PICKUP));
+        assert!(handled);
+        assert!(sync.is_empty(), "ender change must not broadcast to chest viewers: {sync:?}");
+        assert_eq!(ds.chest_session(72).unwrap().slots[0], None, "chest at same pos unchanged");
+        // B 改坐标箱格 0：只同步给另一名坐标箱观看者 C，绝不给末影观看者 A。
+        ds.with_inventory(72, |inv| inv.set_cursor(Some((stone, 3))));
+        let (handled, _, sync2) = apply_click_and_sync(&ds, 72, &click(0, 0, packets::CLICK_PICKUP));
+        assert!(handled);
+        let recipients: Vec<u64> = sync2.iter().map(|(v, _)| *v).collect();
+        assert_eq!(recipients, vec![73], "only the other chest viewer syncs: {sync2:?}");
+        assert_eq!(ds.ender_session(71).unwrap().slots[0], Some((d, 5)), "ender space unchanged by chest click");
+        assert_eq!(ds.chest_session(73).unwrap().slots[0], Some((stone, 3)));
+    }
+
+    #[test]
+    fn ender_break_keeps_contents_and_reopens_anywhere() {
+        let ds = state();
+        ds.load_inventory(95, "EnderBreakA");
+        ds.load_inventory(96, "EnderBreakB");
+        let d = dirt();
+        let stone = mc_world::drops::ITEM_STONE;
+        let pos = (8, 64, 8);
+        assert!(open_ender_chest_gui(&ds, 95, pos).is_some());
+        ds.with_inventory(95, |inv| inv.set_cursor(Some((d, 4))));
+        assert!(apply_click(&ds, 95, &click(2, 0, packets::CLICK_PICKUP)).0);
+        // 同坐标坐标箱观看者 B 及其内容在末影破坏时不受影响。
+        assert!(open_chest_gui(&ds, 96, single(pos), packets::GENERIC_9X3_MENU_TYPE_ID, packets::CHEST_BLOCK_ENTITY_TYPE_ID).is_some());
+        ds.with_inventory(96, |inv| inv.set_cursor(Some((stone, 2))));
+        assert!(apply_click(&ds, 96, &click(2, 0, packets::CLICK_PICKUP)).0);
+        // 末影方块被挖（分流路径）：只关 A 的末影窗，无 spill 返回值。
+        let closed = ds.ender_chest_broken(pos);
+        assert_eq!(closed, vec![95]);
+        assert!(ds.ender_watch(95).is_none());
+        assert!(ds.chest_layout(96).is_some(), "chest viewer at same pos keeps watching");
+        assert_eq!(ds.chest_session(96).unwrap().slots[2], Some((stone, 2)));
+        // 任意坐标重开末影箱：格 2 的泥土完好（全量包为准）。
+        let pkts = open_ender_chest_gui(&ds, 95, (20, 64, 20)).unwrap();
+        let content = packets::SetContainerContent::decode_body(
+            &find_packet(&pkts, packets::PLAY_SET_CONTAINER_CONTENT_S2C_ID).body,
+        )
+        .unwrap()
+        .0;
+        assert_eq!((content.slots[2].item_id, content.slots[2].count), (d, 4));
+        // 关窗（C2S close 同路径）：只清观看，内容仍在。
+        ds.close_ender_chest(95);
+        assert!(ds.ender_watch(95).is_none());
+        assert!(open_ender_chest_gui(&ds, 95, pos).is_some());
+        assert_eq!(ds.ender_session(95).unwrap().slots[2], Some((d, 4)));
     }
 }

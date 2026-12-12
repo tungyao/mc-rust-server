@@ -93,8 +93,9 @@ pub const BREWING_STAND_BLOCK_ID: u16 =
     crate::registry_id(mc_registry::BLOCKS, "minecraft:brewing_stand") as u16;
 /// P96 箱子全家：物品/方块 ID 均来自生成表（chest 方块 default_state 5544 / item 404；
 /// trapped 12975/852；铜箱 8 变体同族）。普通箱子与陷阱箱、铜箱右键开同一种
-/// 27 槽 generic_9x3 容器（见 mc-network `login_route::chest`）；末影箱的 per-player
-/// 内置背包语义本任务不做，明确不含在内（见 `is_chest_block`）。
+/// 27 槽 generic_9x3 容器（见 mc-network `login_route::chest`）；末影箱同为
+/// 27 槽 generic_9x3 但内容 per-player，P126 起走独立路径（见
+/// `is_ender_chest_block`），`is_chest_block` 仍刻意不含它。
 pub const ITEM_CHEST: i32 = crate::registry_id(mc_registry::ITEMS, "minecraft:chest") as i32;
 pub const CHEST_BLOCK_ID: u16 =
     crate::registry_id(mc_registry::BLOCKS, "minecraft:chest") as u16;
@@ -121,7 +122,8 @@ pub const WAXED_OXIDIZED_COPPER_CHEST_BLOCK_ID: u16 =
 
 /// P96：该 blockstate（服务端放置的 default_state）是否为可开 27 槽容器的箱子。
 /// 末影箱不在内：其内容是 per-player 的，打开/破坏语义与按坐标共享的
-/// 普通箱子不同，本任务明确不做（残留，见 login_route::chest 头注）。
+/// 普通箱子不同（P126 走独立 per-player 路径，见 [`is_ender_chest_block`]），
+/// 故本函数刻意保持排除——挖掘 spill 路径靠它分流，禁止把末影箱加进来。
 pub fn is_chest_block(block_id: u16) -> bool {
     matches!(
         block_id,
@@ -220,6 +222,37 @@ pub fn plain_chest_state_id(facing: u8, half: ChestHalf, waterlogged: bool) -> u
 /// 开窗/破坏入口仍用 `is_chest_block`，本函数只供配对判定与未来放置转向）。
 pub fn is_plain_chest_state(block_id: u16) -> bool {
     plain_chest_state(block_id).is_some()
+}
+
+// ---------------------------------------------------------------------------
+// P126 末影箱（per-player 异空间，与普通箱分流）：
+// - 状态口径（`data/777/full/blocks.json` ender_chest 条目）：8 态连续
+//   11317..=11324，default_state=11318，item_id=513（= 物品 `ender_chest`），
+//   全部状态 `block_entity_type`=3；属性只有 facing + waterlogged（4×2=8），
+//   **没有** type 配对属性——相邻两只末影箱永不合并（vanilla 语义，网络层
+//   亦不走 `chest_layout_at`，该函数对末影箱恒返回 None，本模块单测锁定）。
+// - 放置只写 default_state（北向），朝向对内容无意义（内容按玩家不按坐标）。
+// ---------------------------------------------------------------------------
+
+/// P126：末影箱物品 ID（513，编译期查生成表；同名口径：挖掉返还/Box 本体见下）。
+pub const ITEM_ENDER_CHEST: i32 =
+    crate::registry_id(mc_registry::ITEMS, "minecraft:ender_chest") as i32;
+/// P126：末影箱 default_state（11318，编译期查生成表 `BLOCKS`；与
+/// [`ENDER_CHEST_FIRST_STATE_ID`] + 1 的关系由单测锁定）。
+pub const ENDER_CHEST_BLOCK_ID: u16 =
+    crate::registry_id(mc_registry::BLOCKS, "minecraft:ender_chest") as u16;
+/// 末影箱首个 blockstate（11317，编译期查生成表 `BLOCK_STATES`）。
+pub const ENDER_CHEST_FIRST_STATE_ID: u16 =
+    crate::state_index_id(mc_registry::BLOCK_STATES, "minecraft:ender_chest", 0);
+/// 末影箱状态总数（facing 4 × waterlogged 2）。
+pub const ENDER_CHEST_STATE_COUNT: u16 = 8;
+
+/// 是否末影箱的任一状态（default 放置态 + 生成世界的任意 facing 态都认）。
+/// 与只认 default 的 [`is_chest_block`] 分工：开窗入口用本函数，
+/// `is_chest_block` 仍刻意排除末影箱（挖掘 spill 分流靠它）。
+pub fn is_ender_chest_block(block_id: u16) -> bool {
+    block_id >= ENDER_CHEST_FIRST_STATE_ID
+        && block_id < ENDER_CHEST_FIRST_STATE_ID + ENDER_CHEST_STATE_COUNT
 }
 
 /// 打开箱子时的布局：单格（pos 本身）或双格（first = vanilla FIRST 半身）。
@@ -867,6 +900,48 @@ mod tests {
         assert_eq!(plain_chest_state(ender), None);
         assert_eq!(plain_chest_state(CHEST_FIRST_STATE_ID - 1), None);
         assert_eq!(plain_chest_state(CHEST_FIRST_STATE_ID + CHEST_STATE_COUNT), None);
+    }
+
+    #[test]
+    fn p126_ender_chest_states_never_merge_and_drop_is_block_item() {
+        // 生成表真值锁定（blocks.json ender_chest：default 11318 / item 513 / 8 态）。
+        assert_eq!(ENDER_CHEST_BLOCK_ID, 11318);
+        assert_eq!(ENDER_CHEST_FIRST_STATE_ID, 11317);
+        assert_eq!(ITEM_ENDER_CHEST, 513);
+        assert_eq!(ENDER_CHEST_FIRST_STATE_ID + 1, ENDER_CHEST_BLOCK_ID);
+        for i in 0..ENDER_CHEST_STATE_COUNT {
+            let state = ENDER_CHEST_FIRST_STATE_ID + i;
+            assert!(is_ender_chest_block(state), "state {state} must be ender chest");
+            // 与普通箱彻底分流：不是 is_chest_block、不是普通箱状态、配对布局恒 None
+            // （相邻两只末影箱永不合并成双格，vanilla 语义）。
+            assert!(!is_chest_block(state), "ender state {state} must not enter pos-spill path");
+            assert_eq!(plain_chest_state(state), None);
+            let get = |p: (i32, i32, i32)| {
+                if p == (1, 64, 0) { state } else { ENDER_CHEST_BLOCK_ID }
+            };
+            assert_eq!(chest_layout_at(get, (0, 64, 0), ENDER_CHEST_BLOCK_ID), None);
+            assert_eq!(chest_layout_at(get, (1, 64, 0), state), None);
+        }
+        assert!(!is_ender_chest_block(ENDER_CHEST_FIRST_STATE_ID - 1));
+        assert!(!is_ender_chest_block(ENDER_CHEST_FIRST_STATE_ID + ENDER_CHEST_STATE_COUNT));
+        assert!(is_ender_chest_block(ENDER_CHEST_BLOCK_ID));
+        assert!(!is_ender_chest_block(CHEST_BLOCK_ID));
+        // 现行掉落表核对（P126 口径，不改表）：同名口径掉末影箱本体物品 ×1；
+        // 精准采集同样掉本体（与现行普通挖掘同果，见 tools 单测互证）。vanilla
+        // 非精准采集掉 8 黑曜石的偏差本轮不做，留残留（见 chest 头注）。
+        assert_eq!(
+            drops_for_block(ENDER_CHEST_BLOCK_ID, 0, 64, 0, 1),
+            vec![Drop { item_id: ITEM_ENDER_CHEST, count: 1 }]
+        );
+        assert_eq!(
+            crate::tools::drops_for_block_with_tool(
+                ENDER_CHEST_BLOCK_ID, 0, 64, 0, 1, None, crate::tools::ToolEnchant::SilkTouch
+            ),
+            vec![Drop { item_id: ITEM_ENDER_CHEST, count: 1 }]
+        );
+        // 可放置/可挖回闭环：物品放出 default 态、挖回同名物品。
+        assert_eq!(block_for_item(ITEM_ENDER_CHEST), Some(ENDER_CHEST_BLOCK_ID));
+        assert_eq!(crate::blockitems::item_for_block_state(ENDER_CHEST_BLOCK_ID), Some(ITEM_ENDER_CHEST));
     }
 
     fn layout_of(
