@@ -872,6 +872,9 @@ impl DropState {
         first: (i32, i32, i32),
         second: Option<(i32, i32, i32)>,
     ) {
+        // P126 互斥：同连接同时只看一种窗口 6——开坐标箱先关末影观看
+        // （`open_ender_chest` 对称地先关坐标箱），防一窗双会话串同步。
+        self.close_ender_chest(conn_id);
         self.chest_watch
             .lock()
             .unwrap_or_else(|p| p.into_inner())

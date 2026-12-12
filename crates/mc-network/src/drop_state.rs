@@ -22,6 +22,7 @@
 mod advancements;
 pub mod creative; // P104：创造快捷栏 9 格 per-conn 状态
 mod drink_hold; // P117：蓄饮 pending 表（登记/取消/到期摘取；结算在 potion_drink）
+mod ender_chest; // P126：末影箱 per-player 异空间会话/落盘（与坐标箱分表隔离）
 mod gameplay;
 mod mob_effects;
 mod growth;
@@ -53,8 +54,9 @@ pub use lingering::{
 pub use mob::MobSyncedState;
 pub use projectile::ArrowSyncedState;
 pub use sessions::{
-    BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState, EnchantSession,
-    FurnaceSession, PendingDrink, SmithSession, StoneSession,
+    BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState,
+    EnchantSession, EnderChestSession, EnderChestWatch, FurnaceSession, PendingDrink,
+    SmithSession, StoneSession,
 };
 pub use state::{
     DropState, DEFAULT_HUNGER_TICKS, DEFAULT_STARVATION_TICKS, DROP_TICK_MS, FIRST_DROP_ENTITY_ID,

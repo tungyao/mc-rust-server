@@ -212,6 +212,26 @@ async fn open_chest_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(true)
 }
 
+/// P126：右键末影箱 -> 打开窗口 6（menu=generic_9x3=2、标题 "Ender Chest"，
+/// 内容 per-player）。包序 0x06（type=3）→ 0x3c → 0x12（63 槽）。禁止走
+/// `open_chest_gui_for` 的双格布局判定：相邻末影箱永不合并。
+async fn open_ender_chest_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    opts: &PlayOptions,
+    ds: &crate::drop_state::DropState,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> io::Result<bool> {
+    let Some(packets_to_send) = chest::open_ender_chest_gui(ds, opts.conn_id, (x, y, z)) else {
+        return Ok(false);
+    };
+    for pkt in packets_to_send {
+        write_packet_any(stream, pkt.id, &pkt.body, opts.threshold).await?;
+    }
+    Ok(true)
+}
+
 /// P69：右键锻造台 -> 打开窗口 8（menu=21），同序 0x3c + 0x12。
 async fn open_smithing_gui_for<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
@@ -1077,6 +1097,30 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                                 }
                                             }
                                         }
+                                        // P126 破坏分流：末影箱被挖**不 spill、不删
+                                        // 异空间**——不走 take_chest_contents，只摘
+                                        // 从该坐标开窗的末影观看者并关其窗口；方块
+                                        // 本体掉落仍走现行掉落表（outcome 已含）。
+                                        if c.new_id == mc_world::AIR_BLOCK_ID
+                                            && mc_world::drops::is_ender_chest_block(c.old_id)
+                                        {
+                                            let closed_viewers =
+                                                ds.ender_chest_broken((c.x, c.y, c.z));
+                                            if let Some(hub) = &opts.hub {
+                                                let mut close_body = Vec::new();
+                                                mc_protocol::write_varint(
+                                                    chest::WINDOW_ID,
+                                                    &mut close_body,
+                                                );
+                                                for viewer in &closed_viewers {
+                                                    hub.unicast(
+                                                        *viewer,
+                                                        packets::PLAY_CLOSE_CONTAINER_S2C_ID,
+                                                        close_body.clone(),
+                                                    );
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 if let Err(e) = apply_block_outcome(
@@ -1399,6 +1443,22 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                                         Ok(false) => {}
                                         Err(e) => {
                                             debug!("play uuid={} chest gui open failed ({e}), closing", profile.uuid);
+                                            break;
+                                        }
+                                    }
+                                }
+                                // P126：右键末影箱 -> 窗口 6（generic_9x3=2，per-player）。
+                                // 与坐标箱同开关/同 reach 口径；判定用任一状态
+                                // （放置恒 default，生成世界 facing 态亦认），
+                                // 潜行禁开与否同普通箱残留口径（身份不分 sneak）。
+                                if in_reach_c
+                                    && mc_world::drops::is_ender_chest_block(world.get(act.x, act.y, act.z))
+                                {
+                                    match open_ender_chest_gui_for(stream, opts, ds, act.x, act.y, act.z).await {
+                                        Ok(true) => continue,
+                                        Ok(false) => {}
+                                        Err(e) => {
+                                            debug!("play uuid={} ender chest gui open failed ({e}), closing", profile.uuid);
                                             break;
                                         }
                                     }
@@ -3136,7 +3196,11 @@ async fn play_loop<S: AsyncRead + AsyncWrite + Unpin>(
                 if let Ok((window_id, _)) = packets::decode_close_container(&payload) {
                     if window_id == chest::WINDOW_ID {
                         if let Some(ds) = &opts.drops {
+                            // P126：窗口 6 双 kind 共用——两种观看登记互斥，
+                            // 各关各自的（对方无登记时 no-op），关窗即落盘
+                            //（末影只清观看、不删异空间，见 ender_chest close）。
                             ds.close_chest(opts.conn_id);
+                            ds.close_ender_chest(opts.conn_id);
                         }
                     }
                 }

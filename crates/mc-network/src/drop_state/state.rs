@@ -7,7 +7,8 @@
 use super::creative::CreativeSlotState;
 use super::sessions::{
     BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, CropEntry, DragState,
-    EnchantSession, FurnaceSession, PendingDrink, PlantEntry, SmithSession, StoneSession,
+    EnchantSession, EnderChestSession, EnderChestWatch, FurnaceSession, PendingDrink, PlantEntry,
+    SmithSession, StoneSession,
 };
 use crate::broadcast::BroadcastHub;
 use crate::chunk_cache::ChunkCache;
@@ -146,6 +147,13 @@ pub struct DropState {
     /// P96/P115 箱子观看关系：conn_id → 布局（first 必填、second 仅双格；
     /// 断线/关窗清理。P115 前为 conn → 单 pos，双格观看经此扩展）。
     pub(super) chest_watch: Mutex<HashMap<u64, ChestWatch>>,
+    /// P126 末影箱异空间：按玩家主身份键（稳定 UUID 优先、用户名兜底），
+    /// 与按坐标的 `chest` 表彻底分开（防同步/破坏串扰）；断线不删本表
+    /// （内容是玩家财产，关窗/断线只清观看关系并落盘）。
+    pub(super) ender_chests: Mutex<HashMap<String, EnderChestSession>>,
+    /// P126 末影箱观看关系：conn_id → (owner, 开窗坐标)。与 `chest_watch`
+    /// 互斥登记；`pos` 只供 0x06/破坏关窗定位，不参与内容寻址。
+    pub(super) ender_watch: Mutex<HashMap<u64, EnderChestWatch>>,
     /// P69 锻造/酿造会话（P70 起断线落盘 + 重进恢复，瓶内类型一并落盘）。
     pub(super) smith: Mutex<HashMap<u64, SmithSession>>,
     pub(super) brew: Mutex<HashMap<u64, BrewSession>>,
@@ -290,6 +298,8 @@ impl DropState {
             campfire_watch: Mutex::new(HashMap::new()),
             chest: Mutex::new(HashMap::new()),
             chest_watch: Mutex::new(HashMap::new()),
+            ender_chests: Mutex::new(HashMap::new()),
+            ender_watch: Mutex::new(HashMap::new()),
             smith: Mutex::new(HashMap::new()),
             brew: Mutex::new(HashMap::new()),
             drag: Mutex::new(HashMap::new()),

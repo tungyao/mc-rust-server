@@ -49,6 +49,14 @@ pub const CHEST_BLOCK_ENTITY_TYPE_ID: i32 = 1;
 /// 提取表 `block_entity_types[2]="trapped_chest"` + 注册序第三个 TRAPPED_CHEST）。
 /// 陷阱箱单开时 0x06 用此类型；铜箱与普通箱同为 1（见上）。
 pub const TRAPPED_CHEST_BLOCK_ENTITY_TYPE_ID: i32 = 2;
+/// `minecraft:ender_chest` 的 BlockEntityType ID = **3**（P126，双源同得 3）：
+/// 源 1（Pumpkin Extractor 表，仓库 `data/777/full/blocks.json`）：
+/// `block_entity_types[3]="ender_chest"`，且 8 个 ender_chest 状态的
+/// `block_entity_type` 字段恒 3；源 2（vanilla 26.3 `BlockEntityTypes`
+/// 静态注册序 FURNACE→CHEST→TRAPPED_CHEST→ENDER_CHEST，与上面 chest=1/
+/// trapped=2 同链逐项对齐）。末影箱开窗时 0x06 用此类型 + 空组分 NBT
+/// （口径与普通箱一致，见文件头 NBT 载荷说明）。
+pub const ENDER_CHEST_BLOCK_ENTITY_TYPE_ID: i32 = 3;
 
 /// 空组分无名 NBT（vanilla `BlockEntity.getUpdateTag()` 默认值）：Compound 头 + End。
 pub const EMPTY_COMPOUND_TAG: [u8; 2] = [0x0A, 0x00];
@@ -114,6 +122,7 @@ mod tests {
         // 双源同得的箱子 BlockEntityType ID（源出处见文件头，禁止单源改值）。
         assert_eq!(CHEST_BLOCK_ENTITY_TYPE_ID, 1);
         assert_eq!(TRAPPED_CHEST_BLOCK_ENTITY_TYPE_ID, 2);
+        assert_eq!(ENDER_CHEST_BLOCK_ENTITY_TYPE_ID, 3, "P126 dual-source ender BE type");
     }
 
     #[test]

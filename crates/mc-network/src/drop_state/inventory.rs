@@ -206,6 +206,9 @@ impl DropState {
         }
         // P96：箱子同样只清观看关系；27 槽内容按 pos 留在共享格/redb（重进同坐标仍见）。
         self.close_chest(conn_id);
+        // P126：末影箱观看关系同步在断线回收（落盘在 close 内完成）；
+        // 异空间内存按玩家保留，重进任意末影箱仍见（坐标无关）。
+        self.close_ender_chest(conn_id);
         self.drag.lock().unwrap_or_else(|p| p.into_inner()).remove(&conn_id);
         // P104：创造快捷栏只存内存、断线清（选择不落盘，见 creative.rs 头）。
         self.creative_clear_conn(conn_id);
