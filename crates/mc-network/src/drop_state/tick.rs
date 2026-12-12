@@ -265,10 +265,20 @@ impl DropState {
                 // 从 hub 玩家快照派生，权威扣血与真包也在 ticker 内完成（无 socket）。
                 self.tick_hostile_combat(world, &rest_for);
             } else {
-                // P102 原路径：关开关时逐字节不变（敌对规格也只按被动 hash 游走）。
-                let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
-                mobs.tick_with_support(rest_for);
-                drop(mobs);
+                // P102 原路径：关敌对开关时目标恒 None，生物行为逐字节不变；
+                // P131 起 `block_at` 传真世界（原 `tick_with_support` 传恒 AIR
+                // 桩）——仅供船浮力采样水面，LOS 只在敌对目标时才被查。
+                let moved = {
+                    let mut mobs = self.mobs.lock().unwrap_or_else(|p| p.into_inner());
+                    mobs.tick_with_support_targets_and_los(
+                        rest_for,
+                        |_| None,
+                        |x, y, z| world.get(x, y, z),
+                    )
+                    .moved
+                };
+                // P131：浮力挪动的船经现行载具同步（MoveVehicle）扇出旁观者。
+                self.broadcast_boat_moves(&moved);
             }
         }
         // P53 A2：疲劳度只在本 ticker 内推进（疾跑/跳跃/游泳标记由连接侧写入）。

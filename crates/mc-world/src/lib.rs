@@ -28,6 +28,7 @@ pub mod store; // P36：redb 自有世界存储原型（不接入生产路径，
 pub mod mob; // P102：生物实体池纯逻辑（被动生物 MVP；p107/p108/p109 在此扩展）
 pub mod tools;
 pub mod trading; // P108：村民交易 MVP（简化价目表 + P100 组件保真背包事务）
+pub mod vehicle; // P131：船浮力纯逻辑（水面采样/吃水/步长钳制；矿车按门禁 defer）
 pub mod tool_durability; // P105：工具耐久 + 挖掘速度门槛纯逻辑（组件/上限/时长表）
 pub mod uuid_migration; // P51：玩家存档 username → 稳定 UUID 键迁移
 pub mod world_time; // P54 A6：全局时间/天气服务端状态
@@ -54,6 +55,11 @@ pub use mob::{
     HostileAttack, HOSTILE_AGGRO_HEIGHT, HOSTILE_AGGRO_RADIUS, HOSTILE_ATTACK_COOLDOWN_TICKS,
     HOSTILE_ATTACK_DAMAGE, HOSTILE_ATTACK_RANGE, HOSTILE_CHASE_SPEED, KNOCKBACK_DAMPING,
     KNOCKBACK_EPS, vehicle_specs,
+};
+pub use vehicle::{
+    boat_solid_support_y, boat_step_toward, boat_water_surface_y, water_cell_surface_y,
+    BOAT_DRAFT_OFFSET, BOAT_MAX_STEP_PER_TICK, BOAT_SAMPLE_HALF_EXTENT, BOAT_SAMPLE_HALF_WINDOW,
+    BOAT_SUPPORT_SCAN_DEPTH,
 };
 pub use projectile::{
     arrow_entity_type_id, skeleton_shot, ArrowEntity, ArrowMobHit, ArrowPlayerHit,

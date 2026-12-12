@@ -84,6 +84,10 @@ impl DropState {
             )
         };
 
+        // P131：同拍浮力挪动的船经现行载具同步扇出（MoveVehicle 给骑乘者+
+        // 视距内 known 视者）；普通生物 moved 仍走连接侧差集，本 helper 只认船。
+        self.broadcast_boat_moves(&outcome.moved);
+
         for hit in &outcome.attacks {
             self.apply_hostile_hit(hit, hub.as_deref());
         }
