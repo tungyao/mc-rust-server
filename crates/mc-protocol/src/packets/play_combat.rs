@@ -26,7 +26,9 @@
 //! Damage Type ID 不是猜数字：`data/777/vanilla_config/registry_19.bin` 是抓取的
 //! 原版 `minecraft:damage_type` registry_data 包体（见 `data/manifest.json`），
 //! 条目 28 = `minecraft:mob_attack`、34 = `minecraft:player_attack`（客户端 Join
-//! 时收到同一份注册表，故 id 自洽）。
+//! 时收到同一份注册表，故 id 自洽）。P125 同法按该文件条目序解析：首条目即
+//! `minecraft:arrow`（序号 0；同序数到 mob_attack 恰 28、player_attack 恰 34，
+//! 与上方既有针一一对照，故 arrow=0 不是猜数字）。
 
 use crate::packets::codec::{
     read_bool, read_f32_be, read_f64_be, write_bool, write_f32_be, write_f64_be,
@@ -38,6 +40,8 @@ pub const PLAY_HURT_ANIMATION_S2C_ID: i32 = super::packet_id("clientbound.play",
 /// S2C Damage Event（clientbound.play `damage_event`，生成表真值 25 = 0x19）。
 pub const PLAY_DAMAGE_EVENT_S2C_ID: i32 = super::packet_id("clientbound.play", "damage_event");
 
+/// `minecraft:damage_type` registry id（见文件头，来自抓取的 registry_19.bin）。
+pub const DAMAGE_TYPE_ARROW: i32 = 0;
 /// `minecraft:damage_type` registry id（见文件头，来自抓取的 registry_19.bin）。
 pub const DAMAGE_TYPE_MOB_ATTACK: i32 = 28;
 /// 玩家近战伤害类型（同上，条目 34）。
@@ -173,6 +177,7 @@ mod tests {
             mc_registry::packet_id_in("clientbound.play", "damage_event"),
             Some(PLAY_DAMAGE_EVENT_S2C_ID)
         );
+        assert_eq!(DAMAGE_TYPE_ARROW, 0, "registry_19.bin first entry minecraft:arrow");
         assert_eq!(DAMAGE_TYPE_MOB_ATTACK, 28);
         assert_eq!(DAMAGE_TYPE_PLAYER_ATTACK, 34);
     }

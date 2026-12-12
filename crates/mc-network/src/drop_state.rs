@@ -26,6 +26,7 @@ mod gameplay;
 mod mob_effects;
 mod growth;
 mod mob; // P102：生物池接入（开关/队列/known/已同步位置/落盘恢复，sync 发包在 crate::mob_sync）
+mod projectile; // P125：箭池接入（落子/命中结算/独立 known，sync 发包在 crate::projectile_sync；不落盘）
 mod hostile; // P109：敌对 AI tick（唯一 ticker 内）+ 玩家受伤结算/反馈包
 mod inventory;
 mod lingering; // P123：区域效果云池（滞留药水落地生成/唯一 ticker 推进/独立 known，sync 发包在 crate::lingering_sync）
@@ -50,6 +51,7 @@ pub use lingering::{
     LINGERING_INITIAL_RADIUS,
 };
 pub use mob::MobSyncedState;
+pub use projectile::ArrowSyncedState;
 pub use sessions::{
     BrewSession, CampfireSession, ChestSession, ChestWatch, Craft9Session, DragState, EnchantSession,
     FurnaceSession, PendingDrink, SmithSession, StoneSession,

@@ -16,6 +16,9 @@
 //! 苦力怕引爆结算（Explode 0x24 广播复用 P110 工厂 + 半径衰减伤害复用上方
 //! `apply_hostile_hit` 路径 + 弹坑经 `MutableWorld::set` 权威落盘 + BlockUpdate
 //! 广播 + 被炸方块按现行掉落表）。
+//! P125：骷髅开火意图（`outcome.shots`，池层已过 LOS/距离/冷却门）落子进箭池，
+//! 同拍推进箭物理并结算命中（见 `drop_state::projectile`）；受伤包 source type
+//! 分流 mob_attack（近战/爆炸）与 arrow（见 `apply_hostile_hit_with_source`）。
 
 use super::DropState;
 use mc_protocol::packets;
@@ -34,7 +37,8 @@ fn flat_dist2(from: (f64, f64, f64), to: (f64, f64, f64)) -> f64 {
 
 impl DropState {
     /// P109 唯一 ticker 内的敌对战斗推进。返回本 tick 攻击意图数 + 引爆数
-    /// （诊断/单测）。`rest_for` 与被动生物同源（生产走
+    /// + 箭命中数（P125；无箭时与旧口径逐字节一致，诊断/单测用）。
+    /// `rest_for` 与被动生物同源（生产走
     /// `MutableWorld::drop_rest_y` 的闭包）；`world` 供 LOS 方块查询与
     /// 苦力怕弹坑的权威编辑（P120），仍只由全服 ticker 调用。
     pub(super) fn tick_hostile_combat<F>(&self, world: &MutableWorld, rest_for: F) -> usize
@@ -87,12 +91,42 @@ impl DropState {
         for boom in &outcome.explosions {
             self.apply_creeper_explosion(world, boom, &players, hub.as_deref());
         }
-        outcome.attacks.len() + outcome.explosions.len()
+        // P125：骷髅开火意图落子（共享分配器）后同拍推进箭池并结算命中；
+        // 无箭时两步都是空转（旧计数：近战+引爆逐字节不变）。
+        for shot in &outcome.shots {
+            self.spawn_arrow_shot(shot);
+        }
+        let arrow_hits = self.tick_arrows(world, &players, hub.as_deref());
+        outcome.attacks.len() + outcome.explosions.len() + arrow_hits
     }
 
     /// 一次敌对命中：权威扣血 → SetHealth 真包 → HurtAnimation/DamageEvent 视距扇出。
     /// 客户端死亡由 Health 0 触发，复活走既有 C2S Client Command（P40/P62）。
+    /// 近战/爆炸口径：source type=mob_attack、cause=direct=发起生物（见下 _with_source）。
     fn apply_hostile_hit(&self, hit: &HostileAttack, hub: Option<&crate::BroadcastHub>) {
+        self.apply_hostile_hit_with_source(
+            hit,
+            hub,
+            packets::DAMAGE_TYPE_MOB_ATTACK,
+            Some(hit.mob_id),
+            Some(hit.mob_id),
+        );
+    }
+
+    /// 同上但 DamageEvent 来源可分流（P125 箭命中用）：source type 由调用方给
+    /// （arrow=0，registry_19 首条目，见 play_combat 文件头；近战仍 28），
+    /// cause=责任实体（骷髅）、direct=直接实体（箭本身），来源坐标取
+    /// `hit.mob_pos` 字段——箭路径传箭尖位置、近战路径传生物脚点（既有口径）。
+    /// protection 减伤仍按 `MobAttack` 类口径（`protection_applies` 三类之一，
+    /// 箭伤吃保护，与近战同公式；0 级时 reduced==原伤害逐字节不变）。
+    pub(super) fn apply_hostile_hit_with_source(
+        &self,
+        hit: &HostileAttack,
+        hub: Option<&crate::BroadcastHub>,
+        damage_type_id: i32,
+        cause_id: Option<i32>,
+        direct_id: Option<i32>,
+    ) {
         // P113：装备保护减伤（MobAttack 吃保护）；0 级时 reduced==原伤害，
         // 与旧 `hurt(hit.damage)` 逐行为一致。锁序：先 inventory(只读保护)
         // 后 survival(apply_survival 内 survival→inventory)，不嵌套持锁。
@@ -128,9 +162,9 @@ impl DropState {
         let mut damage = Vec::new();
         packets::DamageEvent::from_entity(
             super::state::PLAYER_ENTITY_ID,
-            packets::DAMAGE_TYPE_MOB_ATTACK,
-            Some(hit.mob_id),
-            Some(hit.mob_id),
+            damage_type_id,
+            cause_id,
+            direct_id,
             Some(hit.mob_pos),
         )
         .encode_body(&mut damage);
@@ -265,7 +299,7 @@ impl DropState {
     /// 生物死亡掉落入池（苦力怕爆炸路径专用；与玩家击杀口径一致：物品/经验
     /// 球走共享分配器 + 既有物品/经验球池，连接侧差集同步负责发包，本函数
     /// 不直发，因为 ticker 线程没有连接流）。
-    fn spawn_mob_death_drops(&self, world: &MutableWorld, dead: &MobEntity) {
+    pub(super) fn spawn_mob_death_drops(&self, world: &MutableWorld, dead: &MobEntity) {
         let (bx, bz, by) = (
             dead.pos.0.floor() as i32,
             dead.pos.2.floor() as i32,
@@ -812,5 +846,122 @@ mod tests {
             "crater block must persist after reopen"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P125 全链路：骷髅在 LOS 通畅 6 格处首 tick 开火 → 箭命中玩家 →
+    /// Protection IV 减伤后 4.0×(1-16%)=3.36，hp=16.64；DamageEvent 为
+    /// arrow 型（cause=骷髅、direct=箭实体）；命中后箭池回收为空。
+    #[test]
+    fn skeleton_arrow_hits_player_with_protection_reduction() {
+        let state = ds();
+        let hub = Arc::new(crate::BroadcastHub::new());
+        state.set_hub(Arc::clone(&hub));
+        let (tx, rx) = unbounded();
+        hub.register(47, tx, 2, (6.5, 65.0, 0.5));
+        state.lock_surv().insert(47, SurvivalState::full());
+        state.load_inventory(47, "ArrowTarget");
+        let chest = mc_registry::item_id("minecraft:iron_chestplate").unwrap() as i32;
+        state.with_inventory(47, |inv| {
+            let mut st = mc_world::StackWithComponents {
+                item_id: chest,
+                count: 1,
+                potion: None,
+                components: Vec::new(),
+                removed: Vec::new(),
+            };
+            mc_world::enchanting::write_enchantment(
+                &mut st,
+                mc_world::enchanting::PROTECTION_HOLDER,
+                4,
+            );
+            inv.set_slot_with_components(6, Some(st));
+        });
+        let world = cleared_world();
+        let skeleton = spec_by_name("skeleton").unwrap().entity_type_id;
+        state
+            .mobs
+            .lock()
+            .unwrap()
+            .spawn(7000, skeleton, (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        state.set_hostile_combat_enabled(true);
+
+        let mut hit = false;
+        for _ in 0..60 {
+            state.tick_hostile_combat(&world, |_, _, _| 65.0);
+            if state.survival_state(47).unwrap().health < 20.0 {
+                hit = true;
+                break;
+            }
+        }
+        assert!(hit, "skeleton arrow must hit the player in range with LOS");
+        assert_eq!(mc_world::ARROW_DAMAGE, 4.0);
+        let hp = state.survival_state(47).unwrap().health;
+        assert!(
+            (hp - 16.64).abs() < 1e-4,
+            "Protection IV must reduce arrow 4.0 to 3.36 (hp={hp})"
+        );
+        assert!(
+            state.arrow_snapshots().is_empty(),
+            "hitting arrow must be recycled, pool empty"
+        );
+        let frames: Vec<_> = rx.try_iter().collect();
+        let dmg = frames
+            .iter()
+            .find(|f| {
+                f.id == packets::PLAY_DAMAGE_EVENT_S2C_ID
+                    && packets::DamageEvent::decode_body(&f.body)
+                        .is_ok_and(|(d, _)| d.entity_id == 1)
+            })
+            .expect("player arrow DamageEvent must be queued");
+        let (ev, _) = packets::DamageEvent::decode_body(&dmg.body).unwrap();
+        assert_eq!(ev.source_type_id, packets::DAMAGE_TYPE_ARROW);
+        assert_eq!(ev.source_cause_id, 7001, "cause = skeleton id + 1");
+        assert_ne!(ev.source_direct_id, 7001, "direct must be the arrow, not the skeleton");
+        assert!(ev.source_direct_id > 1, "direct = arrow id + 1");
+        assert!(frames
+            .iter()
+            .any(|f| f.id == packets::PLAY_HURT_ANIMATION_S2C_ID));
+        assert!(frames
+            .iter()
+            .any(|f| f.id == packets::PLAY_SET_HEALTH_S2C_ID));
+    }
+
+    /// P125：墙后骷髅不射（LOS 不通脱战口径，与 P120 僵尸墙测同构）：
+    /// 多拍后玩家满血、箭池为空、tick 无任何命中计数。
+    #[test]
+    fn skeleton_behind_wall_does_not_shoot_any_arrow() {
+        let state = ds();
+        let hub = Arc::new(crate::BroadcastHub::new());
+        state.set_hub(Arc::clone(&hub));
+        let (tx, _rx) = unbounded();
+        hub.register(48, tx, 2, (6.5, 65.0, 0.5));
+        state.lock_surv().insert(48, SurvivalState::full());
+        let world = cleared_world();
+        for z in -4..=8 {
+            for y in [65, 66] {
+                world.set(3, y, z, mc_world::STONE_BLOCK_ID);
+            }
+        }
+        let skeleton = spec_by_name("skeleton").unwrap().entity_type_id;
+        state
+            .mobs
+            .lock()
+            .unwrap()
+            .spawn(8000, skeleton, (0.5, 65.0, 0.5), 65.0, false, None)
+            .unwrap();
+        state.set_hostile_combat_enabled(true);
+        for _ in 0..45 {
+            assert_eq!(
+                state.tick_hostile_combat(&world, |_, _, _| 65.0),
+                0,
+                "walled-off skeleton: no melee, no arrow hit"
+            );
+            assert!(
+                state.arrow_snapshots().is_empty(),
+                "walled-off skeleton must never spawn an arrow"
+            );
+        }
+        assert_eq!(state.survival_state(48).unwrap().health, 20.0);
     }
 }
