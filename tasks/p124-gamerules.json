@@ -1,0 +1,13 @@
+{
+  "id": "p124-gamerules",
+  "title": "p124 gamerule真系统:doDaylightCycle/doWeatherCycle/mobGriefing/keepInventory落盘+效果接线(P95/P120/P122残留)",
+  "status": "todo",
+  "owner": "subagent-p124",
+  "priority": "p2",
+  "deps": [],
+  "branch": "p124-gamerules",
+  "created": "2026-12-12T07:50:48+00:00",
+  "updated": "2026-12-12T07:50:48+00:00",
+  "detail": "",
+  "files": []
+}

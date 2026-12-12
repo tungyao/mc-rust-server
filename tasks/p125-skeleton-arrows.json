@@ -1,0 +1,13 @@
+{
+  "id": "p125-skeleton-arrows",
+  "title": "p125 投射物一期+骷髅射箭:箭实体池/弹道/命中伤害/LOS开火(P109/P120残留)",
+  "status": "todo",
+  "owner": "subagent-p125",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p125-skeleton-arrows",
+  "created": "2026-12-12T07:50:48+00:00",
+  "updated": "2026-12-12T07:50:48+00:00",
+  "detail": "",
+  "files": []
+}

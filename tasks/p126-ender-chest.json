@@ -1,0 +1,13 @@
+{
+  "id": "p126-ender-chest",
+  "title": "p126 末影箱:per-player 27槽容器(按UUID存储,破坏不spill,P96/P115残留)",
+  "status": "todo",
+  "owner": "subagent-p126",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p126-ender-chest",
+  "created": "2026-12-12T07:50:48+00:00",
+  "updated": "2026-12-12T07:50:48+00:00",
+  "detail": "",
+  "files": []
+}

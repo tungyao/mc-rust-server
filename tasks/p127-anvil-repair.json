@@ -1,0 +1,13 @@
+{
+  "id": "p127-anvil-repair",
+  "title": "p127 铁砧修理合并:menu双源确认后接GUI,同种合并耐久+XP成本(P106同族残留)",
+  "status": "todo",
+  "owner": "subagent-p127",
+  "priority": "p3",
+  "deps": [],
+  "branch": "p127-anvil-repair",
+  "created": "2026-12-12T07:50:48+00:00",
+  "updated": "2026-12-12T07:50:48+00:00",
+  "detail": "",
+  "files": []
+}
